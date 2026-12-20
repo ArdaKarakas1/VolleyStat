@@ -440,6 +440,10 @@ def test_settings_change_the_name_and_the_schedule_and_only_the_captain_may(clie
     before = snapshot(storage)
     refused = member.put(url, json={"name": "Üyenin Adı", "schedule": None})
     assert refused_as(refused, 403, "CAPTAIN_ONLY")["details"] == {}
+    # The captaincy comes before the route's own checks (docs/API_V1.md): a member's invalid name is refused as a
+    # member's request, not as a name.
+    refused = member.put(url, json={"name": "x", "schedule": None})
+    assert refused_as(refused, 403, "CAPTAIN_ONLY")["details"] == {}
     refused_as(client.put(url, json={"name": "x", "schedule": None}), 422, "NAME_INVALID")
     # The body states both settings: a missing schedule is not read as "clear it".
     refused_as(client.put(url, json={"name": "Güney Spor"}), 422, "VALIDATION_ERROR")

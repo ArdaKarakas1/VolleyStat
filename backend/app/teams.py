@@ -443,9 +443,9 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
 
         A removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.
         Either frees the member's seat with its type. A captain with other members hands the captaincy on first
-        (409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving.
+        (409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving. Like every deletion (design 8.1),
+        each ends by emptying the write-ahead log after its commit, so no copy of the deleted rows stays in it.
         """
-        team_deleted = False
         with connect(write=True) as db:
             access.session_user(db, caller)
             _team, mine = access.require_member(db, caller, team_id)
@@ -458,7 +458,6 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
                               (team_id, user_id)).fetchone() is not None:
                     fail("CAPTAIN_MUST_TRANSFER", "The captain hands the captaincy on before leaving", 409)
                 deletion.delete_team_rows(db, team_id)
-                team_deleted = True
             else:
                 db.execute("DELETE FROM memberships WHERE team_id=? AND user_id=?", (team_id, user_id))
                 if user_id != caller.id:
@@ -466,8 +465,7 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
                                " SELECT id, ?, ? FROM seat_pools WHERE team_id=?"
                                " ON CONFLICT(pool_id, user_id) DO UPDATE SET created_at=excluded.created_at",
                                (user_id, accounts.iso(accounts.now()), team_id))
-        if team_deleted:
-            empty_write_ahead_log(db_path)
+        empty_write_ahead_log(db_path)
 
     @routes.get("/v1/teams/{team_id}/blocks")
     def list_blocks(team_id: str, caller: accounts.Caller = Depends(current_user)):
@@ -483,12 +481,17 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
 
     @routes.delete("/v1/teams/{team_id}/blocks/{user_id}", status_code=204)
     def delete_block(team_id: str, user_id: str, caller: accounts.Caller = Depends(current_user)):
-        """Lift the block of a removed account (captain). A block that does not exist answers the same."""
+        """Lift the block of a removed account (captain). A block that does not exist answers the same.
+
+        The write-ahead log is emptied after the commit, as after every deletion (design 8.1).
+        """
         with connect(write=True) as db:
             access.session_user(db, caller)
             access.require_captain(db, caller, team_id)
-            db.execute("DELETE FROM pool_blocks WHERE user_id=? AND pool_id=(SELECT id FROM seat_pools WHERE team_id=?)",
-                       (user_id, team_id))
+            lifted = db.execute("DELETE FROM pool_blocks WHERE user_id=? AND pool_id=(SELECT id FROM seat_pools"
+                                " WHERE team_id=?)", (user_id, team_id)).rowcount
+        if lifted:
+            empty_write_ahead_log(db_path)
 
     @routes.post("/v1/teams/{team_id}/joins-seen", status_code=204)
     def joins_seen(team_id: str, payload: JoinsSeenInput, caller: accounts.Caller = Depends(current_user)):

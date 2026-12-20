@@ -1969,7 +1969,7 @@
     "/v1/teams/{team_id}/members/{user_id}": {
       "delete": {
         "summary": "Delete Member",
-        "description": "Leave the team (the caller's own id) or remove a member (captain).\n\nA removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.\nEither frees the member's seat with its type. A captain with other members hands the captaincy on first\n(409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving.",
+        "description": "Leave the team (the caller's own id) or remove a member (captain).\n\nA removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.\nEither frees the member's seat with its type. A captain with other members hands the captaincy on first\n(409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving. Like every deletion (design 8.1),\neach ends by emptying the write-ahead log after its commit, so no copy of the deleted rows stays in it.",
         "operationId": "delete_member_v1_teams__team_id__members__user_id__delete",
         "security": [
           {
@@ -2059,7 +2059,7 @@
     "/v1/teams/{team_id}/blocks/{user_id}": {
       "delete": {
         "summary": "Delete Block",
-        "description": "Lift the block of a removed account (captain). A block that does not exist answers the same.",
+        "description": "Lift the block of a removed account (captain). A block that does not exist answers the same.\n\nThe write-ahead log is emptied after the commit, as after every deletion (design 8.1).",
         "operationId": "delete_block_v1_teams__team_id__blocks__user_id__delete",
         "security": [
           {

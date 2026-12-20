@@ -482,7 +482,11 @@ def test_two_transfers_at_once_leave_exactly_one_captain(client, storage, monkey
 def test_a_transfer_to_someone_who_is_not_a_member_answers_not_a_team_member(client, storage, stranger):
     team = create_team(client, name="Kuzey Spor")
     member_id = seed_member(storage, team["id"], "test.uye")
-    create_team(stranger, name="Yabancının Takımı")
+    # The stranger already captains as many teams as the limit allows. The membership check comes first, so the
+    # answer does not tell the captain how many teams an account outside the team captains.
+    for index in range(teams.CAPTAIN_LIMIT):
+        create_team(stranger, name=f"Yabancının Takımı {index + 1}")
+    assert captaincies(storage, user_id_of(storage, STRANGER)) == teams.CAPTAIN_LIMIT
     url = team_url(team["id"], "captain")
     before = snapshot(storage)
     for target in (user_id_of(storage, STRANGER), str(uuid.uuid4())):
@@ -541,6 +545,37 @@ def test_account_deletion_moves_a_captaincy_to_the_earliest_joined_member_even_p
         heirs = heir.get(team_url(team["id"])).json()
         assert (heirs["myRole"], heirs["newJoins"], [entry["userId"] for entry in heirs["members"]]) == (
             "CAPTAIN", 0, [heir_id, later])
+
+
+def test_a_members_account_deletion_leaves_the_captaincy_and_the_mark_of_their_teams(storage, cheap_hashing, clock):
+    with deleting_account(storage) as (client, user_id):
+        founder = as_account(client, storage, "test.kurucu")
+        # In this team the captain is not the earliest-joined member: the founder handed the captaincy on.
+        handed = create_team(founder, name="Devredilen")
+        clock.advance(minutes=1)
+        captain_id = seed_member(storage, handed["id"], "test.kaptan")
+        clock.advance(minutes=1)
+        assert transfer(founder, handed["id"], captain_id).status_code == 200
+        # In this team the founder is the captain and the earliest-joined member, and one member is new to them.
+        kept = create_team(founder, name="Kurucunun Takımı")
+        clock.advance(minutes=1)
+        seed_member(storage, kept["id"], "test.yeni")
+        clock.advance(minutes=1)
+        # The deleted account is only a member of both teams.
+        seed_member(storage, handed["id"], DELETED_USER, jersey=7)
+        seed_member(storage, kept["id"], DELETED_USER, seat="SUBSTITUTE")
+        others = ("SELECT team_id, user_id, role, seat, jersey, joined_at, joins_seen_at FROM memberships"
+                  " WHERE user_id<>? ORDER BY team_id, joined_at")
+        before = rows(storage, others, user_id)
+        assert founder.get(team_url(kept["id"])).json()["newJoins"] == 2
+        clock.advance(minutes=5)
+        assert delete_account(client).status_code == 204
+        # Nobody else's role, seat, jersey or mark moved: the team step looks only at the teams the account captains.
+        assert rows(storage, others, user_id) == before
+        assert rows(storage, "SELECT * FROM memberships WHERE user_id=?", user_id) == []
+        assert rows(storage, "SELECT user_id FROM memberships WHERE team_id=? AND role='CAPTAIN'", handed["id"]) == [
+            {"user_id": captain_id}]
+        assert founder.get(team_url(kept["id"])).json()["newJoins"] == 1
 
 
 def test_account_deletion_deletes_a_team_without_another_member(storage, cheap_hashing):
@@ -634,6 +669,41 @@ def test_a_deleted_team_can_not_be_read_from_the_database_files(client, storage,
     finally:
         if bystander is not None:
             bystander.close()
+
+
+@pytest.mark.parametrize("how", ["leave", "remove", "unblock"])
+def test_a_left_removed_or_unblocked_account_can_not_be_read_from_the_database_files(client, storage, clock, how):
+    # As above, an open second connection keeps SQLite from clearing its write-ahead log by itself.
+    bystander = sqlite3.connect(storage / "volleystat.sqlite3")
+    try:
+        assert bystander.execute("SELECT COUNT(*) FROM teams").fetchone() == (0,)
+        team = create_team(client, name="KalanTakimKW5")
+        # The marks are moments that no other row holds: the membership's joining and the block's removal.
+        joined = "2026-01-02T03:04:05Z"
+        member_id = seed_member(storage, team["id"], "test.uye", jersey=77, joined_at=joined)
+        marks = (joined,)
+        if how == "unblock":
+            clock.advance(seconds=7)
+            assert remove(client, team["id"], member_id).status_code == 204
+            marks = (accounts.iso(clock.now),)
+            clock.advance(seconds=7)
+        before = database_bytes(storage)
+        assert all(mark.encode() in before for mark in marks), "the test can not see what it looks for"
+
+        if how == "leave":
+            assert remove(as_account(client, storage, "test.uye"), team["id"], member_id).status_code == 204
+        elif how == "remove":
+            assert remove(client, team["id"], member_id).status_code == 204
+        else:
+            assert client.delete(team_url(team["id"], "blocks", member_id)).status_code == 204
+
+        after = database_bytes(storage)
+        for mark in marks:
+            assert mark.encode() not in after, mark
+        # The team is still there, so the check did not pass on an emptied file.
+        assert b"KalanTakimKW5" in after
+    finally:
+        bystander.close()
 
 
 def test_an_account_deletion_leaves_no_byte_of_its_only_member_team(storage, cheap_hashing, monkeypatch):
