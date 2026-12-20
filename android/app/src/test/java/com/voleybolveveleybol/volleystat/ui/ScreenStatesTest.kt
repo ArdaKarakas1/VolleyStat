@@ -1293,6 +1293,33 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.privacy_teams)).performScrollTo().assertIsDisplayed()
     }
 
+    /**
+     * DOC-1 to DOC-4 and CMP-2 of the B4 review: since B4 the app reads a picture the user picks for a team's logo and
+     * sends it with the team's details, the server lists the members by their display names, and every member sees when
+     * the others joined. The privacy card and the display name's hint say so, and the local roster's line speaks only of
+     * the names typed into a roster on the phone.
+     */
+    @Test fun thePrivacyCardNamesTheTeamDetailsTheLogoAndWhatTeammatesSee() {
+        show { ProfileScreen(AppUiState(), "0.10.0", {}, {}, {}, { true }) }
+        for (id in listOf(R.string.privacy_server, R.string.roster_privacy, R.string.privacy_teams, R.string.privacy_picker)) {
+            compose.onNodeWithText(text(id)).performScrollTo().assertIsDisplayed()
+        }
+        val server = text(R.string.privacy_server)
+        listOf("videoyu", "maç bilgilerini", "takım bilgilerini", "takım logosunu", "hesap bilgilerini").forEach { assertTrue("$it in: $server", server.contains(it)) }
+        assertFalse(server, server.contains("takım adlarını"))
+        assertTrue(text(R.string.privacy_picker).contains("logo için seçtiğin resmi"))
+        assertEquals(
+            "Telefondaki kadroya yazdığın oyuncu adları yalnızca bu telefonda durur. Uygulama bu adları sunucuya göndermez.",
+            text(R.string.roster_privacy),
+        )
+        val teammates = text(R.string.privacy_teams)
+        listOf("görünen adını", "forma numaranı", "kaptan olup olmadığını", "as ya da yedek olduğunu", "takıma ne zaman katıldığını", "Çıkarılanlar")
+            .forEach { assertTrue("$it in: $teammates", teammates.contains(it)) }
+        val hint = text(R.string.register_display_hint)
+        assertFalse(hint, hint.contains("başka hiçbir kullanıcıya"))
+        assertTrue(hint, hint.contains("Takım arkadaşların da bu adı görür."))
+    }
+
     /** Review finding F6: the lists show the server's refusal, not the analysis state the phone remembered before it. */
     @Test fun aMatchTheServerDoesNotShowSaysSoOnItsCardAndCountsAsNoReport() {
         val reported = match.copy(analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 3), noAccess = true)
