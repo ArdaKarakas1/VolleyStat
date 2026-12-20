@@ -63,7 +63,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import com.voleybolveveleybol.volleystat.model.TeamRules
 import org.robolectric.annotation.GraphicsMode
 
 /** The team screens of slice B4 (plan P6): the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri. All names are invented. */
@@ -107,6 +112,28 @@ class TeamScreensTest {
         member("u-2", "Ece", Seat.STARTER, jersey = 9),
         member("u-3", "Fatma", Seat.SUBSTITUTE, jersey = 12),
     )
+
+    /**
+     * APP-2 of the B4 review: the server takes team names of up to 40 characters, and the top bar has room for two lines
+     * of its title. A longer title ends with an ellipsis on its second line instead of losing its last words unseen.
+     */
+    @Test fun aLongTeamNameEndsWithAnEllipsisInTheTitleOnASmallPhoneWithLargeText() {
+        val name = "Kuzeydoğu Anadolu Gençlik ve Spor Kulübü"
+        assertEquals(TeamRules.NAME_MAX, name.length)
+        RuntimeEnvironment.setQualifiers("+w320dp-h568dp-port")
+        RuntimeEnvironment.setFontScale(1.5f)
+        try {
+            show { TeamScreen(team(name = name), loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}) }
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(name).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val title = layouts.single()
+            assertTrue("the title takes at most two lines, not ${title.lineCount}", title.lineCount <= 2)
+            assertTrue("the title shows that the name goes on", title.isLineEllipsized(title.lineCount - 1))
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+            RuntimeEnvironment.setQualifiers("+w411dp-h891dp-port")
+        }
+    }
 
     @Test fun theTeamsTabListsTeamsWithRoleSeatLineAndBadge() {
         val opened = mutableListOf<String>()
@@ -540,13 +567,22 @@ class TeamScreensTest {
             BlockedRead("t1", listOf(BlockedMember("u-7", "Gül", "2026-11-22T10:00:00Z"), BlockedMember("u-8", "Hale", "2026-11-23T10:00:00Z"))),
         )
         var retries = 0
-        show { TeamBlockedScreen(read, busy = false, problem = null, onUnblock = { unblocked += it }, onRetry = { retries++ }, onBack = {}) }
+        var busy by mutableStateOf(false)
+        show { TeamBlockedScreen(read, busy = busy, problem = null, onUnblock = { unblocked += it }, onRetry = { retries++ }, onBack = {}) }
         assertTrue(shown(text(R.string.blocked_title)))
         assertTrue(shown("Gül"))
         assertTrue(shown("Hale"))
         assertEquals(2, compose.onAllNodes(hasClickAction() and hasText(text(R.string.action_unblock))).fetchSemanticsNodes().size)
         compose.onAllNodes(hasClickAction() and hasText(text(R.string.action_unblock)))[1].performClick()
         assertEquals(listOf("u-8"), unblocked)
+        // While Engeli Kaldır waits for the server the arrow is off, as on the other team screens (APP-1 of the B4 review):
+        // the refusal that may come shows here, not on the team screen.
+        busy = true
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(text(R.string.action_back)).assertIsNotEnabled()
+        busy = false
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(text(R.string.action_back)).assertIsEnabled()
         // Loading, empty and a failed read.
         read = BlockedRead("t1", loading = true)
         compose.waitForIdle()

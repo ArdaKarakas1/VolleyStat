@@ -315,6 +315,11 @@ class ScreenshotTest {
         shot("17_takim_yok") { TeamScreen(null, loading = false, problem = TeamProblem.Gone, onSeats = {}, onRetry = {}, onBack = {}) }
         shotOn("17_takim_koyu", "+w411dp-h1400dp-port", dark = true) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         shotOn("kucuk_buyuk_yazi_17_takim", "+w320dp-h2000dp-port", fontScale = 1.5f) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        // A name of 40 characters, the most the server takes, on a small phone with large text and at 1.3 on a usual phone:
+        // the title keeps two lines and ends with an ellipsis (APP-2 of the B4 review).
+        val longName = serverTeam("s9", "Kuzeydoğu Anadolu Gençlik ve Spor Kulübü")
+        shotOn("kucuk_buyuk_yazi_17_takim_uzun_ad", "+w320dp-h568dp-port", fontScale = 1.5f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        shotOn("buyuk_yazi_17_takim_uzun_ad", "+w411dp-h891dp-port", fontScale = 1.3f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
 
         shotOn("18a_as_yedek", "+w411dp-h1200dp-port") { TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {}) }
         shot("18a_as_yedek_tek") { TeamSeatsScreen(aloneTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {}) }
@@ -690,8 +695,9 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_15d_hesabi_sil", "+w320dp-h568dp-port", fontScale = 1.5f) {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
-        // The same width and text size in a tall window: the notice sits below the fold of a small phone.
-        shotOn("kucuk_buyuk_yazi_15d_hesabi_sil_tamami", "+w320dp-h1300dp-port", fontScale = 1.5f) {
+        // The same width and text size in a tall window: the notice sits below the fold of a small phone. B4's team
+        // sentences made the notice longer, so the window holds the whole notice and the password field (APP-3 of the B4 review).
+        shotOn("kucuk_buyuk_yazi_15d_hesabi_sil_tamami", "+w320dp-h1700dp-port", fontScale = 1.5f) {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
         // The account card at the top of the profile.

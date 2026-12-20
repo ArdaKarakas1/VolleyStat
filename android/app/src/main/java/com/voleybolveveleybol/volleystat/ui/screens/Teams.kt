@@ -724,7 +724,7 @@ private fun removalDay(at: String): String =
  */
 @Composable
 fun TeamBlockedScreen(read: BlockedRead?, busy: Boolean, problem: TeamProblem?, onUnblock: (String) -> Unit, onRetry: () -> Unit, onBack: () -> Unit) {
-    FlowScaffold(title = stringResource(R.string.blocked_title), onBack = onBack) {
+    FlowScaffold(title = stringResource(R.string.blocked_title), onBack = onBack, backEnabled = !busy) {
         val list = read?.list
         when {
             list == null && read?.problem != null && !read.loading -> ReadProblem(read.problem, onRetry)

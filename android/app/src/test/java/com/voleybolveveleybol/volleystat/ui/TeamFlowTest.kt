@@ -8,6 +8,9 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
@@ -21,7 +24,9 @@ import com.voleybolveveleybol.volleystat.AppViewModel
 import com.voleybolveveleybol.volleystat.MainActivity
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.TestAccounts
+import com.voleybolveveleybol.volleystat.model.Seat
 import com.voleybolveveleybol.volleystat.model.Settings
+import com.voleybolveveleybol.volleystat.ui.screens.seatToggleTag
 import okhttp3.mockwebserver.MockResponse
 import org.json.JSONArray
 import org.json.JSONObject
@@ -225,6 +230,82 @@ class TeamFlowTest {
         until { !viewModel.state.value.serverTeams.busy }
         assertFalse("the team screen shows no refusal of Takım Ayarları", shown(text(R.string.logo_invalid)))
         assertEquals(null, viewModel.state.value.serverTeams.problem)
+    }
+
+    /**
+     * APP-1 of the B4 review: the top bar's arrow is off while As ve Yedek Yerleri waits for the server, and so is the system
+     * back. The screen stays, and the refusal that arrives shows there with its hint (S8) and the user's input, not on the
+     * team screen. Once the answer is in, the system back leaves as the arrow does and takes the refusal along.
+     */
+    @Test fun theSystemBackWaitsForTheSeatsAnswerAndItsRefusalStaysOnAsVeYedekYerleri() {
+        standIn.teams = JSONArray().put(team("t1", "Kuzey Spor", 0, captain))
+        val viewModel = teamsTab("Kuzey Spor")
+        val me = standIn.userId("ali")
+        val mine = team("t1", "Kuzey Spor", 0, member(me, "Ali Yılmaz", "CAPTAIN", "2026-11-20T10:00:00Z"), member("u-2", "Ece Kaya", "MEMBER", "2026-11-21T10:00:00Z"))
+        standIn.teams = JSONArray().put(mine)
+        standIn.answers["GET /teams/t1"] = { ok(mine) }
+        val held = CountDownLatch(1)
+        standIn.hold["PUT /teams/t1/seats"] = held
+        standIn.answers["PUT /teams/t1/seats"] = {
+            standIn.refuse(409, "SEATS_BELOW_HOLDERS", JSONObject().put("seat", "SUBSTITUTE").put("holders", 1).put("seats", 0))
+        }
+        tapText("Kuzey Spor")
+        waitFor("Ece Kaya")
+        compose.onNode(hasClickAction() and hasText(text(R.string.seats_title))).performScrollTo().performClick()
+        waitFor(text(R.string.team_seats_body))
+        compose.onNode(hasClickAction() and hasText("0")).performClick()
+        compose.onNodeWithTag(seatToggleTag("u-2", Seat.SUBSTITUTE)).performScrollTo().performClick()
+        compose.onNode(hasClickAction() and hasText(text(R.string.action_save))).performClick()
+        until { viewModel.state.value.serverTeams.busy }
+        compose.onAllNodesWithContentDescription(text(R.string.action_back)).onFirst().assertIsNotEnabled()
+        systemBack()
+        compose.waitForIdle()
+        assertTrue("the seats screen stays while the server has not answered", shown(text(R.string.team_seats_body)))
+        assertFalse("the team screen does not open", shown(text(R.string.blocked_title)))
+        held.countDown()
+        until { !viewModel.state.value.serverTeams.busy }
+        waitFor(text(R.string.seats_below_substitute, 1, 0))
+        assertTrue("the hint of S8 follows the refusal", shown(text(R.string.seats_raise_or_swap_hint)))
+        compose.onNodeWithTag(seatToggleTag("u-2", Seat.SUBSTITUTE)).assertIsSelected()
+        assertTrue(shown(text(R.string.team_seats_body)))
+        // With the answer in, the system back leaves, and the refusal goes with the screen.
+        systemBack()
+        waitFor(text(R.string.blocked_title))
+        assertFalse("the team screen shows no refusal of As ve Yedek Yerleri", shown(text(R.string.seats_below_substitute, 1, 0)))
+        assertEquals(1, count("PUT /teams/t1/seats"))
+    }
+
+    /**
+     * APP-1 of the B4 review: the system back while Takım Kur waits for the server keeps the form, so the refusal that
+     * arrives shows on Takım Kur with the name the user typed, and no other screen shows it afterwards.
+     */
+    @Test fun theSystemBackWaitsForTakimKursAnswerAndItsRefusalStaysOnTheForm() {
+        standIn.teams = JSONArray().put(team("t1", "Kuzey Spor", 0, captain))
+        val viewModel = teamsTab("Kuzey Spor")
+        standIn.answers["GET /teams/t1"] = { ok(team("t1", "Kuzey Spor", 0, captain)) }
+        val created = Regex("PUT /teams/[0-9a-f-]{36}")
+        val held = CountDownLatch(1)
+        standIn.holdLike[created] = held
+        standIn.answersLike[created] = { standIn.refuse(409, "TEAM_LIMIT_REACHED", JSONObject().put("scope", "CAPTAIN").put("limit", 3)) }
+        compose.onNode(hasClickAction() and hasText(text(R.string.action_create_team))).performClick()
+        compose.onNode(hasSetTextAction() and hasText(text(R.string.field_team_name))).performTextReplacement("Güney Spor")
+        compose.onNode(hasClickAction() and hasText(text(R.string.action_create_team))).performClick()
+        until { viewModel.state.value.serverTeams.busy }
+        systemBack()
+        compose.waitForIdle()
+        assertTrue("Takım Kur stays while the server has not answered", shown(text(R.string.field_team_name)))
+        held.countDown()
+        until { !viewModel.state.value.serverTeams.busy }
+        waitFor(text(R.string.team_limit_captain, 3))
+        assertTrue("the form keeps the name", shown("Güney Spor"))
+        // With the answer in, the system back leaves; neither the Teams tab nor a team screen shows the refusal.
+        systemBack()
+        waitFor("Kuzey Spor")
+        assertFalse(shown(text(R.string.team_limit_captain, 3)))
+        tapText("Kuzey Spor")
+        waitFor(text(R.string.blocked_title))
+        assertFalse("the team screen shows no refusal of Takım Kur", shown(text(R.string.team_limit_captain, 3)))
+        assertEquals(1, standIn.requests.count { created.matches(it.first) })
     }
 
     /**

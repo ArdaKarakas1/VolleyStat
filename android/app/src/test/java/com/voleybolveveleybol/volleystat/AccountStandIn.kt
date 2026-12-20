@@ -52,6 +52,13 @@ class AccountStandIn : AutoCloseable {
     /** Routes as "METHOD /path" that answer this way instead of as the stand-in would, while they are in here. */
     val answers = ConcurrentHashMap<String, () -> MockResponse>()
 
+    /**
+     * [hold] and [answers] for the routes a pattern matches, such as Takım Kur's PUT /teams/{id}, whose id the phone draws.
+     * A route's own entry in [hold] or [answers] comes first.
+     */
+    val holdLike = ConcurrentHashMap<Regex, CountDownLatch>()
+    val answersLike = ConcurrentHashMap<Regex, () -> MockResponse>()
+
     val baseUrl: String get() = server.url("/v1").toString()
 
     init {
@@ -59,9 +66,9 @@ class AccountStandIn : AutoCloseable {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val key = "${request.method} ${request.requestUrl!!.encodedPath.removePrefix("/v1")}"
                 requests += key to request.getHeader("Authorization")
-                hold[key]?.await(15, TimeUnit.SECONDS)
+                (hold[key] ?: holdLike.entries.firstOrNull { it.key.matches(key) }?.value)?.await(15, TimeUnit.SECONDS)
                 return synchronized(this@AccountStandIn) {
-                    val answer = answers[key]?.invoke() ?: route(request)
+                    val answer = answers[key]?.invoke() ?: answersLike.entries.firstOrNull { it.key.matches(key) }?.value?.invoke() ?: route(request)
                     if (loseNextAnswerOf != key) return@synchronized answer
                     loseNextAnswerOf = null
                     MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
