@@ -61,12 +61,17 @@ import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.partJson
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.MockResponse
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -331,14 +336,18 @@ class RebuildFlowTest {
     private var cameraStarts = CountDownLatch(1)
 
     private fun slowCamera() {
+        val starts = CountDownLatch(1).also { cameraStarts = it }
         shadowOf(context).grantPermissions(Manifest.permission.CAMERA)
         ProcessCameraProvider.shutdown().get(5, TimeUnit.SECONDS)
         val pool = Executors.newSingleThreadExecutor()
         ProcessCameraProvider.configureInstance(
             CameraXConfig.Builder.fromConfig(Camera2Config.defaultConfig())
-                .setCameraExecutor { task -> pool.execute { cameraStarts.await(15, TimeUnit.SECONDS); task.run() } }.build()
+                .setCameraExecutor { task -> pool.execute { starts.await(15, TimeUnit.SECONDS); task.run() } }.build()
         )
     }
+
+    /** The start of the camera ends in a moment. Leaving 06 waits for it. */
+    private fun cameraMayStart() = cameraStarts.let { starts -> Thread { Thread.sleep(300); starts.countDown() }.start() }
 
     /**
      * 06 with a recording that runs. No camera is there, so the recorder never gets a picture: the test writes the [bytes] of
@@ -350,8 +359,7 @@ class RebuildFlowTest {
         waitFor(R.string.record_ready)
         compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
         compose.waitForIdle()
-        // The start of the camera may end from here on: leaving the screen waits for it.
-        Thread { Thread.sleep(300); cameraStarts.countDown() }.start()
+        cameraMayStart()
         assertTrue("the recording runs", described(R.string.record_stop))
         return File(viewModel.state.value.draft.pendingCapturePath!!).apply { writeBytes(ByteArray(bytes)) }
     }
@@ -415,9 +423,11 @@ class RebuildFlowTest {
     /** A file in the account's recordings that the stored draft still waits for: the system ended the app before 06 could hand it over. */
     private fun leftRecording() = File(TestAccounts.space(context).recordings.apply { mkdirs() }, "kayit-1.mp4").apply { writeBytes(ByteArray(4096)) }
 
+    /** The phone finds a length in the file, so a player can read it. */
+    private fun File.playable() = ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(path), MediaMetadataRetriever.METADATA_KEY_DURATION, "2400000")
+
     @Test fun aRecordingTheEndedAppLeftBehindIsOnOfferOnTheSourceScreen() {
-        val file = leftRecording()
-        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(file.path), MediaMetadataRetriever.METADATA_KEY_DURATION, "2400000")
+        val file = leftRecording().apply { playable() }
         launch(StoredState(draft = draft.copy(pendingCapturePath = file.path)))
         until("the read") { viewModel.state.value.draft.pendingCapturePath == null }
         assertEquals(file.path, viewModel.state.value.draft.video?.location)
@@ -436,6 +446,59 @@ class RebuildFlowTest {
         assertEquals("the video the user chose stays", chosen, viewModel.state.value.draft.video)
         assertNull("the user chose no unreadable video", viewModel.state.value.sourceProblem)
         assertEquals("Profil lists the file", listOf(file.path), viewModel.state.value.recordings.map { it.path })
+    }
+
+    /** The app's reads wait until the latch opens: all workers they run on are busy. */
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun holdReads() = CountDownLatch(1).also { latch -> repeat(64) { GlobalScope.launch(Dispatchers.IO) { latch.await(15, TimeUnit.SECONDS) } } }
+
+    /**
+     * The system ends the app while 06 records, and the next start comes back on 06. The user records again at once, and only
+     * then has the phone read the old file.
+     */
+    @Test fun aNewRecordingKeepsItsPlaceWhenThePhoneReadsTheOldOneLate() {
+        slowCamera()
+        launch(StoredState(draft = draft))
+        val old = record(bytes = 4096).apply { playable() }
+        val disk = TestAccounts.space(context).store.load()
+        val saved = Bundle()
+        scenario!!.onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(it, saved) }
+        scenario!!.close()
+        scenario = null
+        shadowOf(Looper.getMainLooper()).idle()
+        // The system ends an app without a word: the phone holds what it held during the recording.
+        old.writeBytes(ByteArray(4096))
+        TestAccounts.space(context).store.save(disk)
+        assertEquals("the stored draft waits for the old file", old.path, disk.draft.pendingCapturePath)
+
+        slowCamera()
+        val reads = holdReads()
+        val controller = Robolectric.buildActivity(EditorActivity::class.java).setup(saved)
+        try {
+            viewModel = ViewModelProvider(controller.get())[AppViewModel::class.java]
+            viewModel.baseUrlOverride = standIn.baseUrl
+            waitFor(R.string.record_ready)
+            assertTrue("the phone reads the old file", viewModel.state.value.readingVideo)
+            compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
+            compose.waitForIdle()
+            assertTrue("the new recording runs", described(R.string.record_stop))
+            val new = File(viewModel.state.value.draft.pendingCapturePath!!).apply { writeBytes(ByteArray(8192)) }
+            assertNotEquals(old, new)
+
+            reads.readEnds()
+            assertEquals("the draft waits for the new recording", new.path, viewModel.state.value.draft.pendingCapturePath)
+            assertNull("the old one does not take its place", viewModel.state.value.draft.video)
+            compose.onNodeWithContentDescription(text(R.string.record_stop)).performClick()
+            cameraMayStart()
+            waitFor(R.string.check_title)
+            assertEquals("the new recording went into the draft", new.path, viewModel.state.value.draft.video?.location)
+            assertEquals("Profil lists both", setOf(old.path, new.path), viewModel.state.value.recordings.map { it.path }.toSet())
+        } finally {
+            reads.countDown()
+            cameraStarts.countDown()
+            controller.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idle() // see theDarkThemeLeavesARecordingRunning
+        }
     }
 
     // ----- A correction of the rally list (A-RB-3 and A-RB-4) -----
@@ -491,12 +554,12 @@ class RebuildFlowTest {
     }
 
     /** The editor on the pause before the third rally, with the start of a missing rally marked. */
-    private fun openPause() {
+    private fun openPause(startMs: Long = 28_000) {
         val pause = text(R.string.rallies_gap, formatDuration(24_000))
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(pause))
         compose.onNodeWithText(pause).performClick()
         waitFor(R.string.action_rally_started)
-        videoAt(28_000)
+        videoAt(startMs)
         button(R.string.action_rally_started).performClick()
         videoAt(40_000)
     }
@@ -569,6 +632,14 @@ class RebuildFlowTest {
         openList(); openPause()
         answered("POST /analyses/j1/rallies") { add() }
         assertOnlyTheEditorClosed("an added rally")
+    }
+
+    /** The added rally takes the place of the pause: the editor closes for the mark and for the pause that is gone, and the list below stays. */
+    @Test fun aRallyAddedFromTheStartOfThePauseClosesTheEditorOnce() {
+        standIn.answers["POST /analyses/j1/rallies"] = { server.add(24_000, 40_000) }
+        openList(); openPause(startMs = 24_000)
+        answered("POST /analyses/j1/rallies") { add() }
+        assertOnlyTheEditorClosed("a rally added from the start of the pause")
     }
 
     @Test fun aRebuildDuringANewRuleStillClosesTheRuleScreen() {
@@ -654,6 +725,11 @@ private class RallyServer(standIn: AccountStandIn) {
     fun refused(code: String, details: JSONObject): MockResponse = MockResponse().setResponseCode(409).setHeader("Content-Type", "application/json")
         .setBody(JSONObject().put("error", JSONObject().put("code", code).put("message", code).put("details", details)).toString())
 
+    fun add(startMs: Long, endMs: Long): MockResponse {
+        list.add(2, Rally("r9", startMs, endMs, null, user = true))
+        return corrected("r9")
+    }
+
     private fun job() = JSONObject().put("id", "j1").put("videoId", "video-1").put("state", "NEEDS_REVIEW")
         .put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE")).put("mock", false)
         .put("counts", JSONObject().put("rallies", list.size).put("reviewOpen", list.count { it.winner == null }).put("reviewTotal", list.size))
@@ -715,7 +791,7 @@ private class RallyServer(standIn: AccountStandIn) {
                 list[at - 1].startMs = gone.startMs
                 corrected("r3", removed = listOf(gone.id))
             },
-            "POST /analyses/j1/rallies" to { list.add(2, Rally("r9", 28_000, 40_000, null, user = true)); corrected("r9") },
+            "POST /analyses/j1/rallies" to { add(28_000, 40_000) },
             "PUT /matches/server-1/rules" to { rules = MatchRules(2, 21, 15); version++; ok(JSONObject().put("id", "server-1")) },
         )
     }

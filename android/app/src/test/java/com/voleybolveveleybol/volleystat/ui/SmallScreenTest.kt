@@ -18,6 +18,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.WindowInsets
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -26,9 +27,11 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
@@ -331,6 +334,34 @@ class SmallScreenTest {
                         assertTrue("'$words' starts on the screen, $name on $phone", line.boundsInRoot.height > 0 && line.boundsInRoot.top >= line.positionInRoot.y - 1)
                     }
                     reach("the bar on $phone", bar)
+                }
+            }
+        }
+    }
+
+    /** The user reads why the server refused, scrolls to the step button and taps it as often as the moment needs. */
+    @Test fun afterARefusalTheControlsOfTheRangeEditorStayUnderTheFinger() {
+        listOf(large, largest, Phone(360, 640, 1.5f), Phone(891, 411, 1f)).forEach { phone ->
+            listOf(CorrectionProblem.UNREACHABLE, CorrectionProblem.OVERLAP, CorrectionProblem.STALE).forEach { problem ->
+                analysis = quiet
+                val control = FakeControl(20_000)
+                val clear = { analysis = analysis.copy(correctionProblem = null) }
+                on(phone, content = { RallyEditorScreen(rallyTarget(rallies, "r2")!!, analysis, control.video, { _, _ -> }, {}, {}, { _, _ -> }, {}, onProblemSeen = clear) }) {
+                    analysis = quiet.copy(correctionProblem = problem, overlapsRally = 3)
+                    compose.waitForIdle()
+                    val step = button(text(R.string.editor_back_02))
+                    val place = reach("the step button on $phone", step).boundsInRoot
+                    repeat(3) { tap ->
+                        compose.onRoot().performTouchInput { click(place.center) }
+                        compose.waitForIdle()
+                        assertEquals("the step button after tap ${tap + 1}, $problem on $phone", place, step.fetchSemanticsNode().boundsInRoot)
+                    }
+                    assertEquals("each tap moved the picture, $problem on $phone", 19_400L, control.positionMs)
+                    // The bar starts a drag, which is the other way to move the picture.
+                    val drag = reach("the bar on $phone", bar).boundsInRoot
+                    bar.performSemanticsAction(SemanticsActions.SetProgress) { it(5_000f) }
+                    compose.waitForIdle()
+                    assertEquals("the bar under the finger, $problem on $phone", drag, bar.fetchSemanticsNode().boundsInRoot)
                 }
             }
         }

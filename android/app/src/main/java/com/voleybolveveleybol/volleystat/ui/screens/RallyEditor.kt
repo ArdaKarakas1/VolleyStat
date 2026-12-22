@@ -152,7 +152,7 @@ fun RallyEditorScreen(
     onBack: () -> Unit,
     /** Opens the winner question of this rally. Null when the editor was opened from that question. */
     onChooseWinner: (() -> Unit)? = null,
-    /** The user has moved the picture again after a refusal: they have read it and are on the way to the next try. */
+    /** The user has moved the picture again after a refusal that stands above the buttons: they have read it and are on the way to the next try. */
     onProblemSeen: () -> Unit = {},
 ) {
     val control = video.control
@@ -180,8 +180,15 @@ fun RallyEditorScreen(
     fun cutsRally(at: Long) = rally != null && at > rally.startMs && at < rally.endMs
     fun startsInPause(at: Long) = at < window.last && at != markedStart
 
+    // What became of a tap stands next to the button that was tapped, as long as the form keeps its room above it. A window
+    // that is low for its text size, as a phone on its side is, would keep nothing of the form. There the line opens the form.
+    val statusInForm = LocalConfiguration.current.screenHeightDp < STATUS_AT_BUTTONS_DP * LocalDensity.current.fontScale
+
+    /** Above the buttons a refusal makes way for the next try. In the form it stays until then: the controls below it would jump away from the finger. */
+    fun movedOn() { if (!statusInForm) onProblemSeen() }
+
     fun stand(atMs: Long) {
-        onProblemSeen()
+        movedOn()
         control.pause()
         control.seekTo(atMs.coerceIn(window))
     }
@@ -211,10 +218,8 @@ fun RallyEditorScreen(
         }
     }
 
-    // What became of a tap stands next to the button that was tapped, as long as the form keeps its room above it. A window
-    // that is low for its text size, as a phone on its side is, would keep nothing of the form. There the line opens the form, and
-    // the form moves up to it when it appears: below the edge a refused correction would look like a tap that did nothing.
-    val statusInForm = LocalConfiguration.current.screenHeightDp < STATUS_AT_BUTTONS_DP * LocalDensity.current.fontScale
+    // The form moves up to the line it opens with when that line appears: below the edge a refused correction would look like a
+    // tap that did nothing.
     val form = rememberScrollState()
     LaunchedEffect(statusInForm, analysis.correcting, analysis.correctionProblem) {
         if (statusInForm && (analysis.correcting || analysis.correctionProblem != null)) form.animateScrollTo(0)
@@ -310,7 +315,7 @@ fun RallyEditorScreen(
                 onValueChange = { value ->
                     val at = window.first + value.toLong()
                     if (scrub == null) {
-                        onProblemSeen()
+                        movedOn()
                         control.pause()
                     }
                     scrub = at
@@ -354,7 +359,7 @@ fun RallyEditorScreen(
                         } else {
                             // At the end of the window, or of the video, there is nothing left to play, so playback starts over.
                             if (position >= window.last || control.ended) control.seekTo(rally?.startMs ?: window.first)
-                            onProblemSeen()
+                            movedOn()
                             control.play()
                         }
                     },

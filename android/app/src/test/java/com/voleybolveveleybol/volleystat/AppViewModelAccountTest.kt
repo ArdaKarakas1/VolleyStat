@@ -1,6 +1,9 @@
 package com.voleybolveveleybol.volleystat
 
 import android.app.Application
+import android.content.pm.ProviderInfo
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.data.AttemptScope
@@ -16,6 +19,7 @@ import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.Settings
 import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.ui.SlowGallery
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -31,9 +35,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.util.DataSource
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -543,6 +550,68 @@ class AppViewModelAccountTest {
         // A fresh view model, as after a restart, reads A's folder only.
         val restarted = viewModel()
         assertEquals(listOf("Ali'nin Takımı"), restarted.state.value.teams.map { it.name })
+    }
+
+    private fun draftOnDisk(userId: String) = TestAccounts.space(context, userId).store.load().draft
+
+    /** A video of the gallery. Its provider answers once the latch opens, when one is set. */
+    private fun AppViewModel.pickVideo(held: CountDownLatch? = null) {
+        SlowGallery.held = held
+        SlowGallery.asked = 0
+        Robolectric.buildContentProvider(SlowGallery::class.java).create(ProviderInfo().apply { authority = "slow.gallery" })
+        onVideoPicked(Uri.parse("content://slow.gallery/1"))
+        await("the read") { SlowGallery.asked == 1 }
+    }
+
+    @Test fun aVideoThePhoneStillReadsWhenTheSessionEndsReachesNoOtherAccount() {
+        TestAccounts.device(context, Settings(welcomeSeen = true, accountSeen = true, legacyHandled = true))
+        val vm = viewModel()
+        vm.loginAndWait("ali")
+        val held = CountDownLatch(1)
+        vm.pickVideo(held)
+        vm.logoutAndWait()
+        vm.loginAndWait("veli")
+        assertFalse("the new account waits for no video", vm.state.value.readingVideo)
+        held.countDown()
+        settle()
+        assertNull("the draft of the next account", vm.state.value.draft.video)
+        assertNull("the draft of the next account on the disk", draftOnDisk("user-veli").video)
+        assertFalse("nothing opens for the next account", vm.state.value.videoRead)
+    }
+
+    /** The marks wait for a screen, and the app may be in the background when the session ends. */
+    @Test fun whatARecorderAndAReadLeftForTheNavigationEndsWithTheSession() {
+        TestAccounts.device(context, Settings(welcomeSeen = true, accountSeen = true, legacyHandled = true))
+        val vm = viewModel()
+        vm.loginAndWait("ali")
+        vm.onCaptureFinished()
+        vm.pickVideo()
+        await("the end of the read") { vm.state.value.videoRead }
+        assertTrue(vm.state.value.captureEnded)
+        vm.logoutAndWait()
+        assertFalse("the recorder's mark", vm.state.value.captureEnded)
+        assertFalse("the mark of the read", vm.state.value.videoRead)
+    }
+
+    @Test fun aRecordingTheSessionEndedUnderIsOnOfferAtTheNextLoginOfItsAccount() {
+        TestAccounts.device(context, Settings(welcomeSeen = true, accountSeen = true, legacyHandled = true))
+        val vm = viewModel()
+        vm.loginAndWait("ali")
+        val recording = vm.prepareCapture().apply { writeBytes(ByteArray(10)) }
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(recording.path), MediaMetadataRetriever.METADATA_KEY_DURATION, "2400000")
+        // The session ends, the recorder closes, and there is no draft any more that could take the file.
+        vm.logoutAndWait()
+        vm.onCaptureFinished()
+        vm.loginAndWait("veli")
+        settle()
+        assertNull("another account gets nothing of it", vm.state.value.draft.video)
+        vm.logoutAndWait()
+
+        vm.loginAndWait("ali")
+        await("the read") { vm.state.value.draft.pendingCapturePath == null }
+        assertEquals(recording.path, vm.state.value.draft.video?.location)
+        assertEquals(recording.path, draftOnDisk("user-ali").video?.location)
+        assertFalse("nothing opens by itself", vm.state.value.videoRead)
     }
 
     @Test fun logoutKeepsTheDeviceTokenAndTheNextLoginOfThatAccountSendsIt() {

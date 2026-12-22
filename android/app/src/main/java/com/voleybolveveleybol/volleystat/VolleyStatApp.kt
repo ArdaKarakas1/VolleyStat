@@ -289,6 +289,9 @@ fun VolleyStatApp(
         // The shared state may still hold another match. This screen only ever shows its own.
         val shown = if (analysis.matchId == match.localId) analysis else AnalysisUi(matchId = match.localId)
         LaunchedEffect(match.localId) {
+            // A problem belongs to the screen it happened on (see rallyState). The answers given here may take away the
+            // reason the list below was refused for, so the list does not repeat it on the way back.
+            viewModel.clearCorrectionProblem()
             if (analysis.matchId != match.localId || analysis.job == null) viewModel.watchAnalysis(match.localId, startIfMissing = false)
         }
         // Opening the screen goes to the card it was opened for. Coming back to it, from the range

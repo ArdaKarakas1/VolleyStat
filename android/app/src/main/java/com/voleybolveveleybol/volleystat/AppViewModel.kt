@@ -664,16 +664,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * no player reads. The phone finds no length in such a file, so the draft stays as it was, and Profil still lists the file.
      */
     private fun claimRecording() {
-        val file = _state.value.draft.pendingCapturePath?.let(::File)?.takeIf { it.length() > 0 } ?: return
-        readVideo(userWaits = false) { inspector.describeRecording(file)?.takeIf { it.durationMs != null } }
+        val path = _state.value.draft.pendingCapturePath ?: return
+        val file = File(path).takeIf { it.length() > 0 } ?: return
+        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null } }
     }
 
-    /** [userWaits]: the user just picked or recorded the video, so its end opens the check screen or says what went wrong. */
-    private fun readVideo(userWaits: Boolean = true, describe: () -> LocalVideo?) {
+    /**
+     * Reads a video into the draft. The user just picked or recorded it, so the end of the read opens the check screen or says
+     * what went wrong. Nobody waits for a [claimed] recording. It goes into the draft only while the draft still waits for that
+     * file: the user may have started the next recording meanwhile, and the draft then waits for the new one.
+     */
+    private fun readVideo(claimed: String? = null, describe: () -> LocalVideo?) {
+        val userWaits = claimed == null
         _state.update { it.copy(readingVideo = true, videoRead = false, sourceProblem = null) }
         readJob = viewModelScope.launch {
             val video = withContext(Dispatchers.IO) { runCatching(describe).getOrNull() }
             change {
+                if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false)
                 it.copy(
                     readingVideo = false, videoRead = userWaits && video != null,
                     draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null),
