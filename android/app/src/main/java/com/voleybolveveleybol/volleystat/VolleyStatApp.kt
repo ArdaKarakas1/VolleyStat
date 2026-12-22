@@ -3,10 +3,12 @@ package com.voleybolveveleybol.volleystat
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -28,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
@@ -71,6 +74,15 @@ import com.voleybolveveleybol.volleystat.ui.screens.ReviewScreen
 import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
 import com.voleybolveveleybol.volleystat.ui.screens.TeamRosterScreen
 import com.voleybolveveleybol.volleystat.ui.screens.TeamsScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamCreateScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamSeatsScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamActions
+import com.voleybolveveleybol.volleystat.ui.screens.TeamBlockedScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamJerseyScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamSettingsScreen
+import androidx.compose.ui.graphics.asImageBitmap
+import com.voleybolveveleybol.volleystat.ui.screens.NewJoinsBadge
 import com.voleybolveveleybol.volleystat.ui.screens.VideoCheckScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
@@ -93,7 +105,20 @@ private object Routes {
     const val MATCHES = "matches"
     const val TEAMS = "teams"
     const val PROFILE = "profile"
+    /** A team the server holds (slice B4, design 10.1). */
     const val TEAM = "team/{id}"
+    /** Takım Kur. */
+    const val NEW_TEAM = "teams/new"
+    /** As ve Yedek Yerleri of a team (captain). */
+    const val TEAM_SEATS = "team/{id}/seats"
+    /** Takım Ayarları: the name, the usual match day and time, and the logo (captain). */
+    const val TEAM_SETTINGS = "team/{id}/settings"
+    /** Çıkarılanlar (captain). */
+    const val TEAM_BLOCKED = "team/{id}/blocked"
+    /** Forma Numaran: the account's own jersey in the team. */
+    const val TEAM_JERSEY = "team/{id}/jersey"
+    /** A local roster of the personal flow, opened from New Match's team step (design 10.1). */
+    const val ROSTER = "roster/{id}"
     const val NEW_MATCH = "new/match"
     /** Screen 13 on the rule of the draft. Saving only changes the draft. */
     const val NEW_RULES = "new/rules"
@@ -116,6 +141,11 @@ private object Routes {
     /** The range editor on the pause that holds the moment {at} of the video. */
     const val GAP = "gap/{id}/{at}"
     fun team(id: String) = "team/$id"
+    fun teamSeats(id: String) = "team/$id/seats"
+    fun teamSettings(id: String) = "team/$id/settings"
+    fun teamBlocked(id: String) = "team/$id/blocked"
+    fun teamJersey(id: String) = "team/$id/jersey"
+    fun roster(id: String) = "roster/$id"
     fun status(id: String) = "status/$id"
     fun review(id: String) = "review/$id"
     fun reviewAt(id: String, rallyId: String) = "review/$id/at/$rallyId"
@@ -209,6 +239,22 @@ fun VolleyStatApp(
         if (toHome) nav.popBackStack(Routes.HOME, inclusive = false) else nav.popBackStack()
     }
     fun roster(teamId: String?) = state.teams.firstOrNull { it.id == teamId }?.players.orEmpty()
+
+    /**
+     * Runs [then] once with the team's id when the server took the action that the team screen [screen] (its back stack entry)
+     * sent. The answer comes through the state, so it reaches the navigation of the activity that is on the screen now, also
+     * when the one that sent the call was rebuilt meanwhile for a dark theme, a text size or a language (AP-2).
+     */
+    @Composable
+    fun WhenTeamDone(screen: String, then: (teamId: String) -> Unit) {
+        val done = state.serverTeams.done?.takeIf { it.screen == screen }
+        LaunchedEffect(done) {
+            if (done != null) {
+                viewModel.clearTeamDone()
+                then(done.teamId)
+            }
+        }
+    }
 
     val itemColors = NavigationSuiteDefaults.itemColors(
         navigationBarItemColors = NavigationBarItemDefaults.colors(
@@ -378,24 +424,38 @@ fun VolleyStatApp(
         navigationSuiteItems = {
             tabs.forEach { tab ->
                 val selected = route == tab.route
+                // The Teams tab carries the captain's new members, read on Home before the tab is ever opened (plan D2).
+                val badge = if (tab.route == Routes.TEAMS) state.serverTeams.badge else 0
                 item(
                     selected = selected, onClick = { goTab(tab.route) },
-                    icon = { Icon(painterResource(if (selected) tab.selectedIcon else tab.icon), contentDescription = null) },
+                    icon = {
+                        BadgedBox(badge = { NewJoinsBadge(badge) }) {
+                            Icon(painterResource(if (selected) tab.selectedIcon else tab.icon), contentDescription = null)
+                        }
+                    },
                     label = { Text(stringResource(tab.label), style = MaterialTheme.typography.labelSmall) },
                     colors = itemColors,
                 )
             }
         },
     ) {
+        // A resume while signed in reads the teams again (design 10.3: on start and on resume). Signed out it sends nothing.
+        LifecycleResumeEffect(Unit) {
+            viewModel.loadTeams()
+            onPauseOrDispose {}
+        }
         NavHost(nav, startDestination = start) {
             // The entry moves on once the welcome was seen, and the navigation follows it.
             composable(Routes.WELCOME) { WelcomeScreen(onStart = viewModel::markWelcomeSeen) }
             composable(Routes.START) {
+                // The text follows the server's sign-up mode, which the screen reads when it opens (slice B4, design 10.1).
+                LaunchedEffect(Unit) { viewModel.readSignupMode() }
                 StartScreen(
                     onCreateAccount = { viewModel.clearAccountProblem(); go(Routes.REGISTER) },
                     onLogin = { viewModel.clearAccountProblem(); go(Routes.LOGIN) },
                     // A release build has no server address until the hosting slice: no form of this screen can work there.
                     serverConfigured = state.serverConfigured,
+                    signup = state.account.signup,
                 )
             }
             composable(Routes.LOGIN) {
@@ -416,6 +476,9 @@ fun VolleyStatApp(
             }
             composable(Routes.REGISTER) {
                 StopAccountCallOnLeave(viewModel)
+                // The form's code field follows the server's sign-up mode, read when the screen opens (slice B4, design 10.1).
+                // Its server choice switches the server, and the view model reads the mode of the new one.
+                LaunchedEffect(Unit) { viewModel.readSignupMode() }
                 RegisterScreen(
                     state.account, onRegister = { name, username, password, code -> viewModel.register(name, username, password, code) },
                     onHaveAccount = {
@@ -425,6 +488,7 @@ fun VolleyStatApp(
                     onBack = { viewModel.clearAccountProblem(); nav.popBackStack() },
                     serverConfigured = state.serverConfigured,
                     server = { ServerSection(state, viewModel::setServerTarget, viewModel::testServer) },
+                    signup = state.account.signup,
                 )
             }
             composable(Routes.LEGACY) {
@@ -432,6 +496,8 @@ fun VolleyStatApp(
                 if (question != null) LegacyScreen(question, state.saveFailed, state.account.legacyMoving, viewModel::answerLegacy)
             }
             composable(Routes.HOME) {
+                // Every login and every start with a session ends here, so the badge is there before the Teams tab opens (plan D2).
+                LaunchedEffect(Unit) { viewModel.loadTeams() }
                 HomeScreen(
                     state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open,
                     onOpenMatches = { goTab(Routes.MATCHES) }, onOpenTeams = { goTab(Routes.TEAMS) }, onOpenGuide = { go(Routes.GUIDE) },
@@ -439,7 +505,122 @@ fun VolleyStatApp(
             }
             composable(Routes.MATCHES) { MatchesScreen(state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open) }
             composable(Routes.TEAMS) {
-                TeamsScreen(state.teams, onAddTeam = { viewModel.addTeam(it) != null }, onOpenTeam = { go(Routes.team(it.id)) })
+                LaunchedEffect(Unit) { viewModel.loadTeams() }
+                TeamsScreen(
+                    state.serverTeams, onCreate = { viewModel.clearTeamProblem(); go(Routes.NEW_TEAM) }, onOpen = { go(Routes.team(it)) },
+                    onRetry = viewModel::loadTeams,
+                )
+            }
+            composable(Routes.NEW_TEAM) { entry ->
+                // The photo picker needs no permission (design 4.2); a dismissed picker returns null and changes nothing.
+                val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(viewModel::pickDraftLogo) }
+                val draftLogo = state.serverTeams.draftLogo?.image
+                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); viewModel.clearDraftLogo(); nav.popBackStack() }
+                // Takım Kur ends on the team screen (plan U36), unless the user left the form meanwhile.
+                WhenTeamDone(entry.id) { id ->
+                    if (nav.currentDestination?.route == Routes.NEW_TEAM) nav.navigate(Routes.team(id)) { popUpTo(Routes.NEW_TEAM) { inclusive = true } }
+                }
+                TeamCreateScreen(
+                    state.serverTeams.busy, state.serverTeams.problem,
+                    onCreate = { draft -> viewModel.createTeam(draft) { id -> viewModel.finishTeamScreen(entry.id, id) } },
+                    onEdit = viewModel::clearTeamProblem, onBack = back, preparingLogo = state.serverTeams.preparingLogo,
+                    logo = remember(draftLogo) { draftLogo?.asImageBitmap() },
+                    onPickLogo = { viewModel.clearTeamProblem(); logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onRemoveLogo = viewModel::clearDraftLogo,
+                )
+            }
+            composable(Routes.TEAM) { entry ->
+                val id = entry.arguments?.getString("id").orEmpty()
+                // The screen's own read of the team, bound to its back stack entry: a rotation and a return from As ve Yedek
+                // Yerleri keep it, another visit reads afresh. A read of the list and an earlier screen's answer leave it
+                // alone (P6-C1, P6-C2).
+                val screen = entry.id
+                val team = state.serverTeams.teamOf(id)
+                val read = state.serverTeams.opened?.takeIf { it.screen == screen && it.id == id }
+                LaunchedEffect(id) { viewModel.openTeam(id, screen) }
+                val logo = state.serverTeams.logos[id]?.image
+                // Leaving and deleting end on the Teams tab, unless the user left the screen meanwhile.
+                WhenTeamDone(screen) { leave(Routes.TEAM) }
+                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
+                TeamScreen(
+                    team, loading = team == null && read?.problem == null, problem = read?.problem,
+                    onSeats = { viewModel.clearTeamProblem(); go(Routes.teamSeats(id)) }, onRetry = { viewModel.openTeam(id, screen) },
+                    onBack = back,
+                    // The new members of the screen's first answer, which the app marks seen; the mark keeps the line (P6-C3).
+                    recentJoins = read?.recentJoins,
+                    myUserId = state.account.user?.id, logo = remember(logo) { logo?.asImageBitmap() }, busy = state.serverTeams.busy,
+                    actionProblem = state.serverTeams.problem,
+                    actions = TeamActions(
+                        onSettings = { viewModel.clearTeamProblem(); go(Routes.teamSettings(id)) },
+                        onBlocked = { viewModel.clearTeamProblem(); go(Routes.teamBlocked(id)) },
+                        onJersey = { viewModel.clearTeamProblem(); go(Routes.teamJersey(id)) },
+                        onRemove = { userId, done -> viewModel.removeMember(id, userId, done) },
+                        onTransfer = { userId, done -> viewModel.transferCaptain(id, userId, done) },
+                        onLeave = { viewModel.leaveTeam(id) { viewModel.finishTeamScreen(screen, id) } },
+                        onDelete = { viewModel.deleteServerTeam(id) { viewModel.finishTeamScreen(screen, id) } },
+                        onDismiss = viewModel::clearTeamProblem,
+                    ),
+                )
+            }
+            composable(Routes.TEAM_SETTINGS) { entry ->
+                val id = entry.arguments?.getString("id").orEmpty()
+                val team = state.serverTeams.teamOf(id)
+                val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { viewModel.setLogo(id, it) } }
+                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); viewModel.clearDraftLogo(); nav.popBackStack() }
+                WhenTeamDone(entry.id) { leave(Routes.TEAM_SETTINGS) }
+                if (team == null || !team.captain) {
+                    // The form goes without the user: a picture the app still prepares for it goes too, as with the way back.
+                    LaunchedEffect(Unit) { viewModel.clearDraftLogo(); leave(Routes.TEAM_SETTINGS) }
+                } else {
+                    val logo = state.serverTeams.logos[id]?.image
+                    TeamSettingsScreen(
+                        team, logo = remember(logo) { logo?.asImageBitmap() }, busy = state.serverTeams.busy, problem = state.serverTeams.problem,
+                        onSave = { name, schedule -> viewModel.saveTeamSettings(id, name, schedule) { viewModel.finishTeamScreen(entry.id, id) } },
+                        onPickLogo = { viewModel.clearTeamProblem(); logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        onRemoveLogo = { viewModel.removeLogo(id) },
+                        onEdit = viewModel::clearTeamProblem, onBack = back, preparingLogo = state.serverTeams.preparingLogo,
+                    )
+                }
+            }
+            composable(Routes.TEAM_JERSEY) { entry ->
+                val id = entry.arguments?.getString("id").orEmpty()
+                val team = state.serverTeams.teamOf(id)
+                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
+                WhenTeamDone(entry.id) { leave(Routes.TEAM_JERSEY) }
+                if (team == null) {
+                    LaunchedEffect(Unit) { leave(Routes.TEAM_JERSEY) }
+                } else {
+                    TeamJerseyScreen(
+                        team.myJersey, busy = state.serverTeams.busy, problem = state.serverTeams.problem,
+                        onSave = { viewModel.setJersey(id, it) { viewModel.finishTeamScreen(entry.id, id) } },
+                        onEdit = viewModel::clearTeamProblem, onBack = back,
+                    )
+                }
+            }
+            composable(Routes.TEAM_BLOCKED) { entry ->
+                val id = entry.arguments?.getString("id").orEmpty()
+                LaunchedEffect(id) { viewModel.loadBlocked(id) }
+                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
+                TeamBlockedScreen(
+                    state.serverTeams.blocked?.takeIf { it.teamId == id }, busy = state.serverTeams.busy, problem = state.serverTeams.problem,
+                    onUnblock = { viewModel.unblock(id, it) }, onRetry = { viewModel.loadBlocked(id) },
+                    onBack = back,
+                )
+            }
+            composable(Routes.TEAM_SEATS) { entry ->
+                val id = entry.arguments?.getString("id").orEmpty()
+                val team = state.serverTeams.teamOf(id)
+                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
+                WhenTeamDone(entry.id) { leave(Routes.TEAM_SEATS) }
+                if (team == null || !team.captain) {
+                    LaunchedEffect(Unit) { leave(Routes.TEAM_SEATS) }
+                } else {
+                    TeamSeatsScreen(
+                        team, state.serverTeams.busy, state.serverTeams.problem,
+                        onSave = { count, moves -> viewModel.saveSeats(id, count, moves) { viewModel.finishTeamScreen(entry.id, id) } },
+                        onEdit = viewModel::clearTeamProblem, onBack = back,
+                    )
+                }
             }
             composable(Routes.PROFILE) {
                 val context = LocalContext.current
@@ -488,10 +669,10 @@ fun VolleyStatApp(
                     onDelete = viewModel::deleteAccount, onBack = { viewModel.clearAccountProblem(); nav.popBackStack() },
                 )
             }
-            composable(Routes.TEAM) { entry ->
+            composable(Routes.ROSTER) { entry ->
                 val team = state.teams.firstOrNull { it.id == entry.arguments?.getString("id") }
                 if (team == null) {
-                    LaunchedEffect(Unit) { leave(Routes.TEAM) }
+                    LaunchedEffect(Unit) { leave(Routes.ROSTER) }
                 } else {
                     TeamRosterScreen(
                         team, onAddPlayer = { name, jersey -> viewModel.addPlayer(team.id, name, jersey) },
@@ -515,7 +696,7 @@ fun VolleyStatApp(
             composable(Routes.NEW_TEAMS) {
                 MatchTeamsScreen(
                     state.draft, state.teams, onChoose = { home, team -> viewModel.chooseTeam(home, team) }, onAddTeam = viewModel::addTeam,
-                    onOpenRoster = { go(Routes.team(it.id)) }, onContinue = { go(Routes.NEW_VIDEO) }, onBack = { nav.popBackStack() },
+                    onOpenRoster = { go(Routes.roster(it.id)) }, onContinue = { go(Routes.NEW_VIDEO) }, onBack = { nav.popBackStack() },
                 )
             }
             composable(Routes.NEW_VIDEO) { VideoRoute(state, viewModel, nav) }
@@ -653,6 +834,20 @@ fun VolleyStatApp(
 private fun StopAccountCallOnLeave(viewModel: AppViewModel) {
     val activity = LocalActivity.current
     DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) viewModel.cancelAccountCall() } }
+}
+
+/**
+ * A team screen's way back (P7-C2): the system back gesture or key does what the top bar's arrow does. Both clear the
+ * screen's refusal, and Takım Kur's also its logo, so neither shows on the screen the user returns to or on the next form.
+ * While a team call is [busy] the arrow is off, and the system back does nothing either (APP-1 of the B4 review): the
+ * screen that sent the call stays and shows how it ended, as the app's other screens do while they wait, and for no longer
+ * than they do (ApiClient.correctionTimeoutMs). A dialog that is open takes the system back first.
+ */
+@Composable
+private fun teamBack(busy: Boolean, onBack: () -> Unit): () -> Unit {
+    BackHandler(enabled = !busy, onBack = onBack)
+    BackHandler(enabled = busy) {}
+    return onBack
 }
 
 /** 05 with its system launcher. The picker hands over exactly one video and needs no storage permission. */

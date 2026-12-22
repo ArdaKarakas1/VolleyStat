@@ -39,6 +39,21 @@ CONTRACT_ROUTES = [
     ("/v1/me/display-name", "put"),
     ("/v1/me/password", "put"),
     ("/v1/me/delete", "post"),
+    ("/v1/teams", "get"),
+    ("/v1/teams/{team_id}", "put"),
+    ("/v1/teams/{team_id}", "get"),
+    ("/v1/teams/{team_id}/settings", "put"),
+    ("/v1/teams/{team_id}/seats", "put"),
+    ("/v1/teams/{team_id}/members/{user_id}/jersey", "put"),
+    ("/v1/teams/{team_id}/members/{user_id}", "delete"),
+    ("/v1/teams/{team_id}/blocks", "get"),
+    ("/v1/teams/{team_id}/blocks/{user_id}", "delete"),
+    ("/v1/teams/{team_id}/joins-seen", "post"),
+    ("/v1/teams/{team_id}/captain", "post"),
+    ("/v1/teams/{team_id}", "delete"),
+    ("/v1/teams/{team_id}/logo", "put"),
+    ("/v1/teams/{team_id}/logo", "delete"),
+    ("/v1/teams/{team_id}/logo", "get"),
 ]
 
 
@@ -51,9 +66,9 @@ def test_the_openapi_document_does_not_depend_on_the_analyzer(storage):
     assert create_app(storage, analyzer="demo").openapi() == create_app(storage, analyzer="none").openapi()
 
 
-def test_the_app_is_version_0_9_0_and_serves_every_route_of_the_contract(storage):
+def test_the_app_is_version_0_10_0_and_serves_every_route_of_the_contract(storage):
     spec = create_app(storage, analyzer="none").openapi()
-    assert spec["info"]["version"] == "0.9.0"
+    assert spec["info"]["version"] == "0.10.0"
     missing = [(path, method) for path, method in CONTRACT_ROUTES if method not in spec["paths"].get(path, {})]
     assert missing == []
 

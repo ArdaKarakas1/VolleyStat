@@ -18,7 +18,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import access, accounts, content, corrections, deletion, jobs, media, quotas, report, review, storagelock, sweep
+from . import (
+    access, accounts, content, corrections, deletion, jobs, media, quotas, report, review, storagelock, sweep, teams,
+)
 from .access import READ, REVIEW
 from .analyzers import load_analyzer, require_known_kind
 from .analyzers.base import MODEL, Analyzer
@@ -30,7 +32,7 @@ CHUNK_SIZE = 4 * 1024 * 1024
 CHUNK_ROUTE = re.compile(r"/v1/uploads/[^/]+/chunks")
 MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024
 ALLOWED_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska"}
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 
 
 class MatchRulesInput(BaseModel):
@@ -158,7 +160,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     if analyzer is not None:
         require_known_kind(analyzer)
     # An unknown gate setting or disk floor must stop the start-up too, before storage is touched.
-    signup_mode, team_mode = accounts.settings()
+    signup_mode = accounts.settings()
     floor = quotas.settings()
     storage = Path(storage_root or os.environ.get("VOLLEYSTAT_STORAGE") or (Path(__file__).parent.parent / "storage")).resolve()
     storage.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -203,6 +205,8 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     sweeper = sweep.Sweeper(connect, files)
     storage_lock = storagelock.StorageLock(storage)
     hash_pool = accounts.HashPool()
+    # One limiter for the whole app: the login and password counts, and the daily count of team creations.
+    limiter = accounts.Limiter()
 
     def uptime(db) -> float:
         """The server's uptime (sweep.py), read inside the caller's write transaction: what a touch and the mark
@@ -236,6 +240,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     app.state.sweeper = sweeper
     app.state.storage_lock = storage_lock
     app.state.hash_pool = hash_pool
+    app.state.limiter = limiter
     app.add_middleware(BodyLimit, exempt=is_chunk_upload)
 
     @app.exception_handler(StarletteHTTPException)
@@ -260,7 +265,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                 "analyzer": {"id": info.id, "version": info.version, "kind": info.kind} if info is not None else None,
                 "mediaProbe": "available" if media.probe_available() else "unavailable",
                 "maxVideoBytes": MAX_VIDEO_BYTES, "chunkSizeBytes": CHUNK_SIZE,
-                "accounts": {"signup": signup_mode, "teams": team_mode}}
+                "accounts": {"signup": signup_mode}}
 
     def insert_match(db, match_id: str, payload: MatchInput, caller: accounts.Caller):
         """A personal match of the caller (design 5.6): only that account sees it."""
@@ -659,6 +664,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     app.include_router(jobs.router(connect, analyzer, worker, current_user))
     app.include_router(review.router(connect, current_user))
     app.include_router(corrections.router(connect, current_user))
-    app.include_router(accounts.router(connect, db_path, signup_mode, accounts.Limiter(), hash_pool,
+    app.include_router(accounts.router(connect, db_path, signup_mode, limiter, hash_pool,
                                        current_user, files, worker.release, uptime))
+    app.include_router(teams.router(connect, db_path, current_user, limiter))
     return app

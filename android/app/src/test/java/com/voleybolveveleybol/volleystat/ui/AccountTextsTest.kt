@@ -8,10 +8,15 @@ import com.voleybolveveleybol.volleystat.data.AttemptScope
 import com.voleybolveveleybol.volleystat.data.AuthProblem
 import com.voleybolveveleybol.volleystat.data.PasswordRule
 import com.voleybolveveleybol.volleystat.data.SignupClosedReason
+import com.voleybolveveleybol.volleystat.data.SignupMode
 import com.voleybolveveleybol.volleystat.ui.screens.AccountAction
 import com.voleybolveveleybol.volleystat.ui.screens.accountProblemText
 import com.voleybolveveleybol.volleystat.ui.screens.resolve
 import com.voleybolveveleybol.volleystat.ui.screens.waitText
+import com.voleybolveveleybol.volleystat.ui.screens.teamProblemText
+import com.voleybolveveleybol.volleystat.data.TeamProblem
+import com.voleybolveveleybol.volleystat.data.TeamLimitScope
+import com.voleybolveveleybol.volleystat.model.TeamRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,6 +52,14 @@ class AccountTextsTest {
         assertEquals(string(R.string.register_gate), text(AuthProblem.SignupClosed(SignupClosedReason.NO_LINK), action))
         assertEquals(string(R.string.register_gate), text(AuthProblem.SignupClosed(SignupClosedReason.OPEN_MATCH_LINK), action))
         assertEquals(string(R.string.register_code_invalid), text(AuthProblem.SignupCodeInvalid, action))
+        // Slice B4 (F3 of the v5.1 checker): only after health said OPEN does the text offer to leave the field empty.
+        assertEquals(string(R.string.register_code_invalid_open), accountProblemText(AuthProblem.SignupCodeInvalid, action, SignupMode.OPEN).resolve(context))
+        assertEquals(string(R.string.register_code_invalid), accountProblemText(AuthProblem.SignupCodeInvalid, action, SignupMode.LINK).resolve(context))
+        assertEquals(string(R.string.register_code_invalid), accountProblemText(AuthProblem.SignupCodeInvalid, action, null).resolve(context))
+        // A closed gate keeps B2's text under every mode: the form switches to LINK with it.
+        SignupMode.entries.forEach { mode ->
+            assertEquals(string(R.string.register_gate), accountProblemText(AuthProblem.SignupClosed(SignupClosedReason.NO_LINK), action, mode).resolve(context))
+        }
         assertEquals(string(R.string.username_taken), text(AuthProblem.UsernameTaken, action))
         assertEquals(string(R.string.username_invalid), text(AuthProblem.UsernameInvalid, action))
         assertEquals(string(R.string.display_name_invalid), text(AuthProblem.DisplayNameInvalid, action))
@@ -155,6 +168,107 @@ class AccountTextsTest {
                 listOf(" - ", " – ", " — ", "--", "olabilir.").forEach { assertFalse("$problem $action: $shown", shown.contains(it)) }
             }
         }
+    }
+
+    /** Slice B4: the texts of the sign-up mode and of the one unfinished upload pass the same checks as every account text. */
+    @Test fun theNewSignupTextsJoinNoClausesWithADashAndNameNoCode() {
+        val sentences = listOf(
+            string(R.string.start_body), string(R.string.start_body_link), string(R.string.start_body_any, string(R.string.action_create_account)),
+            string(R.string.register_code_empty_ok), string(R.string.register_code_invalid_open), string(R.string.privacy_signup_open),
+            string(R.string.upload_one_unfinished),
+        )
+        val label = string(R.string.action_have_signup_code)
+        sentences.forEach { shown -> assertTrue(shown, shown.isNotBlank() && shown.endsWith(".")) }
+        (sentences + label).forEach { shown ->
+            listOf(" - ", " – ", " — ", "--", "olabilir.").forEach { assertFalse(shown, shown.contains(it)) }
+            // No server code and no setting: the user sees what the server does, in words.
+            listOf("OPEN", "LINK", "NO_LINK", "SIGNUP", "QUOTA", "UNFINISHED", "VOLLEYSTAT").forEach { assertFalse(shown, shown.contains(it)) }
+            assertFalse(shown, Regex("%[0-9]").containsMatchIn(shown))
+        }
+        assertEquals("a button label", "Kayıt Kodum Var", label)
+        // The text of an unread health names the button the start screen shows.
+        assertTrue(string(R.string.start_body_any, string(R.string.action_create_account)).contains(string(R.string.action_create_account)))
+    }
+
+    /**
+     * Slice B4 (plan D6): the text of 422 NAME_INVALID states exactly the rule the server checks, with the bounds the app
+     * shares with the server (TeamRules, tied to the server by TeamE2eTest). The server takes any other character ("Kuzey
+     * Spor & Co." passes), so the text names no character class as the only allowed one.
+     */
+    @Test fun theTeamNameRuleNamesTheServersBoundsAndNoCharacterClassAsTheOnlyOne() {
+        val rule = string(R.string.team_name_invalid, TeamRules.NAME_MIN, TeamRules.NAME_MAX)
+        assertEquals(rule, teamProblemText(TeamProblem.NameInvalid).resolve(context))
+        assertTrue(rule, rule.contains("2") && rule.contains("40"))
+        assertTrue(rule, rule.contains("en az bir harf ya da rakam"))
+        listOf("yalnız", "sadece").forEach { assertFalse("$it in: $rule", rule.contains(it, ignoreCase = true)) }
+        listOf(" - ", " – ", " — ", "--", "olabilir.").forEach { assertFalse(rule, rule.contains(it)) }
+        assertFalse(rule, Regex("%[0-9]").containsMatchIn(rule))
+    }
+
+    /** Slice B4: every text of the team screens passes the checks of every account text, and the seat texts state the server's numbers. */
+    @Test fun theTeamTextsJoinNoClausesWithADashAndNameNoCode() {
+        val sentences = listOf(
+            string(R.string.teams_empty_body, string(R.string.action_create_team)), string(R.string.team_new_seats_body),
+            string(R.string.team_limit_captain, 3), string(R.string.team_limit_member, 20), string(R.string.team_wait_create, "2 dakika"),
+            string(R.string.team_seats_body), string(R.string.lineup_body, string(R.string.action_save)), string(R.string.seats_invalid),
+            string(R.string.seats_invalid_captain), string(R.string.seats_below_starter, 7, 6), string(R.string.seats_below_substitute, 3, 2),
+            string(R.string.seats_raise_or_swap_hint), string(R.string.seats_swap_hint), string(R.string.team_starter_free_hint, 1, 2),
+            string(R.string.team_no_access), string(R.string.team_gone), string(R.string.team_captain_only), string(R.string.teams_server_older),
+            string(R.string.team_time_invalid),
+            // P7: member management, Çıkarılanlar, the settings and the logo.
+            string(R.string.transfer_captain_limit, "Ece", 3), string(R.string.jersey_taken, 12), string(R.string.member_remove_body_no_invite),
+            string(R.string.team_jersey_body), string(R.string.jersey_empty_hint), string(R.string.logo_invalid), string(R.string.logo_unreadable),
+            string(R.string.logo_too_large), string(R.string.team_leave_body), string(R.string.team_delete_body), string(R.string.transfer_body, "Ece"),
+            string(R.string.team_must_transfer), string(R.string.blocked_empty_body), string(R.string.privacy_teams),
+        )
+        val labels = listOf(
+            string(R.string.team_new_my_seat), string(R.string.seat_starter), string(R.string.seat_substitute), string(R.string.seats_title),
+            string(R.string.team_recent_joins, 2), string(R.string.team_starters), string(R.string.team_substitutes), string(R.string.action_create_team),
+            string(R.string.team_seat_line, 5, 6, 1, 2), string(R.string.team_role_captain), string(R.string.team_role_member),
+            string(R.string.team_new_joins_a11y, 2), string(R.string.field_team_name), string(R.string.field_substitute_seats),
+            string(R.string.field_schedule_day), string(R.string.field_schedule_time), string(R.string.team_schedule_none),
+            string(R.string.field_my_jersey), string(R.string.action_save), string(R.string.teams_loading), string(R.string.team_loading),
+            string(R.string.teams_empty_title), string(R.string.team_schedule, "Salı", "20:00"),
+            string(R.string.blocked_title), string(R.string.action_unblock), string(R.string.jersey_title), string(R.string.action_not_now),
+            string(R.string.action_leave_team), string(R.string.action_transfer_captain), string(R.string.action_team_settings), string(R.string.field_logo),
+            string(R.string.action_pick_logo), string(R.string.action_remove_logo), string(R.string.team_leave_title), string(R.string.action_delete_team),
+            string(R.string.team_delete_title), string(R.string.transfer_title), string(R.string.action_remove_member), string(R.string.member_remove_title, "Ece"),
+            string(R.string.blocked_empty), string(R.string.blocked_loading), string(R.string.blocked_on, "25 Kasım 2026"), string(R.string.member_options_a11y, "Ece"),
+        )
+        sentences.forEach { shown -> assertTrue(shown, shown.isNotBlank() && shown.endsWith(".")) }
+        (sentences + labels).forEach { shown ->
+            listOf(" - ", " – ", " — ", "--", "olabilir.").forEach { assertFalse(shown, shown.contains(it)) }
+            listOf("TEAM", "SEATS", "CAPTAIN", "NOT_FOUND", "STARTER", "SUBSTITUTE", "TOO_MANY", "JERSEY", "LOGO", "WEBP", "TRANSFER").forEach { assertFalse(shown, shown.contains(it)) }
+            assertFalse(shown, Regex("%[0-9]").containsMatchIn(shown))
+        }
+        // The fixed numbers of the texts are the server's (design 2.3; backend/app/teams.py).
+        assertTrue(string(R.string.team_new_seats_body).startsWith("Bir takımda her zaman ${TeamRules.STARTERS} as yeri olur."))
+        assertTrue(string(R.string.team_new_seats_body).contains("yedek yeri sayısını ${TeamRules.DEFAULT_SUBSTITUTES} olarak"))
+        listOf(R.string.team_new_seats_body, R.string.team_seats_body, R.string.seats_invalid).forEach {
+            assertTrue(string(it), string(it).contains("0 ile ${TeamRules.SUBSTITUTES_MAX} arasında"))
+        }
+        // The team texts read the server's limits and waits through their arguments.
+        assertEquals(string(R.string.team_wait_create, "2 dakika"), teamProblemText(TeamProblem.TooMany(120)).resolve(context))
+        assertEquals(string(R.string.team_captain_only), teamProblemText(TeamProblem.CaptainOnly).resolve(context))
+        assertEquals(string(R.string.teams_server_older), teamProblemText(TeamProblem.ServerOutdated).resolve(context))
+        assertEquals(string(R.string.net_no_answer), teamProblemText(TeamProblem.Unreachable).resolve(context))
+        // Any other answer reads as the account calls read it: a refusal changed nothing, a 5xx leaves the outcome open.
+        assertEquals(string(R.string.account_refused), teamProblemText(TeamProblem.Failed(422, "VALIDATION_ERROR")).resolve(context))
+        assertEquals(string(R.string.account_outcome_unknown), teamProblemText(TeamProblem.Failed(500, "INTERNAL")).resolve(context))
+        assertEquals(string(R.string.account_outcome_unknown_on_the_way), teamProblemText(TeamProblem.Failed(502, "HTTP_502")).resolve(context))
+        assertEquals(string(R.string.account_unexpected_change_signed_in), teamProblemText(TeamProblem.Failed(200, "UNEXPECTED_ANSWER")).resolve(context))
+        // P7's refusals read the server's numbers, and a refusal without its number names none.
+        assertEquals(string(R.string.jersey_taken, 12), teamProblemText(TeamProblem.JerseyTaken(12)).resolve(context))
+        assertEquals(string(R.string.account_refused), teamProblemText(TeamProblem.JerseyTaken(null)).resolve(context))
+        assertEquals(string(R.string.transfer_captain_limit, "Ece", 3), teamProblemText(TeamProblem.Limit(TeamLimitScope.CAPTAIN, 3, "u-2", "Ece")).resolve(context))
+        assertEquals(string(R.string.team_must_transfer), teamProblemText(TeamProblem.MustTransfer).resolve(context))
+        assertEquals(string(R.string.logo_invalid), teamProblemText(TeamProblem.LogoInvalid("small")).resolve(context))
+        assertEquals(string(R.string.logo_unreadable), teamProblemText(TeamProblem.LogoUnreadable).resolve(context))
+        assertEquals(string(R.string.logo_too_large), teamProblemText(TeamProblem.LogoTooLarge).resolve(context))
+        // The verbatim texts of the design (plan §11.1, §11.2).
+        assertEquals("%1\$s şu an en az %2\$d takımın kaptanı. Sunucu bir kişiye en çok %2\$d takımın kaptanlığını verir.", context.resources.getString(R.string.transfer_captain_limit))
+        assertEquals("Bir üyeyi çıkarınca sunucu bu hesabın takıma yeniden katılmasını engeller. Engeli Çıkarılanlar listesinden kaldırabilirsin.", string(R.string.member_remove_body_no_invite))
+        assertEquals("Takım arkadaşların forma numaranı görür.", string(R.string.team_jersey_body))
     }
 
     /**

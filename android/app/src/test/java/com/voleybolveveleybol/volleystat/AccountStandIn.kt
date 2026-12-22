@@ -36,8 +36,28 @@ class AccountStandIn : AutoCloseable {
     /** Routes as "METHOD /path" whose requests wait for their latch before the stand-in reads them. The request is recorded on arrival. */
     val hold = ConcurrentHashMap<String, CountDownLatch>()
 
+    /**
+     * The sign-up mode health names in `accounts.signup` (slice B4). OPEN is the default the CI backend runs; null leaves
+     * `accounts` out, as a server before 0.8 does. The stand-in's registration opens accounts whatever this says: a test
+     * that needs a closed gate answers POST /auth/register through [answers].
+     */
+    @Volatile var signup: String? = "OPEN"
+
+    /**
+     * The teams GET /teams answers with (slice B4), whatever the session: the screens that walk the whole app read the list
+     * on Home, and a session the stand-in does not know must not end there. Empty by default.
+     */
+    @Volatile var teams: org.json.JSONArray = org.json.JSONArray()
+
     /** Routes as "METHOD /path" that answer this way instead of as the stand-in would, while they are in here. */
     val answers = ConcurrentHashMap<String, () -> MockResponse>()
+
+    /**
+     * [hold] and [answers] for the routes a pattern matches, such as Takım Kur's PUT /teams/{id}, whose id the phone draws.
+     * A route's own entry in [hold] or [answers] comes first.
+     */
+    val holdLike = ConcurrentHashMap<Regex, CountDownLatch>()
+    val answersLike = ConcurrentHashMap<Regex, () -> MockResponse>()
 
     val baseUrl: String get() = server.url("/v1").toString()
 
@@ -46,9 +66,9 @@ class AccountStandIn : AutoCloseable {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val key = "${request.method} ${request.requestUrl!!.encodedPath.removePrefix("/v1")}"
                 requests += key to request.getHeader("Authorization")
-                hold[key]?.await(15, TimeUnit.SECONDS)
+                (hold[key] ?: holdLike.entries.firstOrNull { it.key.matches(key) }?.value)?.await(15, TimeUnit.SECONDS)
                 return synchronized(this@AccountStandIn) {
-                    val answer = answers[key]?.invoke() ?: route(request)
+                    val answer = answers[key]?.invoke() ?: answersLike.entries.firstOrNull { it.key.matches(key) }?.value?.invoke() ?: route(request)
                     if (loseNextAnswerOf != key) return@synchronized answer
                     loseNextAnswerOf = null
                     MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
@@ -84,7 +104,10 @@ class AccountStandIn : AutoCloseable {
         val body = request.body.readUtf8().ifEmpty { "{}" }.let(::JSONObject)
         val signedIn = authorization?.removePrefix("Bearer ")?.let { sessions[it] }?.let { accounts[it] }
         return when ("${request.method} $path") {
-            "GET /health" -> ok(JSONObject().put("status", "ok").put("mediaProbe", "available").put("maxVideoBytes", 1000))
+            "GET /health" -> ok(
+                JSONObject().put("status", "ok").put("mediaProbe", "available").put("maxVideoBytes", 1000)
+                    .apply { signup?.let { put("accounts", JSONObject().put("signup", it)) } },
+            )
             "POST /auth/register" -> {
                 val username = body.getString("username")
                 if (accounts.containsKey(username)) return refuse(409, "USERNAME_TAKEN")
@@ -121,6 +144,7 @@ class AccountStandIn : AutoCloseable {
                     ok(JSONObject().put("user", user(signedIn)))
                 }
             }
+            "GET /teams" -> ok(JSONObject().put("teams", teams))
             "POST /me/delete" -> when {
                 signedIn == null -> refuse(401, "AUTH_REQUIRED")
                 body.getString("password") != signedIn.password -> refuse(403, "PASSWORD_WRONG")
@@ -153,7 +177,7 @@ class AccountStandIn : AutoCloseable {
     fun busy(retryAfterSeconds: Int) = refuse(503, "SERVER_BUSY").setHeader("Retry-After", retryAfterSeconds.toString())
 
     /** The API's error envelope. A 401 names the Bearer scheme, as the real server does. */
-    private fun refuse(status: Int, code: String, details: JSONObject = JSONObject()) = MockResponse().setResponseCode(status).setHeader("Content-Type", "application/json")
+    fun refuse(status: Int, code: String, details: JSONObject = JSONObject()) = MockResponse().setResponseCode(status).setHeader("Content-Type", "application/json")
         .setBody(JSONObject().put("error", JSONObject().put("code", code).put("message", code).put("details", details)).toString())
         .apply { if (status == 401) setHeader("WWW-Authenticate", "Bearer") }
 }

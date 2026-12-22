@@ -11,6 +11,14 @@ import com.voleybolveveleybol.volleystat.model.Rally
 import com.voleybolveveleybol.volleystat.model.RallyList
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
+import com.voleybolveveleybol.volleystat.model.BlockedMember
+import com.voleybolveveleybol.volleystat.model.Schedule
+import com.voleybolveveleybol.volleystat.model.Seat
+import com.voleybolveveleybol.volleystat.model.SeatCount
+import com.voleybolveveleybol.volleystat.model.SeatCounts
+import com.voleybolveveleybol.volleystat.model.TeamInfo
+import com.voleybolveveleybol.volleystat.model.TeamMember
+import com.voleybolveveleybol.volleystat.model.TeamRole
 import com.voleybolveveleybol.volleystat.model.SetPoint
 import com.voleybolveveleybol.volleystat.model.SetScore
 import com.voleybolveveleybol.volleystat.model.StatValue
@@ -21,6 +29,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Base64
 
 /**
  * A reply the server sent with an error status. [code] is the server's error code. [retryAfterSeconds]
@@ -68,7 +77,16 @@ class SignedIn(val user: AccountUser, val token: String, val expiresAt: String, 
     override fun toString() = "SignedIn(user=$user, expiresAt=$expiresAt, token=<hidden>, deviceToken=${if (deviceToken == null) "none" else "<hidden>"})"
 }
 
-data class Health(val maxVideoBytes: Long, val probeAvailable: Boolean)
+/** How the server opens accounts, from health's `accounts.signup` (docs/API_V1.md section 10, "Kayıt kapısı"). */
+enum class SignupMode {
+    /** A registration needs neither a link nor an operator code (the default from server 0.10). */
+    OPEN,
+    /** A registration needs an operator code until invite links come (slice B5): `VOLLEYSTAT_SIGNUP=link`. */
+    LINK,
+}
+
+/** [signup] is null when health named no mode this app knows: an older server, or a value of a later version. */
+data class Health(val maxVideoBytes: Long, val probeAvailable: Boolean, val signup: SignupMode? = null)
 
 /** What the server is told about a match. Player names are never part of it. */
 data class MatchInfo(
@@ -98,6 +116,7 @@ class ApiClient(
      * How long the app waits for the answer to a correction, and for the list and the cards it
      * reads right after one. The screen that sent the correction keeps the user until all three
      * are there, so the wait is short: the server applies a correction in one small transaction.
+     * The writes to a team wait as long, because their screens keep the user as well (RE-1).
      */
     val correctionTimeoutMs: Int = CORRECTION_TIMEOUT_MS,
     private val token: String? = null,
@@ -105,6 +124,8 @@ class ApiClient(
 ) {
     companion object {
         const val CORRECTION_TIMEOUT_MS = 15_000
+        /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB (design 4.2). */
+        const val LOGO_READ_LIMIT = 64 * 1024
     }
 
     // ----- Accounts (docs/API_V1.md, section 10) -----
@@ -170,11 +191,147 @@ class ApiClient(
         var contentType: String? = null
     }
 
+    // ----- Teams (docs/API_V1.md, section 10, Takımlar; slice B4) -----
+    // A team id is chosen by the phone, so a creation whose answer was lost is repeated with the same id (design 9.6).
+    // Every write but joins-seen keeps the user on its screen, so it waits only [correctionTimeoutMs] for the answer.
+
+    /** The teams of the signed-in account, in the order it joined them. */
+    fun teams(): List<TeamInfo> = readable { request("GET", "/teams").getJSONArray("teams").objects().map(::parseTeamInfo) }
+
+    /**
+     * Creates the team under [teamId], or reads the caller's team that already has it. The second value is true for the
+     * server's 201 (a new team) and false for its 200 (the repeat of a creation that already happened). A null
+     * [schedule] or [jersey] is left out of the body.
+     */
+    fun putTeam(teamId: String, name: String, substituteSeats: Int, captainSeat: Seat, schedule: Schedule?, jersey: Int?): Pair<TeamInfo, Boolean> {
+        val body = JSONObject().put("name", name).put("substituteSeats", substituteSeats).put("captainSeat", captainSeat.name)
+            .putOpt("schedule", schedule?.let(::scheduleJson)).putOpt("jersey", jersey)
+        val received = Received()
+        val team = readable(received) { parseTeamInfo(request("PUT", "/teams/$teamId", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs, received = received)) }
+        return team to (received.status == 201)
+    }
+
+    fun team(teamId: String): TeamInfo = readable { parseTeamInfo(request("GET", "/teams/$teamId")) }
+
+    /** Sets the name and the usual match day and time (captain). Both are named: a null [schedule] clears it. */
+    fun teamSettings(teamId: String, name: String, schedule: Schedule?): TeamInfo {
+        val body = JSONObject().put("name", name).put("schedule", schedule?.let(::scheduleJson) ?: JSONObject.NULL)
+        return readable { parseTeamInfo(request("PUT", "/teams/$teamId/settings", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
+    }
+
+    /**
+     * The final state the captain wants: the substitute count and the members whose seat type changes. The server checks
+     * the final state, so the same request twice changes nothing; the 6 starter seats are never named.
+     */
+    fun teamSeats(teamId: String, substituteSeats: Int, moves: Map<String, Seat>): TeamInfo {
+        val body = JSONObject().put("substituteSeats", substituteSeats)
+            .put("moves", JSONArray(moves.map { (userId, seat) -> JSONObject().put("userId", userId).put("seat", seat.name) }))
+        return readable { parseTeamInfo(request("PUT", "/teams/$teamId/seats", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
+    }
+
+    /** Moves the captain's mark for the new-member badge to [upTo], the newest join the team screen showed. */
+    fun joinsSeen(teamId: String, upTo: String) {
+        request("POST", "/teams/$teamId/joins-seen", JSONObject().put("upTo", upTo).toString().toByteArray(), expectedStatus = 204)
+    }
+
+    /** Deletes the team with its seats, memberships and blocks (captain). Only the route's own 204 counts. */
+    fun deleteTeam(teamId: String) {
+        request("DELETE", "/teams/$teamId", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
+    }
+
+    /** Sets a member's jersey; null clears it. A member sets their own, the captain anyone's. The answer is the member's row. */
+    fun setJersey(teamId: String, userId: String, jersey: Int?): TeamMember {
+        val body = JSONObject().put("jersey", jersey ?: JSONObject.NULL)
+        return readable { parseMember(request("PUT", "/teams/$teamId/members/$userId/jersey", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
+    }
+
+    /**
+     * Ends a membership: the account's own id leaves the team, another member's id removes that member (captain), and the
+     * server blocks the removed account in the team's seat pool. Only the route's own 204 counts.
+     */
+    fun removeMember(teamId: String, userId: String) {
+        request("DELETE", "/teams/$teamId/members/$userId", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
+    }
+
+    /** The accounts the captain removed, in the order of their removal (captain). */
+    fun blocks(teamId: String): List<BlockedMember> = readable {
+        request("GET", "/teams/$teamId/blocks").getJSONArray("blocked").objects().map {
+            BlockedMember(it.getString("userId"), it.getString("displayName"), it.getString("blockedAt"))
+        }
+    }
+
+    /** Lifts the block of [userId] (captain). The server answers 204 also when no block was there. */
+    fun unblock(teamId: String, userId: String) {
+        request("DELETE", "/teams/$teamId/blocks/$userId", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
+    }
+
+    /** Hands the captaincy to the member [userId]. The answer shows the team as the old captain now sees it, as a member. */
+    fun transferCaptain(teamId: String, userId: String): TeamInfo =
+        readable { parseTeamInfo(request("POST", "/teams/$teamId/captain", JSONObject().put("userId", userId).toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
+
+    /** Sends the logo's two lossy WebP files (captain, design 4.2) and reads the logo's new version. */
+    fun putLogo(teamId: String, large: ByteArray, small: ByteArray): Int {
+        val encoder = Base64.getEncoder()
+        val body = JSONObject().put("large", encoder.encodeToString(large)).put("small", encoder.encodeToString(small))
+        return readable { request("PUT", "/teams/$teamId/logo", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs).getJSONObject("logo").getInt("version") }
+    }
+
+    /** Removes the logo (captain). Only the route's own 204 counts. */
+    fun deleteLogo(teamId: String) {
+        request("DELETE", "/teams/$teamId/logo", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
+    }
+
+    /**
+     * The bytes of the team's logo in [size] (`large` or `small`), or null when the team has none (404 LOGO_NOT_FOUND).
+     * The server sends at most 36 KiB; an answer above [LOGO_READ_LIMIT] is no logo of this API, and the app reads no
+     * more of it.
+     */
+    fun logo(teamId: String, size: String): ByteArray? = try {
+        exchange("GET", "/teams/$teamId/logo?size=$size") { connection, status ->
+            connection.inputStream.use { stream ->
+                val bytes = stream.readNBytesCompat(LOGO_READ_LIMIT + 1)
+                if (bytes.size > LOGO_READ_LIMIT) throw ApiException(status, "UNEXPECTED_ANSWER", "The logo is larger than any logo of this API", JSONObject())
+                bytes
+            }
+        }
+    } catch (error: ApiException) {
+        if (error.code != "LOGO_NOT_FOUND") throw error
+        null
+    }
+
+    private fun parseMember(json: JSONObject) = TeamMember(
+        json.getString("userId"), json.getString("displayName"), json.intOrNull("jersey"), json.enumOf("role"), json.enumOf("seat"), json.getString("joinedAt"),
+    )
+
+    private fun scheduleJson(schedule: Schedule) = JSONObject().put("weekday", schedule.weekday).put("time", schedule.time)
+
+    /** A value of an enum this app knows. Any other value is an answer the app can not read, as a missing field is. */
+    private inline fun <reified T : Enum<T>> JSONObject.enumOf(name: String): T =
+        enumValues<T>().firstOrNull { it.name == getString(name) } ?: throw org.json.JSONException("$name: ${getString(name)}")
+
+    private fun parseSeatCount(json: JSONObject) = SeatCount(json.getInt("seats"), json.getInt("taken"), json.getInt("left"), json.getInt("deciding"))
+
+    /** The Team shape of design 9.3 (B4 form). Its invite is null until slice B5, so the app reads none. */
+    private fun parseTeamInfo(json: JSONObject): TeamInfo {
+        val seats = json.getJSONObject("seats")
+        return TeamInfo(
+            id = json.getString("id"), poolId = json.getString("poolId"), name = json.getString("name"), tag = json.getString("tag"),
+            schedule = json.optJSONObject("schedule")?.let { Schedule(it.getInt("weekday"), it.getString("time")) },
+            logoVersion = json.optJSONObject("logo")?.getInt("version"),
+            myRole = json.enumOf("myRole"), mySeat = json.enumOf("mySeat"), myJersey = json.intOrNull("myJersey"), newJoins = json.intOrNull("newJoins"),
+            members = json.getJSONArray("members").objects().map(::parseMember),
+            seats = SeatCounts(parseSeatCount(seats.getJSONObject("starter")), parseSeatCount(seats.getJSONObject("substitute"))),
+            waiting = seats.intOrNull("waiting"),
+        )
+    }
+
     fun health(): Health {
         val json = request("GET", "/health", timeoutMs = 5_000)
         return Health(
             maxVideoBytes = json.optLong("maxVideoBytes", 4L * 1024 * 1024 * 1024),
             probeAvailable = json.optString("mediaProbe") == "available",
+            // Server 0.10 names the mode in accounts.signup. Anything else (no accounts, no signup, another value) is unread.
+            signup = json.optJSONObject("accounts")?.opt("signup")?.let { value -> SignupMode.entries.firstOrNull { it.name == value } },
         )
     }
 
@@ -430,7 +587,34 @@ class ApiClient(
         headers: Map<String, String> = emptyMap(),
         expectedStatus: Int? = null,
         received: Received? = null,
-    ): JSONObject {
+    ): JSONObject = exchange(method, path, body, length, contentType, timeoutMs, headers, expectedStatus, received) { connection, status ->
+        val text = connection.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        // An answer that is not JSON comes from something that is not this API. It is a failed
+        // call like any other, not a crash.
+        if (text.isBlank()) JSONObject() else try {
+            JSONObject(text)
+        } catch (error: org.json.JSONException) {
+            throw ApiException(status, "UNEXPECTED_ANSWER", "The answer is not JSON", JSONObject(), contentType = connection.contentType)
+        }
+    }
+
+    /**
+     * Sends one request and hands a 2xx answer to [read], which reads the body as the call needs it: JSON for every call
+     * but the logo's bytes. Any other answer becomes an [ApiException], and a 401 AUTH_REQUIRED to a request that carried
+     * the session ends that session first.
+     */
+    private fun <T> exchange(
+        method: String,
+        path: String,
+        body: ByteArray? = null,
+        length: Int = body?.size ?: 0,
+        contentType: String = "application/json",
+        timeoutMs: Int = 60_000,
+        headers: Map<String, String> = emptyMap(),
+        expectedStatus: Int? = null,
+        received: Received? = null,
+        read: (HttpURLConnection, Int) -> T,
+    ): T {
         // An address the phone can not even read (a build without a server address) sends nothing either.
         val connection = try {
             URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
@@ -460,9 +644,8 @@ class ApiClient(
             }
             if (body != null) connection.outputStream.use { it.write(body, 0, length) }
             val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (status !in 200..299) {
+                val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 val error = runCatching { JSONObject(text).getJSONObject("error") }.getOrNull()
                 val failure = ApiException(
                     status = status,
@@ -480,13 +663,7 @@ class ApiClient(
             }
             received?.status = status
             received?.contentType = connection.contentType
-            // An answer that is not JSON comes from something that is not this API. It is a failed
-            // call like any other, not a crash.
-            return if (text.isBlank()) JSONObject() else try {
-                JSONObject(text)
-            } catch (error: org.json.JSONException) {
-                throw ApiException(status, "UNEXPECTED_ANSWER", "The answer is not JSON", JSONObject(), contentType = connection.contentType)
-            }
+            return read(connection, status)
         } finally {
             connection.disconnect()
         }
@@ -517,3 +694,15 @@ private fun unreadable401(status: Int, path: String, carriedSession: Boolean, co
 private fun JSONObject.optStringOrNull(name: String): String? = if (isNull(name)) null else getString(name)
 
 private fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+
+/** Reads at most [limit] bytes (InputStream.readNBytes needs API 33). */
+private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (out.size() < limit) {
+        val count = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (count < 0) break
+        out.write(buffer, 0, count)
+    }
+    return out.toByteArray()
+}

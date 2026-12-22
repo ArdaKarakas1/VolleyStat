@@ -10,6 +10,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.test.core.app.ActivityScenario
+import com.voleybolveveleybol.volleystat.BlockedRead
+import com.voleybolveveleybol.volleystat.TeamLogo
+import com.voleybolveveleybol.volleystat.model.BlockedMember
+import com.voleybolveveleybol.volleystat.ui.screens.TeamBlockedScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamJerseyScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamSettingsScreen
+import androidx.compose.ui.graphics.asImageBitmap
 import com.voleybolveveleybol.volleystat.AnalysisUi
 import com.voleybolveveleybol.volleystat.CorrectionProblem
 import com.voleybolveveleybol.volleystat.RalliesLoad
@@ -28,6 +39,7 @@ import com.voleybolveveleybol.volleystat.data.AttemptScope
 import com.voleybolveveleybol.volleystat.data.AuthProblem
 import com.voleybolveveleybol.volleystat.data.PasswordRule
 import com.voleybolveveleybol.volleystat.data.SignupClosedReason
+import com.voleybolveveleybol.volleystat.data.SignupMode
 import com.voleybolveveleybol.volleystat.ui.screens.DeleteAccountScreen
 import com.voleybolveveleybol.volleystat.ui.screens.LegacyScreen
 import com.voleybolveveleybol.volleystat.ui.screens.PasswordChangeScreen
@@ -82,6 +94,18 @@ import com.voleybolveveleybol.volleystat.ui.screens.ReviewScreen
 import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
 import com.voleybolveveleybol.volleystat.ui.screens.TeamRosterScreen
 import com.voleybolveveleybol.volleystat.ui.screens.TeamsScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamCreateScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamScreen
+import com.voleybolveveleybol.volleystat.ui.screens.TeamSeatsScreen
+import com.voleybolveveleybol.volleystat.TeamsUi
+import com.voleybolveveleybol.volleystat.data.TeamProblem
+import com.voleybolveveleybol.volleystat.model.Schedule
+import com.voleybolveveleybol.volleystat.model.Seat
+import com.voleybolveveleybol.volleystat.model.SeatCount
+import com.voleybolveveleybol.volleystat.model.SeatCounts
+import com.voleybolveveleybol.volleystat.model.TeamInfo
+import com.voleybolveveleybol.volleystat.model.TeamMember
+import com.voleybolveveleybol.volleystat.model.TeamRole
 import com.voleybolveveleybol.volleystat.ui.screens.VideoCheckScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
@@ -126,7 +150,35 @@ class ScreenshotTest {
     private val uploading = match("m1", check = null, session = UploadSession("abc", "srv", "up", 533_000_000))
     private val reviewing = match("m2", analysis = AnalysisSummary("j1", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 11, reviewTotal = 18), name = "Hazırlık Maçı")
     private val finished = match("m3", analysis = AnalysisSummary("j2", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 42))
+    private fun teamMember(id: String, name: String, seat: Seat, jersey: Int?, role: TeamRole = TeamRole.MEMBER, joined: String = "2026-11-20T10:00:00Z") =
+        TeamMember(id, name, jersey, role, seat, joined)
+
+    private val squad = listOf(
+        teamMember("u1", "Deniz Kaptan", Seat.STARTER, 7, TeamRole.CAPTAIN),
+        teamMember("u2", "Ece Yıldız", Seat.STARTER, 9),
+        teamMember("u3", "Fatma Er", Seat.STARTER, 11),
+        teamMember("u4", "Gül Ak", Seat.STARTER, null, joined = "2026-11-22T18:00:00Z"),
+        teamMember("u5", "Hale Su", Seat.SUBSTITUTE, 14, joined = "2026-11-22T19:00:00Z"),
+    )
+
+    /** A team as the server shows it; the seat counts follow [members]. */
+    private fun serverTeam(
+        id: String, name: String, role: TeamRole = TeamRole.CAPTAIN, members: List<TeamMember> = squad, substitutes: Int = 2, newJoins: Int? = 2,
+        schedule: Schedule? = Schedule(2, "20:00"), tag: String = "K7Q2",
+    ): TeamInfo {
+        fun count(seats: Int, seat: Seat) = members.count { it.seat == seat }.let { SeatCount(seats, it, seats - it, 0) }
+        return TeamInfo(
+            id, "p-$id", name, tag, schedule, null, role, Seat.STARTER, 7, if (role == TeamRole.CAPTAIN) newJoins else null, members,
+            SeatCounts(count(6, Seat.STARTER), count(substitutes, Seat.SUBSTITUTE)), if (role == TeamRole.CAPTAIN) 0 else null,
+        )
+    }
+
+    private val captainTeam = serverTeam("s1", "Kuzey Spor")
+    private val memberTeam = serverTeam("s2", "Güney Gençlik", role = TeamRole.MEMBER, tag = "M3XR", schedule = null)
+    private val aloneTeam = serverTeam("s3", "Batı Voleybol", members = squad.take(1), newJoins = 0, tag = "B9TZ")
+
     private val state = AppUiState(
+        serverTeams = TeamsUi(teams = listOf(captainTeam, memberTeam)),
         matches = listOf(uploading, reviewing, finished), teams = teams, settings = Settings(welcomeSeen = true, accountSeen = true, legacyHandled = true),
         account = AccountUi(user = AccountUser("user-1", "deneme", "Deneme")),
         upload = UploadProgress("m1", UploadPhase.SENDING, 533_000_000, 1_240_000_000, running = true),
@@ -155,6 +207,44 @@ class ScreenshotTest {
     private fun shot(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
         RuntimeEnvironment.setQualifiers(if (dark) "+night" else "+notnight")
         captureRoboImage("build/outputs/roborazzi/$name.png") { VolleyStatTheme(dark = dark) { content() } }
+    }
+
+    /**
+     * A screen with a dialog open. A dialog has a window of its own, so the picture is taken of the whole screen with
+     * every window, in an activity of its own.
+     */
+    private fun dialogShot(name: String, dark: Boolean = false, qualifiers: String? = null, fontScale: Float = 1f, content: @Composable () -> Unit) {
+        qualifiers?.let { RuntimeEnvironment.setQualifiers(it) }
+        RuntimeEnvironment.setFontScale(fontScale)
+        RuntimeEnvironment.setQualifiers(if (dark) "+night" else "+notnight")
+        try {
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                scenario.onActivity { it.setContent { VolleyStatTheme(dark = dark) { content() } } }
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                captureScreenRoboImage("build/outputs/roborazzi/$name.png")
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+            RuntimeEnvironment.setQualifiers("+w411dp-h891dp-port")
+        }
+    }
+
+    /** An invented logo: a gradient with a ball and two letters, drawn in the test. No real picture. */
+    private val fakeLogo: android.graphics.Bitmap by lazy {
+        android.graphics.Bitmap.createBitmap(256, 256, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            val canvas = android.graphics.Canvas(this)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            paint.shader = android.graphics.LinearGradient(0f, 0f, 256f, 256f, android.graphics.Color.rgb(48, 30, 120), android.graphics.Color.rgb(140, 90, 230), android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, 256f, 256f, paint)
+            paint.shader = null
+            paint.color = android.graphics.Color.rgb(250, 200, 40)
+            canvas.drawCircle(128f, 110f, 62f, paint)
+            paint.color = android.graphics.Color.WHITE
+            paint.textSize = 64f
+            paint.textAlign = android.graphics.Paint.Align.CENTER
+            paint.isFakeBoldText = true
+            canvas.drawText("KS", 128f, 228f, paint)
+        }
     }
 
     /** One screen on another device shape or text size, then back to the default phone. */
@@ -189,11 +279,124 @@ class ScreenshotTest {
         shot("maclar_erisim_yok") { MatchesScreen(refused, {}, {}) }
         shot("maclar_erisim_yok_koyu", dark = true) { MatchesScreen(refused, {}, {}) }
         shotOn("kucuk_buyuk_yazi_maclar_erisim_yok", "+w320dp-h568dp-port", fontScale = 1.5f) { MatchesScreen(refused, {}, {}) }
-        shot("takimlar") { TeamsScreen(teams, { true }, {}) }
         shot("takim_kadro") { TeamRosterScreen(teams[0], { _, _ -> true }, {}, {}, {}) }
-        shot("profil") { ProfileScreen(state, "0.9.0", {}, {}, {}, { true }) }
+        shot("profil") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
         // The privacy lines sit below the first screen; a tall window keeps all of them in one picture.
-        shotOn("profil_gizlilik", "+w411dp-h2600dp-port") { ProfileScreen(state, "0.9.0", {}, {}, {}, { true }) }
+        shotOn("profil_gizlilik", "+w411dp-h2600dp-port") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
+    }
+
+    /**
+     * Slice B4 (plan P6): the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri with their loading, empty, error
+     * and full states (design 10.9).
+     */
+    @Test fun s16_s18_teams() {
+        val list = TeamsUi(teams = listOf(captainTeam, memberTeam, aloneTeam))
+        shot("16_takimlar") { TeamsScreen(list, {}, {}, {}) }
+        shot("16_takimlar_bos") { TeamsScreen(TeamsUi(teams = emptyList()), {}, {}, {}) }
+        shot("16_takimlar_yukleniyor") { TeamsScreen(TeamsUi(loading = true), {}, {}, {}) }
+        shot("16_takimlar_eski_sunucu") { TeamsScreen(TeamsUi(loadProblem = TeamProblem.ServerOutdated), {}, {}, {}) }
+        shot("16_takimlar_baglanti_yok") { TeamsScreen(TeamsUi(loadProblem = TeamProblem.Unreachable), {}, {}, {}) }
+        shot("16_takimlar_koyu", dark = true) { TeamsScreen(list, {}, {}, {}) }
+        shotOn("kucuk_buyuk_yazi_16_takimlar", "+w320dp-h900dp-port", fontScale = 1.5f) { TeamsScreen(list, {}, {}, {}) }
+
+        // A tall window keeps Takım Kur's whole form in one picture.
+        shotOn("16b_takim_kur", "+w411dp-h1400dp-port") { TeamCreateScreen(busy = false, problem = null, onCreate = {}, onEdit = {}, onBack = {}) }
+        shotOn("16b_takim_kur_koyu", "+w411dp-h1400dp-port", dark = true) { TeamCreateScreen(busy = false, problem = null, onCreate = {}, onEdit = {}, onBack = {}) }
+        shotOn("16b_takim_kur_sinir", "+w411dp-h1400dp-port") {
+            TeamCreateScreen(busy = false, problem = TeamProblem.Limit(com.voleybolveveleybol.volleystat.data.TeamLimitScope.CAPTAIN, 3), onCreate = {}, onEdit = {}, onBack = {})
+        }
+        shotOn("16b_takim_kur_bekle", "+w411dp-h1400dp-port") { TeamCreateScreen(busy = false, problem = TeamProblem.TooMany(5400), onCreate = {}, onEdit = {}, onBack = {}) }
+
+        // The team screens carry the account's id, as the app passes it: the captain's menus show on the other members' rows.
+        shotOn("17_takim", "+w411dp-h1400dp-port") { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        shotOn("17_takim_uye", "+w411dp-h1400dp-port") { TeamScreen(memberTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u2") }
+        shotOn("17_takim_tek", "+w411dp-h1100dp-port") { TeamScreen(aloneTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        shot("17_takim_yukleniyor") { TeamScreen(null, loading = true, problem = null, onSeats = {}, onRetry = {}, onBack = {}) }
+        shot("17_takim_yok") { TeamScreen(null, loading = false, problem = TeamProblem.Gone, onSeats = {}, onRetry = {}, onBack = {}) }
+        shotOn("17_takim_koyu", "+w411dp-h1400dp-port", dark = true) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        shotOn("kucuk_buyuk_yazi_17_takim", "+w320dp-h2000dp-port", fontScale = 1.5f) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        // A name of 40 characters, the most the server takes, on a small phone with large text and at 1.3 on a usual phone:
+        // the title shows two lines and ends with an ellipsis (APP-2 of the B4 review). A name of two lines shows whole.
+        val longName = serverTeam("s9", "Kuzeydoğu Anadolu Gençlik ve Spor Kulübü")
+        shotOn("kucuk_buyuk_yazi_17_takim_uzun_ad", "+w320dp-h568dp-port", fontScale = 1.5f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        shotOn("kucuk_buyuk_yazi_17_takim_iki_satir_ad", "+w320dp-h568dp-port", fontScale = 1.5f) {
+            TeamScreen(serverTeam("s9", "Çankaya Gençlik Spor"), loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1")
+        }
+        shotOn("buyuk_yazi_17_takim_uzun_ad", "+w411dp-h891dp-port", fontScale = 1.3f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+
+        shotOn("18a_as_yedek", "+w411dp-h1200dp-port") { TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {}) }
+        shot("18a_as_yedek_tek") { TeamSeatsScreen(aloneTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {}) }
+        shotOn("18a_as_yedek_ret", "+w411dp-h1400dp-port") {
+            TeamSeatsScreen(captainTeam, busy = false, problem = TeamProblem.SeatsBelowHolders(Seat.SUBSTITUTE, 3, 2, movedStarterDown = true), onSave = { _, _ -> }, onEdit = {}, onBack = {})
+        }
+        shotOn("18a_as_yedek_koyu", "+w411dp-h1200dp-port", dark = true) { TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {}) }
+        shotOn("kucuk_buyuk_yazi_18a_as_yedek", "+w320dp-h1800dp-port", fontScale = 1.5f) {
+            TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {})
+        }
+        // The longest refusal on a small phone with large text scrolls in its own part, and the form stays in reach (AP-4).
+        shotOn("kucuk_buyuk_yazi_18a_as_yedek_ret", "+w320dp-h568dp-port", fontScale = 1.5f) {
+            TeamSeatsScreen(captainTeam, busy = false, problem = TeamProblem.SeatsBelowHolders(Seat.SUBSTITUTE, 3, 2, movedStarterDown = true), onSave = { _, _ -> }, onEdit = {}, onBack = {})
+        }
+
+        // Plan P7: the logo on the Teams tab and the team screen, the member menus, Takım Ayarları, Forma Numaran,
+        // Çıkarılanlar and the dialogs of removal, transfer, leaving and deletion.
+        val logo = fakeLogo.asImageBitmap()
+        val withLogo = captainTeam.copy(logoVersion = 3)
+        shot("16_takimlar_logo") { TeamsScreen(list.copy(teams = listOf(withLogo, memberTeam, aloneTeam), logos = mapOf("s1" to TeamLogo(3, fakeLogo))), {}, {}, {}) }
+        shotOn("17_takim_logo", "+w411dp-h1400dp-port") {
+            TeamScreen(withLogo, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", logo = logo)
+        }
+        dialogShot("17_takim_cikar") { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", initialDialog = "remove:u4") }
+        dialogShot("17_takim_cikar_koyu", dark = true) {
+            TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", initialDialog = "remove:u4")
+        }
+        dialogShot("17_takim_devret") { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", initialDialog = "transfer:u2") }
+        dialogShot("17_takim_devret_sinir") {
+            TeamScreen(
+                captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", initialDialog = "transfer:u2",
+                actionProblem = TeamProblem.Limit(com.voleybolveveleybol.volleystat.data.TeamLimitScope.CAPTAIN, 3, "u2", "Ece Yıldız"),
+            )
+        }
+        dialogShot("17_takim_ayril") { TeamScreen(memberTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u2", initialDialog = "leave") }
+        dialogShot("17_takim_sil") { TeamScreen(aloneTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", initialDialog = "delete") }
+        dialogShot("kucuk_buyuk_yazi_17_takim_cikar", qualifiers = "+w320dp-h568dp-port", fontScale = 1.5f) {
+            TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", initialDialog = "remove:u4")
+        }
+
+        fun settings(problem: TeamProblem? = null, shownLogo: Boolean = true, preparing: Boolean = false): @Composable () -> Unit = {
+            TeamSettingsScreen(
+                if (shownLogo) withLogo else captainTeam, logo = if (shownLogo) logo else null, busy = false, problem = problem,
+                onSave = { _, _ -> }, onPickLogo = {}, onRemoveLogo = {}, onEdit = {}, onBack = {}, preparingLogo = preparing,
+            )
+        }
+        shotOn("18_takim_ayarlari", "+w411dp-h1200dp-port", content = settings())
+        shotOn("18_takim_ayarlari_logosuz", "+w411dp-h1200dp-port", content = settings(shownLogo = false))
+        shotOn("18_takim_ayarlari_koyu", "+w411dp-h1200dp-port", dark = true, content = settings())
+        shotOn("18_takim_ayarlari_logo_ret", "+w411dp-h1200dp-port", content = settings(TeamProblem.LogoInvalid("large")))
+        shotOn("18_takim_ayarlari_logo_buyuk", "+w411dp-h1200dp-port", content = settings(TeamProblem.LogoTooLarge))
+        shotOn("18_takim_ayarlari_logo_hazirlaniyor", "+w411dp-h1200dp-port", content = settings(preparing = true))
+        shotOn("kucuk_buyuk_yazi_18_takim_ayarlari", "+w320dp-h1600dp-port", fontScale = 1.5f, content = settings())
+
+        shot("18c_forma_numaran") { TeamJerseyScreen(7, busy = false, problem = null, onSave = {}, onEdit = {}, onBack = {}) }
+        shot("18c_forma_numaran_ret") { TeamJerseyScreen(9, busy = false, problem = TeamProblem.JerseyTaken(9), onSave = {}, onEdit = {}, onBack = {}) }
+        shot("18c_forma_numaran_koyu", dark = true) { TeamJerseyScreen(7, busy = false, problem = null, onSave = {}, onEdit = {}, onBack = {}) }
+
+        val blocked = BlockedRead("s1", listOf(BlockedMember("u8", "Irmak Çınar", "2026-11-22T18:30:00Z"), BlockedMember("u9", "Jale Öz", "2026-11-24T09:15:00Z")))
+        fun cikarilanlar(read: BlockedRead?, problem: TeamProblem? = null): @Composable () -> Unit = {
+            TeamBlockedScreen(read, busy = false, problem = problem, onUnblock = {}, onRetry = {}, onBack = {})
+        }
+        shot("18b_cikarilanlar", content = cikarilanlar(blocked))
+        shot("18b_cikarilanlar_bos", content = cikarilanlar(BlockedRead("s1", emptyList())))
+        shot("18b_cikarilanlar_yukleniyor", content = cikarilanlar(BlockedRead("s1", loading = true)))
+        shot("18b_cikarilanlar_baglanti_yok", content = cikarilanlar(BlockedRead("s1", problem = TeamProblem.Unreachable)))
+        shot("18b_cikarilanlar_ret", content = cikarilanlar(blocked, TeamProblem.CaptainOnly))
+        shot("18b_cikarilanlar_koyu", dark = true, content = cikarilanlar(blocked))
+        shotOn("kucuk_buyuk_yazi_18b_cikarilanlar", "+w320dp-h568dp-port", fontScale = 1.5f, content = cikarilanlar(blocked))
+
+        // Takım Kur with a logo picked.
+        shotOn("16b_takim_kur_logo", "+w411dp-h1500dp-port") {
+            TeamCreateScreen(busy = false, problem = null, onCreate = {}, onEdit = {}, onBack = {}, logo = logo)
+        }
     }
 
     @Test fun s03_s04_s05_newMatch() {
@@ -266,6 +469,9 @@ class ScreenshotTest {
         shot("07_yukleme_disk_dolu", content = screen(diskMatch, disk, AnalysisUi()))
         shot("07_yukleme_disk_dolu_koyu", dark = true, content = screen(diskMatch, disk, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_yukleme_disk_dolu", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(diskMatch, disk, AnalysisUi()))
+        // Slice B4: the one-unfinished-upload rule in its own words (design 10.8).
+        val (unfinishedMatch, unfinished) = refused(UploadRefusal.OneUnfinished, "QUOTA_EXCEEDED")
+        shot("07_yukleme_tek_yarim", content = screen(unfinishedMatch, unfinished, AnalysisUi()))
         shot("07_erisim_yok", content = screen(strangerMatch, stranger, AnalysisUi()))
         shot("07_erisim_yok_koyu", dark = true, content = screen(strangerMatch, stranger, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_erisim_yok", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(strangerMatch, stranger, AnalysisUi()))
@@ -421,11 +627,20 @@ class ScreenshotTest {
         fun login(account: AccountUi = AccountUi()): @Composable () -> Unit = {
             LoginScreen(account, { _, _ -> }, {}, server = { ServerSection(signedOut.copy(account = account), {}, {}) }, initialUsername = "deneme", initialPassword = "uzun bir şifre 42")
         }
-        fun register(account: AccountUi = AccountUi(), username: String? = null): @Composable () -> Unit = {
-            RegisterScreen(account, { _, _, _, _ -> }, {}, {}, server = server, initialDisplayName = "Çağrı Öztürk", initialUsername = username, initialPassword = "uzun bir şifre 42", initialCode = "ABCD-EFGH-JKMN-PQRS")
+        // Slice B4: the form follows health's sign-up mode. Under OPEN the code field hides behind Kayıt Kodum Var; a form
+        // that holds a code shows it, with the open-only sentence below the hint.
+        val code = "ABCD-EFGH-JKMN-PQRS"
+        fun register(account: AccountUi = AccountUi(), username: String? = null, signup: SignupMode? = SignupMode.OPEN, initialCode: String = ""): @Composable () -> Unit = {
+            RegisterScreen(
+                account, { _, _, _, _ -> }, {}, {}, server = server, initialDisplayName = "Çağrı Öztürk", initialUsername = username, initialPassword = "uzun bir şifre 42",
+                initialCode = initialCode, signup = signup,
+            )
         }
-        shot("14a_baslangic") { StartScreen({}, {}) }
-        shot("14a_baslangic_koyu", dark = true) { StartScreen({}, {}) }
+        // The start text by health's sign-up mode: OPEN, LINK and unread (F3 of the v5.1 checker).
+        shot("14a_baslangic") { StartScreen({}, {}, signup = SignupMode.OPEN) }
+        shot("14a_baslangic_koyu", dark = true) { StartScreen({}, {}, signup = SignupMode.OPEN) }
+        shot("14a_baslangic_link") { StartScreen({}, {}, signup = SignupMode.LINK) }
+        shot("14a_baslangic_okunmadi") { StartScreen({}, {}, signup = null) }
         // A build without a server address (a release build) can neither open an account nor log in (third review, B5).
         shot("14a_baslangic_sunucusuz") { StartScreen({}, {}, serverConfigured = false) }
         shot("14a_baslangic_sunucusuz_koyu", dark = true) { StartScreen({}, {}, serverConfigured = false) }
@@ -459,9 +674,16 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_14_giris", "+w320dp-h568dp-port", fontScale = 1.5f, content = login(AccountUi(problem = AuthProblem.TooManyAttempts(AttemptScope.DEVICE, 120))))
         shot("15_hesap_olustur", content = register())
         shot("15_hesap_olustur_koyu", dark = true, content = register())
-        // The whole form in one picture: the code field and the server choice sit below the first screen.
+        // The whole form in one picture: Kayıt Kodum Var, the open sign-up sentence and the server choice sit below the first screen.
         shotOn("15_hesap_olustur_tamami", "+w411dp-h1500dp-port", content = register())
-        shot("15_hesap_olustur_kapali", content = register(AccountUi(problem = AuthProblem.SignupClosed(SignupClosedReason.NO_LINK))))
+        // The field Kayıt Kodum Var opened, with B2's hint and the sentence that holds only under OPEN.
+        shotOn("15_hesap_olustur_kod_acik", "+w411dp-h1500dp-port", content = register(initialCode = code))
+        shotOn("kucuk_buyuk_yazi_15_hesap_olustur_kod_acik", "+w320dp-h1900dp-port", fontScale = 1.5f, content = register(initialCode = code))
+        // A server started with `link`: B2's layout, the field at once.
+        shotOn("15_hesap_olustur_link", "+w411dp-h1500dp-port", content = register(signup = SignupMode.LINK, initialCode = code))
+        // NO_LINK switched the form to the LINK layout (design 10.1).
+        val closed = AccountUi(problem = AuthProblem.SignupClosed(SignupClosedReason.NO_LINK), signup = SignupMode.LINK)
+        shot("15_hesap_olustur_kapali", content = register(closed, signup = SignupMode.LINK))
         shot("15_hesap_olustur_alinmis_ad", content = register(AccountUi(problem = AuthProblem.UsernameTaken), username = "cagri.ozturk42"))
         shotOn("kucuk_buyuk_yazi_15_hesap_olustur", "+w320dp-h568dp-port", fontScale = 1.5f, content = register())
         // The refusals whose texts name the server's whole rule (review findings T2 and T3).
@@ -481,39 +703,40 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_15d_hesabi_sil", "+w320dp-h568dp-port", fontScale = 1.5f) {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
-        // The same width and text size in a tall window: the notice sits below the fold of a small phone.
-        shotOn("kucuk_buyuk_yazi_15d_hesabi_sil_tamami", "+w320dp-h1300dp-port", fontScale = 1.5f) {
+        // The same width and text size in a tall window: the notice sits below the fold of a small phone. B4's team
+        // sentences made the notice longer, so the window holds the whole notice and the password field (APP-3 of the B4 review).
+        shotOn("kucuk_buyuk_yazi_15d_hesabi_sil_tamami", "+w320dp-h1700dp-port", fontScale = 1.5f) {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
         // The account card at the top of the profile.
-        shotOn("profil_hesap", "+w411dp-h1100dp-port") { ProfileScreen(state, "0.9.0", {}, {}, {}, { true }) }
+        shotOn("profil_hesap", "+w411dp-h1100dp-port") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
         // While someone is signed in, the server choice is read-only (review finding S5).
         shotOn("profil_sunucu_oturum_acik", "+w411dp-h500dp-port") {
             androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.background)) { ServerSection(state, {}, {}) }
         }
-        shotOn("profil_hesap_koyu", "+w411dp-h1100dp-port", dark = true) { ProfileScreen(state, "0.9.0", {}, {}, {}, { true }) }
+        shotOn("profil_hesap_koyu", "+w411dp-h1100dp-port", dark = true) { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
         // A password change confirmed after Android rebuilt its screen: the password manager did not get it (second review, R2-D).
         val notHandedOver = state.copy(account = state.account.copy(confirmed = AccountChange.PASSWORD, newPasswordNotHandedOver = com.voleybolveveleybol.volleystat.PasswordNotHandedOver.SCREEN_REBUILT))
-        shotOn("profil_sifre_iletilemedi", "+w411dp-h1300dp-port") { ProfileScreen(notHandedOver, "0.9.0", {}, {}, {}, { true }) }
-        shotOn("profil_sifre_iletilemedi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(notHandedOver, "0.9.0", {}, {}, {}, { true }) }
-        shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi", "+w320dp-h1900dp-port", fontScale = 1.5f) { ProfileScreen(notHandedOver, "0.9.0", {}, {}, {}, { true }) }
+        shotOn("profil_sifre_iletilemedi", "+w411dp-h1300dp-port") { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
+        shotOn("profil_sifre_iletilemedi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
+        shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi", "+w320dp-h1900dp-port", fontScale = 1.5f) { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
         // The user left the screen while the change was on its way, or edited the new password meanwhile (third review, B1 and B2).
         fun notHandedOver(reason: com.voleybolveveleybol.volleystat.PasswordNotHandedOver) =
             state.copy(account = state.account.copy(confirmed = AccountChange.PASSWORD, newPasswordNotHandedOver = reason))
         val left = notHandedOver(com.voleybolveveleybol.volleystat.PasswordNotHandedOver.SCREEN_LEFT)
         val edited = notHandedOver(com.voleybolveveleybol.volleystat.PasswordNotHandedOver.PASSWORD_EDITED)
-        shotOn("profil_sifre_iletilemedi_cikildi", "+w411dp-h1300dp-port") { ProfileScreen(left, "0.9.0", {}, {}, {}, { true }) }
-        shotOn("profil_sifre_iletilemedi_degistirildi", "+w411dp-h1300dp-port") { ProfileScreen(edited, "0.9.0", {}, {}, {}, { true }) }
-        shotOn("profil_sifre_iletilemedi_degistirildi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(edited, "0.9.0", {}, {}, {}, { true }) }
-        shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi_degistirildi", "+w320dp-h2200dp-port", fontScale = 1.5f) { ProfileScreen(edited, "0.9.0", {}, {}, {}, { true }) }
+        shotOn("profil_sifre_iletilemedi_cikildi", "+w411dp-h1300dp-port") { ProfileScreen(left, "0.10.0", {}, {}, {}, { true }) }
+        shotOn("profil_sifre_iletilemedi_degistirildi", "+w411dp-h1300dp-port") { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
+        shotOn("profil_sifre_iletilemedi_degistirildi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
+        shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi_degistirildi", "+w320dp-h2200dp-port", fontScale = 1.5f) { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
         // The user left the screen while the change was on its way, and its answer was lost (fourth review, D1).
         val unknown = state.copy(
             account = state.account.copy(
                 afterLeave = com.voleybolveveleybol.volleystat.OutcomeAfterLeave(AccountChange.PASSWORD, com.voleybolveveleybol.volleystat.data.AuthProblem.Unreachable, outcomeUnknown = true),
             ),
         )
-        shotOn("profil_sifre_sonucu_bilinmiyor", "+w411dp-h1300dp-port") { ProfileScreen(unknown, "0.9.0", {}, {}, {}, { true }) }
-        shotOn("profil_sifre_sonucu_bilinmiyor_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(unknown, "0.9.0", {}, {}, {}, { true }) }
-        shotOn("kucuk_buyuk_yazi_profil_sifre_sonucu_bilinmiyor", "+w320dp-h2200dp-port", fontScale = 1.5f) { ProfileScreen(unknown, "0.9.0", {}, {}, {}, { true }) }
+        shotOn("profil_sifre_sonucu_bilinmiyor", "+w411dp-h1300dp-port") { ProfileScreen(unknown, "0.10.0", {}, {}, {}, { true }) }
+        shotOn("profil_sifre_sonucu_bilinmiyor_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(unknown, "0.10.0", {}, {}, {}, { true }) }
+        shotOn("kucuk_buyuk_yazi_profil_sifre_sonucu_bilinmiyor", "+w320dp-h2200dp-port", fontScale = 1.5f) { ProfileScreen(unknown, "0.10.0", {}, {}, {}, { true }) }
     }
 }

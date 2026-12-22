@@ -62,7 +62,6 @@ CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 OPERATOR_CODE_LENGTH = 16
 
 SIGNUP_MODES = {"link": "LINK", "open": "OPEN"}
-TEAM_MODES = {"operator": "OPERATOR", "open": "OPEN"}
 
 USERNAME = re.compile(r"[a-z][a-z0-9._]{2,29}")
 DISPLAY_NAME_MARKS = frozenset(" .'-")
@@ -89,15 +88,18 @@ def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def settings() -> tuple[str, str]:
-    """The sign-up gate and the team-creation gate, read from the environment."""
-    signup = os.environ.get("VOLLEYSTAT_SIGNUP", "link").strip().lower()
-    teams = os.environ.get("VOLLEYSTAT_TEAMS", "operator").strip().lower()
+def settings() -> str:
+    """The sign-up gate, read from the environment: OPEN unless the operator set VOLLEYSTAT_SIGNUP=link.
+
+    VOLLEYSTAT_TEAMS (B1's team-creation gate) is no longer read. A start script that still sets it
+    gets one warning and a server that starts, because a refusal would stop the server for nothing.
+    """
+    signup = os.environ.get("VOLLEYSTAT_SIGNUP", "open").strip().lower()
     if signup not in SIGNUP_MODES:
         raise ValueError(f"VOLLEYSTAT_SIGNUP must be one of {sorted(SIGNUP_MODES)}, not {signup!r}")
-    if teams not in TEAM_MODES:
-        raise ValueError(f"VOLLEYSTAT_TEAMS must be one of {sorted(TEAM_MODES)}, not {teams!r}")
-    return SIGNUP_MODES[signup], TEAM_MODES[teams]
+    if "VOLLEYSTAT_TEAMS" in os.environ:
+        log.warning("VOLLEYSTAT_TEAMS is no longer read: every account may create a team (ADR-0120)")
+    return SIGNUP_MODES[signup]
 
 
 # --- what the person gives ------------------------------------------------------------------------
@@ -259,14 +261,18 @@ def device_keys(device_hash: str) -> list[tuple[str, str, str]]:
 
 
 class Limiter:
-    """Failure counts in process memory: nothing about addresses or usernames reaches the disk.
+    """Failure counts and reservations in process memory: nothing about addresses or usernames reaches the disk.
 
     BACKOFF: five failures are free, then each failure locks the key for 30 s, doubling up to
     15 min; the count is forgotten an hour after the last failure or on a success.
     WINDOW: 50 failures within an hour lock the key for 15 min.
+    Reservations (reserve, release) count actions rather than failures, such as the teams an account
+    creates in a day: a key holds at most `limit` places within its window, and an action that ended
+    without its result gives its place back (design 3.6; B6a's open sign-up key uses the same rule).
     The limiter holds at most `max_keys` keys. It never forgets a locked key to make room, and it
     forgets the key with the fewest recent failures first, so a flood of new keys can not wash out
-    the count of a key under attack.
+    the count of a key under attack. A reservation key counts its places of the window as recent
+    failures, and it is locked while it holds `limit` of them.
     """
 
     def __init__(self, max_keys: int = 10_000):
@@ -305,6 +311,32 @@ class Limiter:
             for name, _rule, _scope in keys:
                 self._entries.pop(name, None)
 
+    def reserve(self, name: str, limit: int, window: float, scope: str, at: float) -> tuple[int, str] | None:
+        """Check the key and take one of its `limit` places in one locked step.
+
+        Returns None after the place was taken, or (seconds, scope) while the key holds `limit` places
+        from the last `window` seconds: the wait runs until the oldest of them is `window` old. A refusal
+        takes no place. Actions that arrive together each see the places of the ones before them.
+        """
+        with self._lock:
+            entry = self._entries.pop(name, None) or self._new_entry()
+            held = [moment for moment in entry["reserved"] if at - moment < window]
+            entry.update(reserved=held, window=window, limit=limit)
+            # Re-inserting moves the key to the end: among equal counts the oldest key stands first.
+            self._entries[name] = entry
+            if len(held) >= limit:
+                return math.ceil(min(held) + window - at), scope
+            held.append(at)
+            self._make_room(at, {name})
+            return None
+
+    def release(self, name: str, at: float) -> None:
+        """Give back the place that reserve() took at `at`: the action ended without its result."""
+        with self._lock:
+            entry = self._entries.get(name)
+            if entry is not None and at in entry["reserved"]:
+                entry["reserved"].remove(at)
+
     def _wait(self, keys: list[tuple[str, str, str]], at: float) -> tuple[int, str] | None:
         longest = None
         for name, _rule, scope in keys:
@@ -315,10 +347,14 @@ class Limiter:
                     longest = (seconds, scope)
         return longest
 
+    @staticmethod
+    def _new_entry() -> dict[str, Any]:
+        return {"count": 0, "last": 0.0, "times": [], "until": 0.0, "reserved": [], "window": 0.0, "limit": 0}
+
     def _fail(self, keys: list[tuple[str, str, str]], at: float) -> None:
         written = set()
         for name, rule, _scope in keys:
-            entry = self._entries.pop(name, None) or {"count": 0, "last": 0.0, "times": [], "until": 0.0}
+            entry = self._entries.pop(name, None) or self._new_entry()
             if rule == BACKOFF:
                 if at - entry["last"] >= FORGET_AFTER:
                     entry["count"] = 0
@@ -336,24 +372,35 @@ class Limiter:
         self._make_room(at, written)
 
     @staticmethod
-    def _recent_failures(entry: dict[str, Any], at: float) -> int:
+    def _places(entry: dict[str, Any], at: float) -> int:
+        return sum(1 for moment in entry["reserved"] if at - moment < entry["window"])
+
+    @classmethod
+    def _recent_failures(cls, entry: dict[str, Any], at: float) -> int:
         count = entry["count"] if at - entry["last"] < FORGET_AFTER else 0
-        return count + sum(1 for moment in entry["times"] if at - moment < FORGET_AFTER)
+        return count + sum(1 for moment in entry["times"] if at - moment < FORGET_AFTER) + cls._places(entry, at)
+
+    @classmethod
+    def _locked(cls, entry: dict[str, Any], at: float) -> bool:
+        return entry["until"] > at or (entry["limit"] > 0 and cls._places(entry, at) >= entry["limit"])
 
     def _make_room(self, at: float, written: set[str]) -> None:
-        # The limiter grows only by a key's first failure, and a first failure never locks a key,
-        # so there is always an unlocked key to forget: at worst the one just written.
+        # The limiter grows by a key's first failure or first reservation. A first failure never locks a
+        # key, so there is an unlocked key to forget: at worst the one just written. A first reservation
+        # locks its key when its limit is 1; when every key is then locked, the new key is not tracked.
         while len(self._entries) > self.max_keys:
             victim, fewest = None, None
             for name, entry in self._entries.items():
-                if entry["until"] > at:
+                if self._locked(entry, at):
                     continue
                 failures = self._recent_failures(entry, at)
                 if fewest is None or failures < fewest:
                     victim, fewest = name, failures
+            if victim is None:
+                victim = next(name for name in self._entries if name in written)
             if victim in written and time.monotonic() - self._full_logged_at > 60:
                 self._full_logged_at = time.monotonic()
-                log.warning("The login limiter is full; a new key is not tracked")
+                log.warning("The limiter is full; a new key is not tracked")
             del self._entries[victim]
 
 
@@ -397,7 +444,13 @@ def normalize_operator_code(text: str) -> str | None:
 
 
 def issue_operator_code(db_path: Path, kind: str) -> str:
-    """Store a new one-time code of `kind` and return it as four groups of four (XXXX-XXXX-XXXX-XXXX)."""
+    """Store a new one-time code of `kind` and return it as four groups of four (XXXX-XXXX-XXXX-XXXX).
+
+    Only SIGNUP codes exist since v5 of the accounts design. Another kind raises before the database
+    is created or written.
+    """
+    if kind != "SIGNUP":
+        raise ValueError(f"Only SIGNUP operator codes exist, not {kind!r}")
     migrate(db_path)
     plain = "".join(secrets.choice(CODE_ALPHABET) for _ in range(OPERATOR_CODE_LENGTH))
     moment = now()
@@ -635,7 +688,8 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
     async def register(payload: RegisterInput, request: Request):
         """Open an account. The gate comes first, so nothing about the username leaks while it is closed."""
         moment = now()
-        # The gate: an invite link (later slices), an operator code or the open setting of tests.
+        # The gate: an invite link (later slices), an operator code, or nothing while sign-up is open (the
+        # default; the operator closes it with VOLLEYSTAT_SIGNUP=link). A wrong code never opens an OPEN account.
         code_hash = None
         if payload.link is not None:
             fail("LINK_NOT_FOUND", "No live link has this token or code", 404)
@@ -652,7 +706,7 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
             if not await run_in_threadpool(code_is_live):
                 fail("SIGNUP_CODE_INVALID", "The operator code is not valid", 403)
         elif signup_mode != "OPEN":
-            fail("SIGNUP_CLOSED", "Registration needs an invite link or an operator code", 403)
+            fail("SIGNUP_CLOSED", "Registration needs an invite link or an operator code", 403, reason="NO_LINK")
         # The fields, in the order the app shows them.
         if not username_ok(payload.username):
             fail("USERNAME_INVALID", "The username does not meet the rule", 422)
@@ -748,8 +802,11 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
 
     @routes.get("/v1/me")
     def me(caller: Caller = Depends(current_user)):
-        # Teams come with their own slice; until then a person belongs to none.
-        return {"user": user_payload(caller.user), "teams": []}
+        """The caller's account and teams. The teams are the list GET /v1/teams answers."""
+        # Imported here: the teams module imports this one.
+        from . import teams
+        with connect() as db:
+            return {"user": user_payload(caller.user), "teams": teams.teams_of(db, caller.id)}
 
     @routes.put("/v1/me/display-name")
     def change_display_name(payload: DisplayNameInput, caller: Caller = Depends(current_user)):
@@ -791,9 +848,11 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
     @routes.post("/v1/me/delete", status_code=204)
     async def delete_account(payload: PasswordInput, caller: Caller = Depends(current_user)):
         """Delete the account with its personal matches: their uploads, videos, analyses and bytes,
-        then the user row, its sessions and its phones. Nothing of it stays in the file.
+        then the user row, its sessions, its phones, its memberships and its blocks. Nothing of it stays in
+        the file.
 
-        Matches that belong to no account (LEGACY) stay; the operator deletes them.
+        Every team the account captains passes to its earliest-joined other member, or goes when nobody else
+        is in it. Matches that belong to no account (LEGACY) stay; the operator deletes them.
         """
         moment = now()
         user = caller.user
@@ -814,6 +873,8 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                 # matches: the same refusal as DELETE /v1/matches/{id}, before any row or file goes.
                 if any(deletion.finalizing(db, match_id, at) for match_id in owned):
                     fail("UPLOAD_FINALIZING", "An upload of this account is being verified", 409)
+                # A captaincy passes on past the captain limit, so no team stays without a captain (design 3.7).
+                deletion.hand_over_or_delete_teams(db, user["id"], iso(now()))
                 removed = [deletion.delete_match_rows(db, files, match_id) for match_id in owned]
                 # No row names the deleted account afterwards (design 3.7, step 5).
                 db.execute("UPDATE uploads SET started_by=NULL WHERE started_by=?", (user["id"],))

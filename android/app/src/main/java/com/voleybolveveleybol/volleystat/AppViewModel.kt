@@ -24,7 +24,10 @@ import com.voleybolveveleybol.volleystat.data.SessionCipher
 import com.voleybolveveleybol.volleystat.data.SessionCipherSource
 import com.voleybolveveleybol.volleystat.data.SessionStore
 import com.voleybolveveleybol.volleystat.data.SignedIn
+import com.voleybolveveleybol.volleystat.data.SignupClosedReason
+import com.voleybolveveleybol.volleystat.data.SignupMode
 import com.voleybolveveleybol.volleystat.data.StoredState
+import com.voleybolveveleybol.volleystat.data.TeamProblem
 import com.voleybolveveleybol.volleystat.data.UnansweredRegistrationStore
 import com.voleybolveveleybol.volleystat.data.sha256Hex
 import com.voleybolveveleybol.volleystat.data.UploadCancelled
@@ -48,12 +51,21 @@ import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.ServerTarget
 import com.voleybolveveleybol.volleystat.model.Settings
+import com.voleybolveveleybol.volleystat.model.Schedule
+import com.voleybolveveleybol.volleystat.model.Seat
 import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.TeamDraft
+import com.voleybolveveleybol.volleystat.model.TeamInfo
+import com.voleybolveveleybol.volleystat.model.BlockedMember
+import com.voleybolveveleybol.volleystat.data.LogoCodec
+import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
 import com.voleybolveveleybol.volleystat.model.uploadFormat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,13 +108,18 @@ sealed interface UploadRefusal {
     data class StorageFull(val floorBytes: Long) : UploadRefusal
     /** 403 NOT_A_MEMBER: the server does not show this match to this account. */
     data object NoAccess : UploadRefusal
+    /**
+     * 409 QUOTA_EXCEEDED, scope PERSONAL, reason UNFINISHED_UPLOAD: the account already has its one unfinished personal
+     * upload (design 10.8; from slice B4 every account opened without an operator code meets it). It carries no number:
+     * the answer's numbers name the space the account holds, not what this video would need.
+     */
+    data object OneUnfinished : UploadRefusal
 
     companion object {
         /**
          * Reads the refusal out of a failed upload. A variant without its numbers, a number that is not a whole
-         * number above 0, a quota with a reason (UNFINISHED_UPLOAD: on a 0.9 server only an account opened without an
-         * operator code meets it, and its own text comes with a later version) and a scope this app has no text for
-         * (TEAM, OPEN_MATCH) give null.
+         * number above 0, a quota with a reason this app has no text for (any but UNFINISHED_UPLOAD of the scope
+         * PERSONAL) and a scope this app has no text for (TEAM, OPEN_MATCH) give null.
          */
         fun of(error: Throwable): UploadRefusal? {
             if (error !is UploadException || error.failure != UploadFailure.SERVER_REFUSED) return null
@@ -117,6 +134,7 @@ sealed interface UploadRefusal {
                 "NOT_A_MEMBER" -> NoAccess
                 "STORAGE_FULL" -> bytes("floorBytes")?.let(::StorageFull)
                 "QUOTA_EXCEEDED" -> when {
+                    details.optString("scope") == "PERSONAL" && details.optString("reason") == "UNFINISHED_UPLOAD" -> OneUnfinished
                     !details.isNull("reason") -> null
                     details.optString("scope") == "PERSONAL" ->
                         bytes("usedBytes")?.let { used -> bytes("limitBytes")?.let { limit -> PersonalQuota(used, limit) } }
@@ -236,6 +254,90 @@ data class AccountUi(
      * request was on its way (fourth review, D1). The profile says so. The next call and clearAccountProblem() clear it.
      */
     val afterLeave: OutcomeAfterLeave? = null,
+    /**
+     * How the server opens accounts, from health's `accounts.signup` (slice B4, design 10.1). Null while health has not
+     * named a mode this app knows: the start and register screens then show only what holds under both (F3 of the v5.1
+     * checker). It belongs to the server, not to a session: another server clears it, and a logout keeps it.
+     */
+    val signup: SignupMode? = null,
+)
+
+/**
+ * The teams the server holds for the signed-in account (slice B4, plan P6). They belong to the session: a logout, an ended
+ * session, an account deletion and every login empty them (plan D1). Nothing of them reaches the disk (design 10.3, U20).
+ */
+data class TeamsUi(
+    /** The list as the server last sent it. Null until the server answered: an unread list is no empty one (plan D2). */
+    val teams: List<TeamInfo>? = null,
+    /** A read of the list is on its way. */
+    val loading: Boolean = false,
+    /** Why the last read of the list failed. The next read of the list clears it; a read of one team leaves it alone. */
+    val loadProblem: TeamProblem? = null,
+    /** The team screen's own read of one team, also while the list is unread. A read of the list leaves it alone (P6-C1). */
+    val opened: TeamRead? = null,
+    /** A team action is on its way (Takım Kur, a seat change, the settings). Its screen waits and takes no second tap. */
+    val busy: Boolean = false,
+    /** Why the last team action failed. The next action and clearTeamProblem() clear it. */
+    val problem: TeamProblem? = null,
+    /**
+     * The logos the app read or sent, by team id, each with the version it shows (plan P7, U20). They live in memory only,
+     * and the session's end empties them with the rest.
+     */
+    val logos: Map<String, TeamLogo> = emptyMap(),
+    /** Çıkarılanlar of one team, as the captain's screen last read it. */
+    val blocked: BlockedRead? = null,
+    /** The logo picked on Takım Kur, ready to go to the server once the team exists. */
+    val draftLogo: DraftLogo? = null,
+    /** The app reads and encodes the picture that Logo Seç picked. It has sent nothing yet, so the form waits for no server (AP-7). */
+    val preparingLogo: Boolean = false,
+    /**
+     * The screen whose action the server took and which has not closed yet (AP-2). The navigation reads it from here: a dark
+     * theme, a text size or a language builds the activity anew while a call is on its way, and only the activity that is
+     * on the screen when the answer comes can close the screen or open the next one.
+     */
+    val done: TeamDone? = null,
+) {
+    /** The new members of the teams this account captains: the Teams tab's badge. */
+    val badge: Int get() = teams.orEmpty().sumOf { it.newJoins ?: 0 }
+
+    /** The team [id] as the app knows it: from the list, else as the team screen read it. */
+    fun teamOf(id: String): TeamInfo? = teams?.firstOrNull { it.id == id } ?: opened?.team?.takeIf { it.id == id }
+}
+
+/** The action of the screen [screen] (its back stack entry, which a rebuilt activity keeps) on the team [teamId] went through. */
+data class TeamDone(val screen: String, val teamId: String)
+
+/** A team's logo as the app shows it: the decoded large file and the version it belongs to. */
+data class TeamLogo(val version: Int, val image: Bitmap)
+
+/** Çıkarılanlar of the team [teamId]: the list, null until the server answered, and the read's state. */
+data class BlockedRead(val teamId: String, val list: List<BlockedMember>? = null, val loading: Boolean = false, val problem: TeamProblem? = null)
+
+/** A picked logo: its square for the screen, and the two files for the server. Takım Kur keeps it until the team is made. */
+class DraftLogo(val image: Bitmap, val large: ByteArray, val small: ByteArray)
+
+/**
+ * The read of one team that a team screen asked for (plan P6). Only that screen's next read changes its outcome: a read of
+ * the list never does (P6-C1), and the answer of an earlier screen, or of an earlier read, never reaches it (P6-C2).
+ */
+data class TeamRead(
+    /**
+     * The team screen that asked: its back stack entry, which stays the same across a rotation and a return from As ve
+     * Yedek Yerleri. Null for the team Takım Kur just made, before its screen opened.
+     */
+    val screen: String?,
+    val id: String,
+    /** The read on its way, or answered last. The view model counts the reads; 0 for Takım Kur's answer. */
+    val number: Long,
+    /** The team as this read answered, or as the app knew it when the screen opened. Null after NOT_A_MEMBER or TEAM_NOT_FOUND. */
+    val team: TeamInfo? = null,
+    /** Why this read failed. Only the screen's next read clears it. */
+    val problem: TeamProblem? = null,
+    /**
+     * The new members this screen's first answer named: the screen's Son katılanlar line. The app marks seen only these,
+     * up to the newest join of the same answer (P6-C3). Null until that answer came.
+     */
+    val recentJoins: Int? = null,
 )
 
 data class AppUiState(
@@ -255,6 +357,8 @@ data class AppUiState(
     /** The last change did not reach the disk. It is still in memory and the next change tries again. */
     val saveFailed: Boolean = false,
     val account: AccountUi = AccountUi(),
+    /** The server's teams of the signed-in account (slice B4). [teams] are the local rosters of the personal flow. */
+    val serverTeams: TeamsUi = TeamsUi(),
 ) {
     /**
      * The screen the app opens on (design 10.1): the welcome until it was seen; without a session
@@ -395,6 +499,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val accountLock = Any()
 
     private val inspector = VideoInspector(application) { (space ?: signedOut).thumbnails }
+    /** Reads the pictures the photo picker hands the app (a team's logo). */
+    private val resolver = application.contentResolver
     private val recordingsFolder: File get() = (space ?: signedOut).recordings
     @Volatile private var uploadJob: Job? = null
 
@@ -435,8 +541,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (legacy != null && asked == null) saved?.let { changeDevice { settings -> settings.copy(legacyAskedUser = sha256Hex(it.userId)) } }
     }
 
-    /** Tests point the view model at a stand-in server with this. It is null everywhere else. */
-    internal var baseUrlOverride: String? = null
+    /**
+     * Tests point the view model at a stand-in server with this. It is null everywhere else. A new address is another
+     * server, so the sign-up mode of the old one goes, and is read again once a screen asked for it (C4 of the plan's
+     * critics: a flow test sets the address after the start screen's first read went to the build's address).
+     */
+    @Volatile internal var baseUrlOverride: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            anotherServer()
+        }
 
     /** Tests shorten the wait of a correction with this, so that a server that stays silent costs them no minute. */
     internal var correctionTimeoutMs: Int? = null
@@ -709,8 +824,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun setServerTarget(target: ServerTarget) = synchronized(accountLock) {
         if (session != null || _state.value.account.busy) return@synchronized
+        val another = target != _state.value.settings.serverTarget
         changeDevice { it.copy(serverTarget = target) }
         _state.update { it.copy(serverTest = ServerTest.IDLE, serverConfigured = baseUrl(target).isNotBlank()) }
+        // The register screen's server choice switches the server while the screen stays open.
+        if (another) anotherServer()
+    }
+
+    // ----- The sign-up mode (slice B4; design 10.1, D4 and F3 of the v5.1 checker) -----
+
+    /**
+     * A screen that shows the sign-up mode asked for it. Only from then on does a change of the server read the mode again:
+     * before it, an address alone asks the server nothing, and the request lists the view model tests pin stay as they are.
+     */
+    @Volatile private var signupWanted = false
+
+    /**
+     * Reads health's sign-up mode for the start and register screens, which call this when they open. While a session is
+     * signed in neither screen shows, and nothing goes out. The answer counts only for the address it was asked of: one
+     * that arrives after the server changed is dropped (C4). A failed read, or a mode this app does not know, leaves the
+     * mode as it was, so the screens keep the texts of the last mode the server named, or the unread ones.
+     */
+    fun readSignupMode() {
+        signupWanted = true
+        if (session != null) return
+        val address = baseUrl(_state.value.settings.serverTarget)
+        if (address.isBlank()) return
+        viewModelScope.launch {
+            val mode = withContext(Dispatchers.IO) {
+                try {
+                    ApiClient(address).health().signup
+                } catch (error: IOException) {
+                    null
+                } catch (error: org.json.JSONException) {
+                    null
+                }
+            } ?: return@launch
+            noteSignupMode(address, mode)
+        }
+    }
+
+    /** Takes [mode] as the mode of the server at [address], unless the app talks to another server by now. */
+    private fun noteSignupMode(address: String, mode: SignupMode) = _state.update { state ->
+        if (baseUrl(state.settings.serverTarget) != address) state else state.copy(account = state.account.copy(signup = mode))
+    }
+
+    /**
+     * Another server: the mode the last one named no longer holds, and nor do the teams it sent. A screen that wanted
+     * either gets it read again. setServerTarget runs only without a session, so its reset of the teams is defensive; the
+     * test hook [baseUrlOverride] can change the address under a session.
+     */
+    private fun anotherServer() {
+        _state.update { it.copy(account = it.account.copy(signup = null)) }
+        if (signupWanted) readSignupMode()
+        resetTeams()
+        if (teamsWanted) loadTeams()
     }
 
     fun markWelcomeSeen() = changeDevice { it.copy(welcomeSeen = true) }
@@ -1204,6 +1372,493 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .sortedByDescending { it.lastModified() }
             .map { RecordingFile(it.name, it.absolutePath, it.length()) }
 
+    // ----- The server's teams (slice B4; design 9.3, 10.1, 10.3 and 10.7; plan P6) -----
+    // Every team call notes the session it started with. Its answer counts only while that session is still the
+    // signed-in one (plan D1), and switchAccount cancels the calls of the session that leaves.
+
+    /** The parent of every team call. switchAccount and another server cancel it at once and put a new one in its place. */
+    @Volatile private var teamCalls = SupervisorJob(viewModelScope.coroutineContext[Job])
+    /** The read of the list on its way. A new read replaces it. */
+    @Volatile private var listJob: Job? = null
+    /**
+     * The Takım Kur whose answer this phone has not had yet: the id it chose and the draft it sent. A repeat after a lost
+     * answer sends the same id, so the server answers 200 with the team the lost request created (design 9.6). A process
+     * that ends loses it (plan U39). The server's 201 or 200 spends it, and so does TEAM_ID_TAKEN. Once a read of the list
+     * shows the team under this id, only the same draft repeats the id; another draft is another team and takes a new id
+     * (P6-C4).
+     */
+    @Volatile private var pendingCreation: PendingCreation? = null
+
+    private data class PendingCreation(val id: String, val draft: TeamDraft, val shown: Boolean = false)
+
+    /** Counts the team screen's reads, so that the answer of a read another one replaced reaches no screen (P6-C2). */
+    private var teamReads = 0L
+    /** A screen asked for the teams. Only from then on does another address read them again (as [signupWanted] does). */
+    @Volatile private var teamsWanted = false
+    /** Counts the reads of the list and of one team in the order they leave (on the main thread). */
+    private var readsSent = 0L
+    /**
+     * For each team, the read of that one team whose answer the list shows: a read of the list that left before it carries
+     * the team as it was before, and its answer keeps the newer team (a list read on the Teams tab and the team screen's
+     * read race when the user opens a team at once).
+     */
+    private val newerTeamReads = HashMap<String, Long>()
+    /** The logo reads on their way, as "team id@version": each version is read once (plan P7). */
+    private val logoReads = HashSet<String>()
+    /** The read of Çıkarılanlar on its way. A new read replaces it. */
+    @Volatile private var blockedJob: Job? = null
+    /** Counts the logo picks and every clearDraftLogo, so a picture ready after its form was left is dropped (P7-C2). */
+    private var logoPicks = 0L
+
+    /** Encodes a logo's files. Tests put a recording encoder here; LogoDeviceTest runs the platform's on an emulator. */
+    @Volatile internal var logoCompressor: LogoCodec.Compressor = LogoCodec.platform
+
+    /** Runs the team calls' network part. A test puts a dispatcher here whose answer is ready before the call returns (R2-1). */
+    @Volatile internal var teamCallDispatcher: CoroutineDispatcher = Dispatchers.IO
+
+    private fun cancelTeamCalls() {
+        teamCalls.cancel()
+        teamCalls = SupervisorJob(viewModelScope.coroutineContext[Job])
+        listJob = null
+        pendingCreation = null
+        newerTeamReads.clear()
+        logoReads.clear()
+        blockedJob = null
+    }
+
+    private fun resetTeams() {
+        cancelTeamCalls()
+        _state.update { it.copy(serverTeams = TeamsUi()) }
+    }
+
+    /** Changes the team state, only while [token] is still the signed-in session's (plan D1). */
+    private fun teamState(token: String, transform: (TeamsUi) -> TeamsUi) =
+        _state.update { if (session?.token != token) it else it.copy(serverTeams = transform(it.serverTeams)) }
+
+    /**
+     * Runs a team call of the session [token] off the main thread. The request carries that session's token, whichever
+     * session is signed in when it leaves, and its outcome reaches [done] only while that session is still signed in.
+     */
+    private fun <T> teamCall(token: String, call: (ApiClient) -> T, done: (Result<T>) -> Unit): Job {
+        val api = ApiClient(
+            baseUrl(_state.value.settings.serverTarget), correctionTimeoutMs ?: ApiClient.CORRECTION_TIMEOUT_MS, token = token, onAuthRequired = ::onSessionEnded,
+        )
+        return viewModelScope.launch(teamCalls) {
+            val outcome = withContext(teamCallDispatcher) { runCatching { call(api) } }
+            if (session?.token == token) done(outcome)
+        }
+    }
+
+    /** The list without the team [id], which the server no longer shows to this account. A screen's read of it keeps its outcome. */
+    private fun TeamsUi.without(id: String) = copy(teams = teams?.filterNot { it.id == id }, opened = opened?.let { if (it.id == id) it.copy(team = null) else it })
+
+    /**
+     * The state after the server refused an action on the team [id] with [problem]. A team that is gone, or that the server
+     * no longer shows to this account, leaves the list, and the team screen's read says why: without a reason the screen
+     * would wait for a read that nobody sent (AP-3).
+     */
+    private fun TeamsUi.refused(id: String?, problem: TeamProblem): TeamsUi {
+        if (id == null || (problem != TeamProblem.NoAccess && problem != TeamProblem.Gone)) return this
+        return without(id).let { left -> left.copy(opened = left.opened?.let { if (it.id == id) it.copy(problem = problem) else it }) }
+    }
+
+    /** The list with [team] as the server just sent it, in its place. A list that is unread stays unread. */
+    private fun TeamsUi.listing(team: TeamInfo, add: Boolean = false) = copy(
+        teams = teams?.let { list -> if (list.any { it.id == team.id }) list.map { if (it.id == team.id) team else it } else if (add) list + team else list },
+    )
+
+    /** The list and the team screen's read with [team] as a team action's answer sent it. */
+    private fun TeamsUi.with(team: TeamInfo, add: Boolean = false) =
+        listing(team, add).copy(opened = opened?.let { if (it.id == team.id) it.copy(team = team) else it })
+
+    /** The list showed these teams: a lost Takım Kur whose id is among them made its team (P6-C4). */
+    private fun noteShown(teams: List<TeamInfo>) {
+        val pending = pendingCreation ?: return
+        if (teams.any { it.id == pending.id }) pendingCreation = pending.copy(shown = true)
+    }
+
+    /**
+     * Reads the teams of the signed-in account: on Home's opening, on the Teams tab's opening, on every resume, after every
+     * team action (plan D2). Without a session nothing goes out. A new read replaces the one on its way.
+     */
+    fun loadTeams() {
+        teamsWanted = true
+        val token = session?.token ?: return
+        listJob?.cancel()
+        val sent = ++readsSent
+        teamState(token) { it.copy(loading = true) }
+        listJob = teamCall(token, { it.teams() }) { outcome ->
+            outcome.getOrNull()?.let(::noteShown)
+            // The team screen's read keeps its own outcome: a list that answers clears only the list's problem (P6-C1).
+            teamState(token) { ui ->
+                outcome.fold(
+                    onSuccess = { answer ->
+                        // A team that a later read of its own already brought up to date keeps that read's answer.
+                        val listed = answer.map { team ->
+                            val newer = (newerTeamReads[team.id] ?: 0L) > sent
+                            if (newer) ui.teams?.firstOrNull { it.id == team.id } ?: ui.opened?.team?.takeIf { it.id == team.id } ?: team else team
+                        }
+                        ui.copy(teams = listed, loading = false, loadProblem = null)
+                    },
+                    onFailure = { ui.copy(loading = false, loadProblem = TeamProblem.of(it)) },
+                )
+            }
+            _state.value.serverTeams.teams?.let { readLogos(token, it) }
+        }
+    }
+
+    /**
+     * Reads the team [id] for the team screen [screen] (its back stack entry). The screen's read keeps its outcome until
+     * the screen reads again, and only the answer of the screen's latest read reaches it (P6-C1, P6-C2). A team the server
+     * no longer shows to this account, or no longer holds, leaves the list, whichever read learned it.
+     *
+     * The first answer of a screen sets its Son katılanlar count. A captain whose team has members who joined after the
+     * captain's mark marks them seen up to the newest join of that same answer, so the app marks only the members the
+     * screen counts (plan D4, P6-C3). A later answer of the same screen, after a rotation or a return from As ve Yedek
+     * Yerleri, marks nothing: a member who joined meanwhile stays new for the badge and the next visit. A member sends
+     * nothing, because the route answers a member 403 CAPTAIN_ONLY.
+     */
+    fun openTeam(id: String, screen: String = id) {
+        val token = session?.token ?: return
+        val number = ++teamReads
+        val sent = ++readsSent
+        teamState(token) { ui ->
+            val same = ui.opened?.takeIf { it.screen == screen && it.id == id }
+            ui.copy(opened = same?.copy(number = number, problem = null) ?: TeamRead(screen, id, number, team = ui.teamOf(id)))
+        }
+        teamCall(token, { it.team(id) }) { outcome ->
+            val team = outcome.getOrNull()
+            if (team != null) newerTeamReads[id] = maxOf(newerTeamReads[id] ?: 0L, sent)
+            var markUpTo: String? = null
+            teamState(token) { ui ->
+                markUpTo = null
+                // The answer of the screen's latest read, or null when another read replaced this one.
+                val read = ui.opened?.takeIf { it.number == number }
+                if (team == null) {
+                    val problem = TeamProblem.of(outcome.exceptionOrNull()!!)
+                    val left = if (problem == TeamProblem.NoAccess || problem == TeamProblem.Gone) ui.without(id) else ui
+                    if (read == null) left else left.copy(opened = left.opened?.copy(problem = problem))
+                } else if (read == null) {
+                    // An earlier screen's answer still brings its team's list entry up to date, unless a later read of
+                    // the same team is on its way or answered.
+                    if (ui.opened?.id == id) ui else ui.listing(team)
+                } else {
+                    val joins = if (team.captain) team.newJoins ?: 0 else 0
+                    if (read.recentJoins == null && joins > 0) markUpTo = team.members.maxOfOrNull { it.joinedAt }
+                    ui.listing(team).copy(opened = read.copy(team = team, problem = null, recentJoins = read.recentJoins ?: joins))
+                }
+            }
+            if (team != null) readLogos(token, listOf(_state.value.serverTeams.teamOf(id) ?: team))
+            val upTo = markUpTo
+            if (upTo != null && session?.token == token) teamCall(token, { it.joinsSeen(id, upTo) }) { loadTeams() }
+        }
+    }
+
+    /**
+     * The server took the action of the screen [screen] on the team [teamId]. The callbacks of the actions put this into the
+     * state instead of navigating themselves, because the activity they came from may be gone by then (AP-2).
+     */
+    fun finishTeamScreen(screen: String, teamId: String) = _state.update { it.copy(serverTeams = it.serverTeams.copy(done = TeamDone(screen, teamId))) }
+
+    /** The navigation moved on from the screen that was done. */
+    fun clearTeamDone() = _state.update { it.copy(serverTeams = it.serverTeams.copy(done = null)) }
+
+    /** Clears the refusal of the last team action: its screen was edited or left. */
+    fun clearTeamProblem() = _state.update { it.copy(serverTeams = it.serverTeams.copy(problem = null)) }
+
+    /**
+     * Runs one team action of the signed-in session. One action at a time: a second tap while one is on its way does
+     * nothing. [apply] puts the server's answer into the team state and [then] runs after it, both only while the session
+     * that sent the action is signed in. A refusal becomes the action's problem, and a team the server no longer shows or
+     * holds leaves the list. Every action ends with a read of the list, so the badge and Home follow it.
+     */
+    private fun <T> teamAction(
+        teamId: String?, call: (ApiClient) -> T, onRefused: (TeamProblem) -> TeamProblem = { it }, apply: (TeamsUi, T) -> TeamsUi, then: (T) -> Unit,
+    ): Boolean {
+        val token = session?.token ?: return false
+        var started = false
+        _state.update {
+            started = false
+            if (session?.token != token || it.serverTeams.busy) return@update it
+            started = true
+            it.copy(serverTeams = it.serverTeams.copy(busy = true, problem = null))
+        }
+        if (!started) return false
+        teamCall(token, call) { outcome ->
+            outcome.fold(
+                onSuccess = { answer ->
+                    teamState(token) { apply(it, answer).copy(busy = false) }
+                    then(answer)
+                },
+                onFailure = { error ->
+                    val problem = onRefused(TeamProblem.of(error))
+                    teamState(token) { it.refused(teamId, problem).copy(busy = false, problem = problem) }
+                },
+            )
+            loadTeams()
+        }
+        return true
+    }
+
+    /**
+     * Takım Kur: creates the team under an id this phone chose and keeps it until the server answered 201 or 200, so a
+     * repeat after a lost answer creates no second team (design 9.6). While the list has not shown the team of a lost
+     * answer, every Takım Kur repeats its id: the server then answers with the team the lost request made, if it made one.
+     * Once the list has shown it, the same draft still repeats the id and gets that team, and another draft takes a new
+     * id, because the user sets up another team (P6-C4). [onCreated] gets the team's id.
+     */
+    fun createTeam(draft: TeamDraft, onCreated: (String) -> Unit) {
+        if (session == null) return
+        // The logo picked on the form goes once the team exists (design 10.1: Takım Kur has the logo).
+        val logo = _state.value.serverTeams.draftLogo
+        val sent = draft.copy(name = draft.name.trim())
+        val pending = pendingCreation
+        val creation = when {
+            pending == null -> PendingCreation(UUID.randomUUID().toString(), sent)
+            pending.shown && pending.draft == sent -> pending
+            pending.shown -> PendingCreation(UUID.randomUUID().toString(), sent)
+            else -> PendingCreation(pending.id, sent)
+        }
+        val id = creation.id
+        // Kept before the call leaves: an answer that is ready at once is handled before teamAction returns, and it clears the
+        // id it settled. Kept after the call, the settled id came back and the next Takım Kur repeated it (R2-1).
+        pendingCreation = creation
+        val started = teamAction(
+            null,
+            { it.putTeam(id, sent.name, sent.substituteSeats, sent.captainSeat, sent.schedule, sent.jersey) },
+            onRefused = { problem ->
+                // Another account's team has this id: the next try takes a new one.
+                if (problem == TeamProblem.IdTaken && pendingCreation?.id == id) pendingCreation = null
+                problem
+            },
+            apply = { ui, (team, _) ->
+                ui.with(team, add = true).copy(opened = TeamRead(screen = null, id = team.id, number = 0, team = team), draftLogo = ui.draftLogo.takeUnless { it === logo })
+            },
+        ) { (team, _) ->
+            if (pendingCreation?.id == id) pendingCreation = null
+            onCreated(team.id)
+            if (logo != null) sendLogo(team.id, logo) {}
+        }
+        // A Takım Kur that did not start (another team action is on its way) leaves the pending one as it was.
+        if (!started) pendingCreation = pending
+    }
+
+    /**
+     * Sends the substitute count and the members whose seat type changes (captain). A refusal keeps the screen and its
+     * input; a refusal of the substitute type after a starter moved down carries that fact for the hint (S8).
+     */
+    fun saveSeats(teamId: String, substituteSeats: Int, moves: Map<String, Seat>, onDone: () -> Unit) {
+        val held = _state.value.serverTeams.teamOf(teamId)?.members?.associate { it.userId to it.seat }.orEmpty()
+        val movedStarterDown = moves.any { (userId, seat) -> seat == Seat.SUBSTITUTE && held[userId] == Seat.STARTER }
+        teamAction(
+            teamId, { it.teamSeats(teamId, substituteSeats, moves) },
+            onRefused = { problem -> if (problem is TeamProblem.SeatsBelowHolders) problem.copy(movedStarterDown = movedStarterDown) else problem },
+            apply = { ui, team -> ui.with(team) },
+        ) { onDone() }
+    }
+
+    /** Sends the team's name and usual match day and time (captain). A null [schedule] clears it. */
+    fun saveTeamSettings(teamId: String, name: String, schedule: Schedule?, onDone: () -> Unit) {
+        teamAction(teamId, { it.teamSettings(teamId, name.trim(), schedule) }, apply = { ui, team -> ui.with(team) }) { onDone() }
+    }
+
+    // ----- Slice B4, plan P7: the jersey, the members, Çıkarılanlar, the transfer, leaving, deletion and the logo -----
+
+    /** [change] applied to the team [id] in the list and in the team screen's read. */
+    private fun TeamsUi.change(id: String, change: (TeamInfo) -> TeamInfo) = copy(
+        teams = teams?.map { if (it.id == id) change(it) else it },
+        opened = opened?.let { read -> if (read.id == id && read.team != null) read.copy(team = change(read.team)) else read },
+    )
+
+    /** The team [id] with [logo] (or without one), in the list, the screen's read and the logo memory. */
+    private fun TeamsUi.withLogo(id: String, logo: TeamLogo?) =
+        change(id) { it.copy(logoVersion = logo?.version) }.copy(logos = if (logo == null) logos - id else logos + (id to logo))
+
+    /** The list without the team [id] that this account left or deleted, with its logo and its Çıkarılanlar. */
+    private fun TeamsUi.gone(id: String) = without(id).copy(logos = logos - id, blocked = blocked?.takeUnless { it.teamId == id })
+
+    /**
+     * Reads the logos of [teams] that the app does not hold in their version: the large file, which the Teams tab and the
+     * team screen both show. A team without a logo, a logo the server no longer has and a failed read all leave the
+     * initials, and no problem shows: the logo is no part of what the user asked for.
+     */
+    private fun readLogos(token: String, teams: List<TeamInfo>) {
+        teams.forEach { team ->
+            val version = team.logoVersion
+            if (version == null) {
+                if (_state.value.serverTeams.logos.containsKey(team.id)) teamState(token) { it.copy(logos = it.logos - team.id) }
+                return@forEach
+            }
+            if (_state.value.serverTeams.logos[team.id]?.version == version) return@forEach
+            val key = "${team.id}@$version"
+            if (!logoReads.add(key)) return@forEach
+            teamCall(token, { api -> api.logo(team.id, "large")?.let { LogoCodec.decode(it, LogoCodec.LARGE) } }) { outcome ->
+                logoReads.remove(key)
+                val image = outcome.getOrNull()
+                teamState(token) { ui ->
+                    // The answer counts only while the team still shows this version.
+                    when {
+                        ui.teamOf(team.id)?.logoVersion != version -> ui
+                        image == null -> ui.copy(logos = ui.logos - team.id)
+                        else -> ui.copy(logos = ui.logos + (team.id to TeamLogo(version, image)))
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The picked picture's square for the screen and its two files. Throws LogoCodec.Unreadable when the app can not read
+     * the picture or encode it, and LogoCodec.TooLarge when a file stays above the server's limit: nothing is sent then.
+     */
+    private fun prepareLogo(uri: Uri, compressor: LogoCodec.Compressor): DraftLogo {
+        val source = LogoCodec.decodeSource(resolver, uri)
+        return try {
+            val (large, small) = LogoCodec.encode(source, compressor = compressor)
+            DraftLogo(LogoCodec.square(source, LogoCodec.LARGE), large, small)
+        } catch (error: LogoCodec.TooLarge) {
+            throw error
+        } catch (error: Exception) {
+            throw LogoCodec.Unreadable(error)
+        }
+    }
+
+    /**
+     * Logo Seç on either form: reads the picked picture with bounds and makes its files off the main thread (design 4.2),
+     * then hands them to [ready]. The form says that the app prepares the picture, because no server has the request yet, and
+     * the user can leave it meanwhile: the picture then goes with the form (clearDraftLogo). A picture the app can not read,
+     * or can not make small enough, says so on the form.
+     */
+    private fun pickLogo(uri: Uri, ready: (DraftLogo) -> Unit) {
+        val token = session?.token ?: return
+        val compressor = logoCompressor
+        var started = false
+        _state.update {
+            started = false
+            if (session?.token != token || it.serverTeams.busy || it.serverTeams.preparingLogo) return@update it
+            started = true
+            it.copy(serverTeams = it.serverTeams.copy(preparingLogo = true, problem = null))
+        }
+        if (!started) return
+        val pick = ++logoPicks
+        viewModelScope.launch(teamCalls) {
+            val outcome = withContext(Dispatchers.IO) { runCatching { prepareLogo(uri, compressor) } }
+            // The user left the form meanwhile: the picture belongs to no form any more.
+            if (pick != logoPicks || session?.token != token) return@launch
+            teamState(token) { it.copy(preparingLogo = false, draftLogo = null, problem = outcome.exceptionOrNull()?.let(TeamProblem::of)) }
+            outcome.getOrNull()?.let(ready)
+        }
+    }
+
+    /** Sends a logo's two files (captain); the team shows its picture with the server's new version at once. */
+    private fun sendLogo(teamId: String, logo: DraftLogo, onDone: () -> Unit) {
+        teamAction(teamId, { api -> TeamLogo(api.putLogo(teamId, logo.large, logo.small), logo.image) }, apply = { ui, sent -> ui.withLogo(teamId, sent) }) { onDone() }
+    }
+
+    /** Logo Seç on the team's settings (captain, design 4.2): the app prepares the picture's files and sends them at once. */
+    fun setLogo(teamId: String, uri: Uri, onDone: () -> Unit = {}) = pickLogo(uri) { sendLogo(teamId, it, onDone) }
+
+    /** Logoyu Kaldır (captain): the team shows its initials again. */
+    fun removeLogo(teamId: String) {
+        teamAction(teamId, { it.deleteLogo(teamId) }, apply = { ui, _ -> ui.withLogo(teamId, null) }) {}
+    }
+
+    /**
+     * Logo Seç on Takım Kur: the app prepares the picture's files at once, so the form shows the square and says at once
+     * when the picture can not be used. The files go to the server after the team is made.
+     */
+    fun pickDraftLogo(uri: Uri) = pickLogo(uri) { logo -> _state.update { it.copy(serverTeams = it.serverTeams.copy(draftLogo = logo)) } }
+
+    /**
+     * The picked logo goes: the user removed it from Takım Kur, or left Takım Kur or Takım Ayarları with the arrow or the
+     * system back. A picture the app still prepares goes too.
+     */
+    fun clearDraftLogo() {
+        logoPicks++
+        _state.update { it.copy(serverTeams = it.serverTeams.copy(draftLogo = null, preparingLogo = false)) }
+    }
+
+    /** Forma Numaran: sets the account's own jersey in the team; null clears it. */
+    fun setJersey(teamId: String, jersey: Int?, onDone: () -> Unit) {
+        val userId = session?.userId ?: return
+        teamAction(teamId, { it.setJersey(teamId, userId, jersey) }, apply = { ui, member ->
+            ui.change(teamId) { team ->
+                team.copy(
+                    members = team.members.map { if (it.userId == member.userId) member else it },
+                    myJersey = if (member.userId == userId) member.jersey else team.myJersey,
+                )
+            }
+        }) { onDone() }
+    }
+
+    /**
+     * Takımdan Çıkar (captain): the server ends the membership and blocks the account. The team screen's team and
+     * Çıkarılanlar are read again, as is the list after every action.
+     */
+    fun removeMember(teamId: String, userId: String, onDone: () -> Unit) {
+        teamAction(teamId, { it.removeMember(teamId, userId) }, apply = { ui, _ ->
+            ui.change(teamId) { team -> team.copy(members = team.members.filterNot { it.userId == userId }) }
+        }) {
+            onDone()
+            _state.value.serverTeams.opened?.takeIf { it.id == teamId }?.screen?.let { screen -> openTeam(teamId, screen) }
+            loadBlocked(teamId)
+        }
+    }
+
+    /** Takımdan Ayrıl (a member; the server refuses a captain with other members, CAPTAIN_MUST_TRANSFER). */
+    fun leaveTeam(teamId: String, onDone: () -> Unit) {
+        val userId = session?.userId ?: return
+        teamAction(teamId, { it.removeMember(teamId, userId) }, apply = { ui, _ -> ui.gone(teamId) }) { onDone() }
+    }
+
+    /** Takımı Sil (captain): the team, its logo, its seats, its memberships and its blocks. */
+    fun deleteServerTeam(teamId: String, onDone: () -> Unit) {
+        teamAction(teamId, { it.deleteTeam(teamId) }, apply = { ui, _ -> ui.gone(teamId) }) { onDone() }
+    }
+
+    /**
+     * Kaptanlığı Devret (captain). A refusal for the captain limit names the member by the display name the team shows
+     * (transfer_captain_limit); the server's answer names the member only by id.
+     */
+    fun transferCaptain(teamId: String, userId: String, onDone: () -> Unit) {
+        val name = _state.value.serverTeams.teamOf(teamId)?.members?.firstOrNull { it.userId == userId }?.displayName
+        teamAction(
+            teamId, { it.transferCaptain(teamId, userId) },
+            onRefused = { problem ->
+                if (problem is TeamProblem.Limit && problem.scope == com.voleybolveveleybol.volleystat.data.TeamLimitScope.CAPTAIN) {
+                    problem.copy(userId = problem.userId ?: userId, memberName = name.takeIf { (problem.userId ?: userId) == userId })
+                } else {
+                    problem
+                }
+            },
+            apply = { ui, team -> ui.with(team).copy(blocked = ui.blocked?.takeUnless { it.teamId == teamId }) },
+        ) { onDone() }
+    }
+
+    /** Reads Çıkarılanlar of the team [teamId] (captain). A new read replaces the one on its way. */
+    fun loadBlocked(teamId: String) {
+        val token = session?.token ?: return
+        blockedJob?.cancel()
+        teamState(token) { ui ->
+            ui.copy(blocked = ui.blocked?.takeIf { it.teamId == teamId }?.copy(loading = true, problem = null) ?: BlockedRead(teamId, loading = true))
+        }
+        blockedJob = teamCall(token, { it.blocks(teamId) }) { outcome ->
+            teamState(token) { ui ->
+                val problem = outcome.exceptionOrNull()?.let(TeamProblem::of)
+                val left = if (problem == TeamProblem.NoAccess || problem == TeamProblem.Gone) ui.without(teamId) else ui
+                // A read of another team's list replaced this one: its answer reaches nothing.
+                if (left.blocked?.teamId != teamId) left else left.copy(blocked = BlockedRead(teamId, outcome.getOrNull(), loading = false, problem = problem))
+            }
+        }
+    }
+
+    /** Engeli Kaldır (captain): the row goes once the server took it, and the list is read again. */
+    fun unblock(teamId: String, userId: String) {
+        teamAction(teamId, { it.unblock(teamId, userId) }, apply = { ui, _ ->
+            ui.copy(blocked = ui.blocked?.let { read -> if (read.teamId == teamId) read.copy(list = read.list?.filterNot { it.userId == userId }) else read })
+        }) { loadBlocked(teamId) }
+    }
+
     // ----- Accounts (design 3, 10.3, 10.5 and 10.7; docs/API_V1.md section 10) -----
     // The app says that someone is signed in, registered, renamed or logged out only after the
     // server confirmed it. A password never leaves the call it was typed for.
@@ -1238,7 +1893,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Opens an account. [operatorCode] is the operator's sign-up code (kayıt kodu); a blank one is
-     * none. The server's gate needs one until invite links come (slice B5).
+     * none. Under open sign-up (the default from server 0.10) the code is optional and gives the larger
+     * quotas; a server started with VOLLEYSTAT_SIGNUP=link needs one until invite links come (slice B5).
      */
     fun register(displayName: String, username: String, password: String, operatorCode: String?) {
         val name = normalizeUsername(username)
@@ -1254,6 +1910,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     markRegistration(name)
                     throw error
                 }
+                // The server's gate needs a link or a code (design 10.1): the form takes the LINK layout and shows its code field.
+                // A server of slice B1 sends no reason, and its only closed gate is this one (AuthProblem reads it so).
+                if (AuthProblem.of(error) == AuthProblem.SignupClosed(SignupClosedReason.NO_LINK)) noteSignupMode(api.baseUrl, SignupMode.LINK)
                 findLostRegistration(api, name, password, error)
             } catch (error: RequestNotSent) {
                 // Nothing of the request left the phone, so no account can have opened: no mark sends a login later (D2).
@@ -1713,7 +2372,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // The doubt is written before the session goes: a process that ends in between keeps one of the two (F1).
         doubt?.let(::keepDoubt)
         runCatching { sessions.clear() }
-        switchAccount(null, null) { AccountUi(busy = it.busy, retryingAfterBusy = it.retryingAfterBusy, sessionEnded = ended && doubt == null, unconfirmedDeletion = inDoubt.firstOrNull()) }
+        // The sign-up mode belongs to the server, which stays the same.
+        switchAccount(null, null) {
+            AccountUi(busy = it.busy, retryingAfterBusy = it.retryingAfterBusy, sessionEnded = ended && doubt == null, unconfirmedDeletion = inDoubt.firstOrNull(), signup = it.signup)
+        }
     }
 
     /**
@@ -1724,6 +2386,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun switchAccount(next: Session?, nextSpace: AccountSpace?, account: (AccountUi) -> AccountUi) {
         uploadJob?.cancel()
         watchJob?.cancel()
+        // The team calls of the account that leaves stop, and its pending Takım Kur id goes (plan D1).
+        cancelTeamCalls()
         synchronized(storeLock) {
             session = next
             space = nextSpace
@@ -1732,6 +2396,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     matches = stored.matches, teams = stored.teams, draft = stored.draft, upload = null, readingVideo = false,
                     sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
+                    serverTeams = TeamsUi(),
                 )
             }
         }
