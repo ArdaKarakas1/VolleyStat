@@ -542,6 +542,36 @@ class TeamFlowTest {
     }
 
     /**
+     * The server gave the captaincy to someone else while Takım Ayarları prepares a picture. The next read closes the form,
+     * and the picture goes with it: the app sends nothing, and the team screen shows no refusal.
+     */
+    @Test fun aPictureInPreparationGoesWithTakimAyarlariWhenTheCaptaincyIsGone() {
+        val viewModel = ownTeam()
+        val finished = java.util.concurrent.atomic.AtomicInteger()
+        val release = CountDownLatch(1)
+        viewModel.logoCompressor = com.voleybolveveleybol.volleystat.data.LogoCodec.Compressor { _, _, _ ->
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            finished.incrementAndGet()
+            ByteArray(100)
+        }
+        tapText(text(R.string.action_team_settings))
+        waitFor(text(R.string.action_pick_logo))
+        scenario!!.onActivity { viewModel.setLogo("t1", picture("devir.png")) }
+        waitFor(text(R.string.logo_preparing))
+        standIn.teams = JSONArray().put(mine("MEMBER"))
+        scenario!!.onActivity { viewModel.loadTeams() }
+        waitFor(text(R.string.action_leave_team))
+        assertFalse("the form closed", shown(text(R.string.action_pick_logo)))
+        assertFalse("nothing is in preparation any more", viewModel.state.value.serverTeams.preparingLogo)
+        release.countDown()
+        until { finished.get() == 2 && !viewModel.state.value.serverTeams.busy }
+        // The preparation ended off the main thread; what it posts there runs before the checks.
+        repeat(5) { Thread.sleep(50); compose.waitForIdle() }
+        assertEquals("nothing went to the server", 0, standIn.requests.count { it.first.startsWith("PUT /teams") })
+        assertEquals("the team screen shows no refusal", null, viewModel.state.value.serverTeams.problem)
+    }
+
+    /**
      * Plan P7 through the real navigation: Takım Ayarları, Forma Numaran and Çıkarılanlar open from the team screen, each
      * sends its call and goes back, and Takımı Sil ends on the Teams tab without the team.
      */

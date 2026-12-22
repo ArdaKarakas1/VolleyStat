@@ -62,6 +62,7 @@ import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
 import com.voleybolveveleybol.volleystat.model.uploadFormat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -1412,6 +1413,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Encodes a logo's files. Tests put a recording encoder here; LogoDeviceTest runs the platform's on an emulator. */
     @Volatile internal var logoCompressor: LogoCodec.Compressor = LogoCodec.platform
 
+    /** Runs the team calls' network part. A test puts a dispatcher here whose answer is ready before the call returns (R2-1). */
+    @Volatile internal var teamCallDispatcher: CoroutineDispatcher = Dispatchers.IO
+
     private fun cancelTeamCalls() {
         teamCalls.cancel()
         teamCalls = SupervisorJob(viewModelScope.coroutineContext[Job])
@@ -1440,7 +1444,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             baseUrl(_state.value.settings.serverTarget), correctionTimeoutMs ?: ApiClient.CORRECTION_TIMEOUT_MS, token = token, onAuthRequired = ::onSessionEnded,
         )
         return viewModelScope.launch(teamCalls) {
-            val outcome = withContext(Dispatchers.IO) { runCatching { call(api) } }
+            val outcome = withContext(teamCallDispatcher) { runCatching { call(api) } }
             if (session?.token == token) done(outcome)
         }
     }
@@ -1616,6 +1620,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else -> PendingCreation(pending.id, sent)
         }
         val id = creation.id
+        // Kept before the call leaves: an answer that is ready at once is handled before teamAction returns, and it clears the
+        // id it settled. Kept after the call, the settled id came back and the next Takım Kur repeated it (R2-1).
+        pendingCreation = creation
         val started = teamAction(
             null,
             { it.putTeam(id, sent.name, sent.substituteSeats, sent.captainSeat, sent.schedule, sent.jersey) },
@@ -1633,7 +1640,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (logo != null) sendLogo(team.id, logo) {}
         }
         // A Takım Kur that did not start (another team action is on its way) leaves the pending one as it was.
-        if (started) pendingCreation = creation
+        if (!started) pendingCreation = pending
     }
 
     /**

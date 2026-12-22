@@ -569,7 +569,8 @@ fun VolleyStatApp(
                 val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); viewModel.clearDraftLogo(); nav.popBackStack() }
                 WhenTeamDone(entry.id) { leave(Routes.TEAM_SETTINGS) }
                 if (team == null || !team.captain) {
-                    LaunchedEffect(Unit) { leave(Routes.TEAM_SETTINGS) }
+                    // The form goes without the user: a picture the app still prepares for it goes too, as with the way back.
+                    LaunchedEffect(Unit) { viewModel.clearDraftLogo(); leave(Routes.TEAM_SETTINGS) }
                 } else {
                     val logo = state.serverTeams.logos[id]?.image
                     TeamSettingsScreen(

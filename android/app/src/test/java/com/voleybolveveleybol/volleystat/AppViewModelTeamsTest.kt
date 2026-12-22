@@ -393,6 +393,74 @@ class AppViewModelTeamsTest {
         assertEquals(listOf(ids[1]), opened.toList())
     }
 
+    /** Every team call's answer is there before the call returns, as when a busy phone lets the main thread wait (R2-1). */
+    private fun AppViewModel.withAnswersAtOnce() = apply {
+        teamCallDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Thread(block).run { start(); join() }
+        }
+    }
+
+    /**
+     * R2-1 of the last B4 check: the server made the first team, and its answer was there before createTeam returned. The
+     * next Takım Kur, for another team, takes a new id also while no read of the list has shown the first team.
+     */
+    @Test fun aCreationAnsweredAtOnceIsSettledAndTheNextTeamTakesANewId() {
+        TestAccounts.seed(context)
+        val made = ConcurrentHashMap<String, String>()
+        on("PUT /teams/{new}") { request ->
+            val path = request.requestUrl!!.encodedPath.removePrefix("/v1")
+            val id = path.substringAfterLast('/')
+            val first = made.putIfAbsent(id, JSONObject(seen.last { it.path == path }.body).getString("name")) == null
+            ok(team(id, name = made.getValue(id)), if (first) 201 else 200)
+        }
+        on("GET /teams") { refuse(500, "INTERNAL") }
+        val vm = viewModel().withAnswersAtOnce()
+        val opened = CopyOnWriteArrayList<String>()
+        vm.createTeam(TeamDraft("Kuzey Spor")) { opened += it }
+        await("the first creation") { opened.size == 1 && !vm.state.value.serverTeams.busy }
+        vm.createTeam(TeamDraft("Güney Spor")) { opened += it }
+        await("the second creation") { opened.size == 2 && !vm.state.value.serverTeams.busy }
+        val ids = creations()
+        assertNotEquals("a settled id never goes out again", ids[0], ids[1])
+        assertEquals(setOf("Kuzey Spor", "Güney Spor"), made.values.toSet())
+        assertEquals(ids, opened.toList())
+    }
+
+    /** R2-1: the refusal of an id that another team holds was there before createTeam returned. The next try takes a new id. */
+    @Test fun anIdRefusedAtOnceIsNotSentAgain() {
+        TestAccounts.seed(context)
+        val taken = AtomicBoolean(true)
+        on("PUT /teams/{new}") { request ->
+            if (taken.getAndSet(false)) refuse(409, "TEAM_ID_TAKEN") else ok(team(request.requestUrl!!.encodedPath.substringAfterLast('/')), 201)
+        }
+        on("GET /teams") { teams() }
+        val vm = viewModel().withAnswersAtOnce()
+        vm.createTeam(TeamDraft("Kuzey Spor")) { error("refused") }
+        await("the refusal") { !vm.state.value.serverTeams.busy && vm.state.value.serverTeams.problem == TeamProblem.IdTaken }
+        vm.clearTeamProblem()
+        val opened = CopyOnWriteArrayList<String>()
+        vm.createTeam(TeamDraft("Kuzey Spor")) { opened += it }
+        await("the second try") { opened.isNotEmpty() || vm.state.value.serverTeams.problem != null }
+        val ids = creations()
+        assertNotEquals("the next try takes a new id", ids[0], ids[1])
+        assertEquals(listOf(ids[1]), opened.toList())
+    }
+
+    /** R2-1: a lost answer that was known at once keeps its id, so the repeat makes no second team (design 9.6). */
+    @Test fun aCreationLostAtOnceStillRepeatsItsId() {
+        TestAccounts.seed(context)
+        val made = serverThatLosesTheFirstCreation(listFails = true)
+        val vm = viewModel().withAnswersAtOnce()
+        vm.createAndLose(TeamDraft("Kuzey Spor"))
+        val opened = CopyOnWriteArrayList<String>()
+        vm.createTeam(TeamDraft("Kuzey Spor")) { opened += it }
+        await("the repeat") { opened.isNotEmpty() || vm.state.value.serverTeams.problem != null }
+        val ids = creations()
+        assertEquals("the repeat names the lost request's id", ids[0], ids[1])
+        assertEquals(listOf("Kuzey Spor"), made.values.toList())
+        assertEquals(listOf(ids[0]), opened.toList())
+    }
+
     @Test fun aCreationRefusedForTheCaptainLimitShowsTheLimitTheServerNamed() {
         TestAccounts.seed(context)
         var limit = 3
