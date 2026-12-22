@@ -372,9 +372,10 @@ fun VideoSourceScreen(
             )
         },
     ) {
+        // A read that ends puts its video in the place of this one, so nobody goes on with this one meanwhile.
         if (existing != null) {
             VsCard(padding = PaddingValues(vertical = 4.dp)) {
-                ListRow(R.drawable.ic_smart_display, existing.fileName, stringResource(R.string.source_existing_action), onContinueExisting)
+                ListRow(R.drawable.ic_smart_display, existing.fileName, stringResource(R.string.source_existing_action), onContinueExisting, enabled = !reading)
             }
         }
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {

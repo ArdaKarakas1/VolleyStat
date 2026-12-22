@@ -341,7 +341,8 @@ class SmallScreenTest {
 
     /** The user reads why the server refused, scrolls to the step button and taps it as often as the moment needs. */
     @Test fun afterARefusalTheControlsOfTheRangeEditorStayUnderTheFinger() {
-        listOf(large, largest, Phone(360, 640, 1.5f), Phone(891, 411, 1f)).forEach { phone ->
+        // On the first four the refusal opens the form. On the others it stands above the buttons and the form has to scroll.
+        listOf(large, largest, Phone(360, 640, 1.5f), Phone(891, 411, 1f), smallest, Phone(360, 640, 1f), Phone(411, 731, 1f)).forEach { phone ->
             listOf(CorrectionProblem.UNREACHABLE, CorrectionProblem.OVERLAP, CorrectionProblem.STALE).forEach { problem ->
                 analysis = quiet
                 val control = FakeControl(20_000)

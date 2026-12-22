@@ -23,6 +23,8 @@ import androidx.camera.core.CameraXConfig
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -389,8 +391,18 @@ class RebuildFlowTest {
         uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or if (on) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
     }
 
-    /** The app's own activity and its manifest entry (A-RB-2): the phone turns dark by its schedule while a match is filmed. */
-    @Test fun theDarkThemeLeavesARecordingRunning() {
+    /** A Bluetooth keyboard, or a camera remote that Android counts as one, comes or goes. */
+    private fun keyboard(on: Boolean, now: Configuration) = Configuration(now).apply {
+        keyboard = if (on) Configuration.KEYBOARD_QWERTY else Configuration.KEYBOARD_NOKEYS
+        hardKeyboardHidden = if (on) Configuration.HARDKEYBOARDHIDDEN_NO else Configuration.HARDKEYBOARDHIDDEN_YES
+        navigation = if (on) Configuration.NAVIGATION_DPAD else Configuration.NAVIGATION_NONAV
+    }
+
+    /**
+     * The app's own activity and its manifest entry (A-RB-2): while a match is filmed the phone turns dark by its schedule, or
+     * a Bluetooth keyboard connects or goes to sleep.
+     */
+    @Test fun aChangeNobodyMadeOnThePhoneLeavesARecordingRunning() {
         slowCamera()
         standIn.add(TestAccounts.SESSION.username, TestAccounts.SESSION.displayName, "bir iki uc dort", token = TestAccounts.SESSION.token, id = TestAccounts.SESSION.userId)
         TestAccounts.seed(context, StoredState(draft = draft))
@@ -412,6 +424,12 @@ class RebuildFlowTest {
             controller.configurationChange(night(false, activity.resources.configuration))
             compose.waitForIdle()
             assertEquals("dark icons over the light theme again", true to true, darkBarIcons())
+            listOf(true, false).forEach { on ->
+                controller.configurationChange(keyboard(on, activity.resources.configuration))
+                assertSame("Android keeps the activity, keyboard $on", activity, controller.get())
+                compose.waitForIdle()
+                assertTrue("the recording runs, keyboard $on", described(R.string.record_stop))
+            }
         } finally {
             controller.pause().stop().destroy()
             // The end of the activity posts work to Compose's dispatcher, which every test of this process shares. Work that is
@@ -435,6 +453,31 @@ class RebuildFlowTest {
         toSource()
         assertTrue("the source screen offers the recording", shown(R.string.source_existing_action))
         assertFalse("nothing opens by itself", shown(R.string.check_title))
+    }
+
+    /**
+     * The draft already holds a video from the gallery while the phone reads the recording left behind. The recording takes the
+     * video's place when the read ends, so the source screen lets nobody go on with the video before that.
+     */
+    @Test fun theVideoOnOfferWaitsUntilThePhoneHasReadTheLeftRecording() {
+        val file = leftRecording().apply { playable() }
+        val chosen = LocalVideo("content://gallery/1", VideoSource.GALLERY, "secilen.mp4", 10, "video/mp4", null, null, null, null)
+        val reads = holdReads()
+        try {
+            launch(StoredState(draft = draft.copy(video = chosen, pendingCapturePath = file.path)))
+            toSource()
+            assertTrue("the phone still reads", viewModel.state.value.readingVideo)
+            button(R.string.source_existing_action).assertIsNotEnabled().performClick()
+            compose.waitForIdle()
+            assertFalse("the check screen does not open on a video that is about to change", shown(R.string.check_title))
+            reads.readEnds()
+            assertEquals(file.path, viewModel.state.value.draft.video?.location)
+            button(R.string.source_existing_action).assertIsEnabled().performClick()
+            waitFor(R.string.check_title)
+            assertEquals("the check screen shows what the source screen offered", file.path, viewModel.state.value.draft.video?.location)
+        } finally {
+            reads.countDown()
+        }
     }
 
     /** A recorder that was cut off may leave a file no player can read. The app does not offer it, and Profil still lists it. */
@@ -497,7 +540,7 @@ class RebuildFlowTest {
             reads.countDown()
             cameraStarts.countDown()
             controller.pause().stop().destroy()
-            shadowOf(Looper.getMainLooper()).idle() // see theDarkThemeLeavesARecordingRunning
+            shadowOf(Looper.getMainLooper()).idle() // see aChangeNobodyMadeOnThePhoneLeavesARecordingRunning
         }
     }
 

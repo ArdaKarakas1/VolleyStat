@@ -161,8 +161,8 @@ fun IconTile(icon: Int, modifier: Modifier = Modifier, size: Dp = 40.dp) {
 }
 
 @Composable
-fun ListRow(icon: Int, title: String, subtitle: String?, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(onClick = onClick, color = Color.Transparent, modifier = modifier.fillMaxWidth()) {
+fun ListRow(icon: Int, title: String, subtitle: String?, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Surface(onClick = onClick, enabled = enabled, color = Color.Transparent, modifier = modifier.fillMaxWidth()) {
         Row(Modifier.heightIn(min = 64.dp).padding(horizontal = Dimens.cardPadding, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IconTile(icon)
             Column(Modifier.weight(1f)) {
