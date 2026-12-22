@@ -494,9 +494,9 @@ class AppViewModelTest {
         val lost = { MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) }
         // What the server holds after each correction, and the call that asked for it.
         val cases = listOf<Triple<String, List<JSONObject>, (AppViewModel, () -> Unit) -> Unit>>(
-            Triple("POST /analyses/J/rallies", listOf(before[0], user(rally("r-new", 2, 10_000, 13_000)), rally("r2", 3, 15_000, 24_000))) { vm, done -> vm.addRally(10_000, 13_000, done) },
-            Triple("POST /rallies/r2/move", listOf(before[0], rally("r2", 2, 15_000, 26_000))) { vm, done -> vm.moveRally("r2", 15_000, 26_000, done) },
-            Triple("POST /rallies/r2/merge-previous", listOf(rally("r2", 1, 2_000, 24_000))) { vm, done -> vm.mergeWithPrevious("r2", done) },
+            Triple("POST /analyses/J/rallies", listOf(before[0], user(rally("r-new", 2, 10_000, 13_000)), rally("r2", 3, 15_000, 24_000))) { vm, done -> vm.addRally(10_000, 13_000, onDone = done) },
+            Triple("POST /rallies/r2/move", listOf(before[0], rally("r2", 2, 15_000, 26_000))) { vm, done -> vm.moveRally("r2", 15_000, 26_000, onDone = done) },
+            Triple("POST /rallies/r2/merge-previous", listOf(rally("r2", 1, 2_000, 24_000))) { vm, done -> vm.mergeWithPrevious("r2", onDone = done) },
         )
         cases.forEach { (request, after, call) ->
             var applied = false

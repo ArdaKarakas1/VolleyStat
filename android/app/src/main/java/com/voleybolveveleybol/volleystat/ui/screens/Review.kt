@@ -25,6 +25,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -71,6 +74,9 @@ private fun AnswerRow(
     modifier: Modifier = Modifier.fillMaxWidth(), leading: (@Composable () -> Unit)? = null,
     /** Half-width answers have no room for the tick; the words under the answer still mark it. */
     tick: Boolean = true,
+    /** Told when the text does not end within [maxLines]. */
+    onCut: () -> Unit = {},
+    maxLines: Int = Int.MAX_VALUE,
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
@@ -82,7 +88,7 @@ private fun AnswerRow(
         Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (leading != null) leading()
             Column(Modifier.weight(1f)) {
-                Text(text, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(text, style = MaterialTheme.typography.titleSmall, maxLines = maxLines, overflow = TextOverflow.Ellipsis, onTextLayout = { if (it.hasVisualOverflow) onCut() })
                 if (chosen) Text(stringResource(R.string.review_your_answer), style = MaterialTheme.typography.bodySmall, color = scheme.onPrimaryContainer)
             }
             if (chosen && tick) Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = scheme.primary)
@@ -102,6 +108,34 @@ private fun optionLabel(option: String, match: MatchRecord): String = when (opti
     "OPPONENT_ERROR" -> stringResource(R.string.review_action_error)
     ReviewCard.UNKNOWN_PLAYER -> stringResource(R.string.review_unknown_player)
     else -> option
+}
+
+/**
+ * Up to two answers of the winner question in one row, which keeps all four next to the clip on a small phone. Where one of
+ * them does not end within two lines of its half, each gets a row of its own: two teams never read the same.
+ */
+@Composable
+private fun AnswerPair(pair: List<String>, match: MatchRecord, answer: String?, enabled: Boolean, onAnswer: (String) -> Unit) {
+    val labels = pair.map { optionLabel(it, match) }
+    var sideBySide by remember(labels, LocalDensity.current, LocalConfiguration.current.screenWidthDp) { mutableStateOf(true) }
+    val answers: @Composable (Modifier) -> Unit = { modifier ->
+        pair.forEachIndexed { index, option ->
+            AnswerRow(
+                labels[index], chosen = answer == option, enabled = enabled, onClick = { onAnswer(option) },
+                modifier = modifier, tick = !sideBySide, onCut = { sideBySide = false }, maxLines = if (sideBySide) 2 else Int.MAX_VALUE,
+                leading = when (option) {
+                    ReviewCard.HOME -> ({ TeamBadge(home = true, size = 32.dp) })
+                    ReviewCard.AWAY -> ({ TeamBadge(home = false, size = 32.dp) })
+                    else -> null
+                },
+            )
+        }
+    }
+    if (sideBySide) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) { answers(Modifier.weight(1f).fillMaxHeight()) }
+    } else {
+        answers(Modifier.fillMaxWidth())
+    }
 }
 
 /**
@@ -235,24 +269,9 @@ fun ReviewScreen(
                         }
                         AnswerRow(stringResource(R.string.review_unknown_player), card.answer == ReviewCard.UNKNOWN_PLAYER, enabled, onClick = { onAnswer(ReviewCard.UNKNOWN_PLAYER) })
                     } else if (card.questionType == ReviewCard.RALLY_WINNER) {
-                        // Two answers per row keep all four next to the clip on a small phone. Home
-                        // is on the left as on every other screen, and the order never changes.
+                        // Home is on the left, or on top, as on every other screen, and the order never changes.
                         val teams = listOf(ReviewCard.HOME, ReviewCard.AWAY).filter { it in card.options }
-                        (listOf(teams) + (card.options - teams.toSet()).chunked(2)).filter { it.isNotEmpty() }.forEach { pair ->
-                            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                pair.forEach { option ->
-                                    AnswerRow(
-                                        optionLabel(option, match), chosen = card.answer == option, enabled = enabled, onClick = { onAnswer(option) },
-                                        modifier = Modifier.weight(1f).fillMaxHeight(), tick = false,
-                                        leading = when (option) {
-                                            ReviewCard.HOME -> ({ TeamBadge(home = true, size = 32.dp) })
-                                            ReviewCard.AWAY -> ({ TeamBadge(home = false, size = 32.dp) })
-                                            else -> null
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                        (listOf(teams) + (card.options - teams.toSet()).chunked(2)).filter { it.isNotEmpty() }.forEach { pair -> AnswerPair(pair, match, card.answer, enabled, onAnswer) }
                     } else {
                         // The order of the answers never changes from card to card.
                         card.options.forEach { option ->

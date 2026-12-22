@@ -13,10 +13,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.VolleyStat"
         android:usesCleartextTraffic="false">
-        <!-- Compose handles rotation itself, so turning the phone never restarts a recording or an upload. -->
+        <!-- Compose follows a rotation and the dark theme by itself. A rebuild of the activity would end a running recording. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

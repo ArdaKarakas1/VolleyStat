@@ -517,7 +517,7 @@ class AppViewModelAccountTest {
         vm.addTeam("Ali'nin Takımı")
         vm.editDraft { it.copy(name = "Ali'nin taslağı") }
         val recording = vm.prepareCapture().apply { writeBytes(ByteArray(10)) }
-        vm.onCaptureFinished {}
+        vm.onCaptureFinished()
         await("the recording") { vm.state.value.recordings.isNotEmpty() }
         assertTrue(recording.path.startsWith(File(files, "accounts/user-ali").path))
         vm.logoutAndWait()

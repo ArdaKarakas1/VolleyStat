@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -54,7 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -224,7 +227,7 @@ private fun autofillCancel(): () -> Unit {
 
 /**
  * The frame of the account screens: an optional back arrow, scrolling content and the actions at
- * the bottom. A refusal of the server ([problem]) stands at the top of the content, and the content
+ * the bottom. What went wrong ([problem]) stands at the top of the content, and the content
  * scrolls up to it when it appears: in the bottom bar a long text would leave a small phone with
  * large text no room for the form.
  */
@@ -271,6 +274,16 @@ private fun AccountScaffold(
             content()
         }
     }
+}
+
+/**
+ * True while the keyboard leaves a low window little room. The second button of a form gives its place to the field the user
+ * types in then, and it is back as soon as the keyboard closes.
+ */
+@Composable
+private fun keyboardNeedsTheRoom(): Boolean {
+    val keyboard = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
+    return keyboard > 0.dp && LocalConfiguration.current.screenHeightDp.dp - keyboard < 400.dp
 }
 
 /**
@@ -425,7 +438,7 @@ fun LoginScreen(
         actions = {
             if (account.busy) AccountWaiting(account.retryingAfterBusy)
             PrimaryButton(stringResource(R.string.action_login), submit, enabled = ready)
-            SecondaryButton(stringResource(R.string.action_create_account), onCreateAccount, enabled = !account.busy)
+            if (!keyboardNeedsTheRoom()) SecondaryButton(stringResource(R.string.action_create_account), onCreateAccount, enabled = !account.busy)
         },
     ) {
         account.unconfirmedDeletion?.let { UnconfirmedDeletionCard(it, enabled = !account.busy, onDelete = onDeletePhoneData) }
@@ -469,7 +482,8 @@ private fun UnconfirmedDeletionCard(doubt: UnconfirmedDeletion, enabled: Boolean
         AlertDialog(
             onDismissRequest = { confirming = false },
             title = { Text(stringResource(R.string.delete_from_phone_title)) },
-            text = { Text(body, style = MaterialTheme.typography.bodyMedium) },
+            // Large text on a small phone: the body scrolls, so the user reads all of it before the answer.
+            text = { Text(body, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = {
                 TextButton(
                     onClick = { confirming = false; onDelete() }, enabled = enabled,
@@ -540,7 +554,7 @@ fun RegisterScreen(
         actions = {
             if (account.busy) AccountWaiting(account.retryingAfterBusy)
             PrimaryButton(stringResource(R.string.action_create_account), submit, enabled = ready)
-            SecondaryButton(stringResource(R.string.action_have_account), onHaveAccount, enabled = !account.busy)
+            if (!keyboardNeedsTheRoom()) SecondaryButton(stringResource(R.string.action_have_account), onHaveAccount, enabled = !account.busy)
         },
     ) {
         Text(stringResource(R.string.register_data), style = MaterialTheme.typography.bodyMedium)
@@ -605,8 +619,8 @@ fun RegisterScreen(
 fun LegacyScreen(question: LegacyQuestion, saveFailed: Boolean, moving: Boolean, onAnswer: (move: Boolean) -> Unit) {
     AccountScaffold(
         title = stringResource(R.string.legacy_title), onBack = null,
+        problem = if (saveFailed) stringResource(R.string.store_save_failed) else null,
         actions = {
-            if (saveFailed) Notice(stringResource(R.string.store_save_failed), Tone.NEGATIVE, Modifier.announced())
             PrimaryButton(stringResource(R.string.legacy_move), { onAnswer(true) }, enabled = !moving)
             SecondaryButton(stringResource(R.string.legacy_keep), { onAnswer(false) }, enabled = !moving)
         },
@@ -759,7 +773,7 @@ internal fun DangerButton(text: String, onClick: () -> Unit, enabled: Boolean) {
  * holds exactly that text (third review, B2).
  *
  * When the screen can not hand a confirmed new password over, it says why, and the profile says so:
- * - Android rebuilt it while the change was on its way (a dark theme switch, say), and the call went
+ * - Android rebuilt it while the change was on its way (a new text size, say), and the call went
  *   on (F8). The rebuilt screen knows that it sent a change, but its password fields start empty by
  *   design. At the confirmation it calls [onNewPasswordNotHandedOver] (second review, R2-D).
  * - The new password was edited while the change waited: [onNewPasswordNotHandedOver] at the confirmation.

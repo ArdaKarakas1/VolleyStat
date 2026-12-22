@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -42,6 +43,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -68,6 +71,9 @@ import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
 
 /** How long the editor waits for a picture before it shows that it is waiting. A step or a drag is served faster. */
 private const val SLOW_PICTURE_MS = 600L
+
+/** The height a window needs, for each step of the text size, to show what became of a correction above the editor's buttons. */
+private const val STATUS_AT_BUTTONS_DP = 480
 
 /** What the range editor needs from a video player. Screen tests steer the editor with a stand-in. */
 @Stable
@@ -190,7 +196,7 @@ fun RallyEditorScreen(
             }
         }
     }
-    // The speed belongs to the screen. A player that was built anew, after the theme changed for example, takes it over.
+    // The speed belongs to the screen. A player that was built anew, after the text size changed for example, takes it over.
     LaunchedEffect(control, fast) { control.speed(fast) }
     // The screen that sent a correction stays until the answer is there. On any other screen nobody would
     // learn that the server refused it, or that it never arrived.
@@ -205,13 +211,20 @@ fun RallyEditorScreen(
         }
     }
 
+    // What became of a tap stands next to the button that was tapped, as long as the form keeps its room above it. A window
+    // that is low for its text size, as a phone on its side is, would keep nothing of the form. There the line opens the form, and
+    // the form moves up to it when it appears: below the edge a refused correction would look like a tap that did nothing.
+    val statusInForm = LocalConfiguration.current.screenHeightDp < STATUS_AT_BUTTONS_DP * LocalDensity.current.fontScale
+    val form = rememberScrollState()
+    LaunchedEffect(statusInForm, analysis.correcting, analysis.correctionProblem) {
+        if (statusInForm && (analysis.correcting || analysis.correctionProblem != null)) form.animateScrollTo(0)
+    }
+
     FlowScaffold(
         title = stringResource(if (rally != null) R.string.editor_title_rally else R.string.editor_title_gap), onBack = onBack,
-        backEnabled = !analysis.correcting,
+        backEnabled = !analysis.correcting, formScroll = form,
         actions = {
-            // What became of a tap stands next to the button that was tapped. Further up it would lie below the
-            // edge of a small screen, and a refused correction would look like a tap that did nothing.
-            CorrectionStatus(analysis, R.string.correction_sending)
+            if (!statusInForm) CorrectionStatus(analysis, R.string.correction_sending)
             if (rally != null) {
                 // The end comes first: the winner is judged on what the clip shows at the end of a rally.
                 PrimaryButton(
@@ -246,6 +259,7 @@ fun RallyEditorScreen(
             }
         },
     ) {
+        if (statusInForm) CorrectionStatus(analysis, R.string.correction_sending)
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.scrim),
             contentAlignment = Alignment.Center,
@@ -401,9 +415,9 @@ private fun RowScope.StepButton(label: String, enabled: Boolean, onClick: () -> 
         border = BorderStroke(1.dp, if (enabled) scheme.outline else LocalVsColors.current.divider),
         modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = Dimens.touchTarget),
     ) {
-        // At a large text size the unit moves to a second line instead of being cut off.
+        // At a large text size the unit moves to a line of its own instead of being cut off.
         Box(Modifier.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
+            Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
         }
     }
 }
