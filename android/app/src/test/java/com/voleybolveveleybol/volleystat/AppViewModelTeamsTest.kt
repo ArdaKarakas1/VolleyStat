@@ -1076,25 +1076,70 @@ class AppViewModelTeamsTest {
         on("GET /teams") { teams() }
         val vm = viewModel().loaded()
         val encoding = CountDownLatch(1)
+        val encoded = CountDownLatch(2)
         val release = CountDownLatch(1)
         vm.logoCompressor = com.voleybolveveleybol.volleystat.data.LogoCodec.Compressor { bitmap, _, quality ->
             encoding.countDown()
             release.await(10, TimeUnit.SECONDS)
+            encoded.countDown()
             ByteArray(100) { (bitmap.width + quality).toByte() }
         }
         vm.pickDraftLogo(picture("late.png"))
         assertTrue(encoding.await(10, TimeUnit.SECONDS))
+        assertTrue("the app prepares the picture", vm.state.value.serverTeams.preparingLogo)
+        assertFalse("no request is on its way", vm.state.value.serverTeams.busy)
         // The form goes (the arrow or the system back) before the picture is ready.
         vm.clearDraftLogo()
-        release.countDown()
-        await("the preparation") { !vm.state.value.serverTeams.busy }
-        settle()
-        assertNull("the left form's picture is no draft logo", vm.state.value.serverTeams.draftLogo)
-        assertNull(vm.state.value.serverTeams.problem)
-        // The next form's pick is kept.
+        assertFalse("the next form waits for no picture", vm.state.value.serverTeams.preparingLogo)
+        // The next form's pick is kept, also when the left form's picture is ready only now.
+        val late = vm.logoCompressor
         vm.withFakeEncoder()
-        vm.pickDraftLogo(picture("next.png"))
-        await("the next draft logo") { vm.state.value.serverTeams.draftLogo != null && !vm.state.value.serverTeams.busy }
+        vm.pickDraftLogo(picture("next.png", width = 300, height = 300))
+        await("the next draft logo") { vm.state.value.serverTeams.draftLogo != null && !vm.state.value.serverTeams.preparingLogo }
+        val next = vm.state.value.serverTeams.draftLogo
+        assertNotEquals(late, vm.logoCompressor)
+        release.countDown()
+        assertTrue(encoded.await(10, TimeUnit.SECONDS))
+        settle()
+        assertTrue("the left form's picture takes no other form's place", next === vm.state.value.serverTeams.draftLogo)
+        assertNull(vm.state.value.serverTeams.problem)
+    }
+
+    /**
+     * RE-1 and AP-6 of the last B4 check: every team action holds its screen, so none of them waits longer than the app's
+     * other writes do when the server takes the request and never answers.
+     */
+    @Test fun aTeamActionWithoutAnAnswerGivesUpAfterTheShortWait() {
+        TestAccounts.seed(context)
+        val shown = team("t1", members = listOf(captainRow, member("user-ali", "Ali Yılmaz", Seat.STARTER, "2026-11-20T11:00:00Z"), ece), logo = 1)
+        on("GET /teams") { teams(shown) }
+        on("GET /teams/t1/logo") { logoAnswer() }
+        val vm = viewModel().withFakeEncoder().loaded()
+        vm.correctionTimeoutMs = 300
+        val me = vm.state.value.account.user!!.id
+        val never: () -> Unit = { error("the server did not answer") }
+        val actions = mapOf<String, () -> Unit>(
+            "PUT /teams/{new}" to { vm.createTeam(TeamDraft("Güney Spor")) { never() } },
+            "PUT /teams/t1/settings" to { vm.saveTeamSettings("t1", "Güney Spor", null, never) },
+            "PUT /teams/t1/seats" to { vm.saveSeats("t1", 3, emptyMap(), never) },
+            "PUT /teams/t1/members/$me/jersey" to { vm.setJersey("t1", 4, never) },
+            "DELETE /teams/t1/members/u-2" to { vm.removeMember("t1", "u-2", never) },
+            "DELETE /teams/t1/members/$me" to { vm.leaveTeam("t1", never) },
+            "DELETE /teams/t1/blocks/u-9" to { vm.unblock("t1", "u-9") },
+            "POST /teams/t1/captain" to { vm.transferCaptain("t1", "u-2", never) },
+            "PUT /teams/t1/logo" to { vm.setLogo("t1", picture("sessiz.png"), never) },
+            "DELETE /teams/t1/logo" to { vm.removeLogo("t1") },
+            "DELETE /teams/t1" to { vm.deleteServerTeam("t1", never) },
+        )
+        actions.forEach { (route, act) ->
+            on(route) { MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) }
+            act()
+            await("the request $route") { seen.any { it.key == route } }
+            // await() gives up after 10 s, far below the 60 s of a request without a wait of its own.
+            await("the end of the wait for $route") { !vm.state.value.serverTeams.busy && vm.state.value.serverTeams.problem == TeamProblem.Unreachable }
+            vm.clearTeamProblem()
+            vm.idle()
+        }
     }
 
     // ----- the session (D1) -----

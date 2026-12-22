@@ -240,6 +240,22 @@ fun VolleyStatApp(
     }
     fun roster(teamId: String?) = state.teams.firstOrNull { it.id == teamId }?.players.orEmpty()
 
+    /**
+     * Runs [then] once with the team's id when the server took the action that the team screen [screen] (its back stack entry)
+     * sent. The answer comes through the state, so it reaches the navigation of the activity that is on the screen now, also
+     * when the one that sent the call was rebuilt meanwhile for a dark theme, a text size or a language (AP-2).
+     */
+    @Composable
+    fun WhenTeamDone(screen: String, then: (teamId: String) -> Unit) {
+        val done = state.serverTeams.done?.takeIf { it.screen == screen }
+        LaunchedEffect(done) {
+            if (done != null) {
+                viewModel.clearTeamDone()
+                then(done.teamId)
+            }
+        }
+    }
+
     val itemColors = NavigationSuiteDefaults.itemColors(
         navigationBarItemColors = NavigationBarItemDefaults.colors(
             indicatorColor = scheme.primaryContainer, selectedIconColor = scheme.primary, selectedTextColor = scheme.primary,
@@ -495,20 +511,19 @@ fun VolleyStatApp(
                     onRetry = viewModel::loadTeams,
                 )
             }
-            composable(Routes.NEW_TEAM) {
+            composable(Routes.NEW_TEAM) { entry ->
                 // The photo picker needs no permission (design 4.2); a dismissed picker returns null and changes nothing.
                 val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(viewModel::pickDraftLogo) }
                 val draftLogo = state.serverTeams.draftLogo?.image
                 val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); viewModel.clearDraftLogo(); nav.popBackStack() }
+                // Takım Kur ends on the team screen (plan U36), unless the user left the form meanwhile.
+                WhenTeamDone(entry.id) { id ->
+                    if (nav.currentDestination?.route == Routes.NEW_TEAM) nav.navigate(Routes.team(id)) { popUpTo(Routes.NEW_TEAM) { inclusive = true } }
+                }
                 TeamCreateScreen(
                     state.serverTeams.busy, state.serverTeams.problem,
-                    onCreate = { draft ->
-                        // Takım Kur ends on the team screen (plan U36), unless the user left the form meanwhile.
-                        viewModel.createTeam(draft) { id ->
-                            if (nav.currentDestination?.route == Routes.NEW_TEAM) nav.navigate(Routes.team(id)) { popUpTo(Routes.NEW_TEAM) { inclusive = true } }
-                        }
-                    },
-                    onEdit = viewModel::clearTeamProblem, onBack = back,
+                    onCreate = { draft -> viewModel.createTeam(draft) { id -> viewModel.finishTeamScreen(entry.id, id) } },
+                    onEdit = viewModel::clearTeamProblem, onBack = back, preparingLogo = state.serverTeams.preparingLogo,
                     logo = remember(draftLogo) { draftLogo?.asImageBitmap() },
                     onPickLogo = { viewModel.clearTeamProblem(); logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     onRemoveLogo = viewModel::clearDraftLogo,
@@ -525,7 +540,7 @@ fun VolleyStatApp(
                 LaunchedEffect(id) { viewModel.openTeam(id, screen) }
                 val logo = state.serverTeams.logos[id]?.image
                 // Leaving and deleting end on the Teams tab, unless the user left the screen meanwhile.
-                val toTeams = { if (nav.currentDestination?.route == Routes.TEAM) nav.popBackStack() }
+                WhenTeamDone(screen) { leave(Routes.TEAM) }
                 val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
                 TeamScreen(
                     team, loading = team == null && read?.problem == null, problem = read?.problem,
@@ -541,8 +556,8 @@ fun VolleyStatApp(
                         onJersey = { viewModel.clearTeamProblem(); go(Routes.teamJersey(id)) },
                         onRemove = { userId, done -> viewModel.removeMember(id, userId, done) },
                         onTransfer = { userId, done -> viewModel.transferCaptain(id, userId, done) },
-                        onLeave = { viewModel.leaveTeam(id) { toTeams() } },
-                        onDelete = { viewModel.deleteServerTeam(id) { toTeams() } },
+                        onLeave = { viewModel.leaveTeam(id) { viewModel.finishTeamScreen(screen, id) } },
+                        onDelete = { viewModel.deleteServerTeam(id) { viewModel.finishTeamScreen(screen, id) } },
                         onDismiss = viewModel::clearTeamProblem,
                     ),
                 )
@@ -551,17 +566,18 @@ fun VolleyStatApp(
                 val id = entry.arguments?.getString("id").orEmpty()
                 val team = state.serverTeams.teamOf(id)
                 val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { viewModel.setLogo(id, it) } }
-                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
+                val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); viewModel.clearDraftLogo(); nav.popBackStack() }
+                WhenTeamDone(entry.id) { leave(Routes.TEAM_SETTINGS) }
                 if (team == null || !team.captain) {
                     LaunchedEffect(Unit) { leave(Routes.TEAM_SETTINGS) }
                 } else {
                     val logo = state.serverTeams.logos[id]?.image
                     TeamSettingsScreen(
                         team, logo = remember(logo) { logo?.asImageBitmap() }, busy = state.serverTeams.busy, problem = state.serverTeams.problem,
-                        onSave = { name, schedule -> viewModel.saveTeamSettings(id, name, schedule) { leave(Routes.TEAM_SETTINGS) } },
+                        onSave = { name, schedule -> viewModel.saveTeamSettings(id, name, schedule) { viewModel.finishTeamScreen(entry.id, id) } },
                         onPickLogo = { viewModel.clearTeamProblem(); logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         onRemoveLogo = { viewModel.removeLogo(id) },
-                        onEdit = viewModel::clearTeamProblem, onBack = back,
+                        onEdit = viewModel::clearTeamProblem, onBack = back, preparingLogo = state.serverTeams.preparingLogo,
                     )
                 }
             }
@@ -569,12 +585,13 @@ fun VolleyStatApp(
                 val id = entry.arguments?.getString("id").orEmpty()
                 val team = state.serverTeams.teamOf(id)
                 val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
+                WhenTeamDone(entry.id) { leave(Routes.TEAM_JERSEY) }
                 if (team == null) {
                     LaunchedEffect(Unit) { leave(Routes.TEAM_JERSEY) }
                 } else {
                     TeamJerseyScreen(
                         team.myJersey, busy = state.serverTeams.busy, problem = state.serverTeams.problem,
-                        onSave = { viewModel.setJersey(id, it) { leave(Routes.TEAM_JERSEY) } },
+                        onSave = { viewModel.setJersey(id, it) { viewModel.finishTeamScreen(entry.id, id) } },
                         onEdit = viewModel::clearTeamProblem, onBack = back,
                     )
                 }
@@ -593,12 +610,13 @@ fun VolleyStatApp(
                 val id = entry.arguments?.getString("id").orEmpty()
                 val team = state.serverTeams.teamOf(id)
                 val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); nav.popBackStack() }
+                WhenTeamDone(entry.id) { leave(Routes.TEAM_SEATS) }
                 if (team == null || !team.captain) {
                     LaunchedEffect(Unit) { leave(Routes.TEAM_SEATS) }
                 } else {
                     TeamSeatsScreen(
                         team, state.serverTeams.busy, state.serverTeams.problem,
-                        onSave = { count, moves -> viewModel.saveSeats(id, count, moves) { leave(Routes.TEAM_SEATS) } },
+                        onSave = { count, moves -> viewModel.saveSeats(id, count, moves) { viewModel.finishTeamScreen(entry.id, id) } },
                         onEdit = viewModel::clearTeamProblem, onBack = back,
                     )
                 }
@@ -821,8 +839,8 @@ private fun StopAccountCallOnLeave(viewModel: AppViewModel) {
  * A team screen's way back (P7-C2): the system back gesture or key does what the top bar's arrow does. Both clear the
  * screen's refusal, and Takım Kur's also its logo, so neither shows on the screen the user returns to or on the next form.
  * While a team call is [busy] the arrow is off, and the system back does nothing either (APP-1 of the B4 review): the
- * screen that sent the call stays and shows how it ended, as the app's other screens do while they wait. A dialog that is
- * open takes the system back first.
+ * screen that sent the call stays and shows how it ended, as the app's other screens do while they wait, and for no longer
+ * than they do (ApiClient.correctionTimeoutMs). A dialog that is open takes the system back first.
  */
 @Composable
 private fun teamBack(busy: Boolean, onBack: () -> Unit): () -> Unit {

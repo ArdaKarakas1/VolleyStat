@@ -1,14 +1,17 @@
 package com.voleybolveveleybol.volleystat.ui
 
 import android.app.Application
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performClick
@@ -28,6 +31,7 @@ import com.voleybolveveleybol.volleystat.model.Seat
 import com.voleybolveveleybol.volleystat.model.Settings
 import com.voleybolveveleybol.volleystat.ui.screens.seatToggleTag
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -306,6 +310,235 @@ class TeamFlowTest {
         waitFor(text(R.string.blocked_title))
         assertFalse("the team screen shows no refusal of Takım Kur", shown(text(R.string.team_limit_captain, 3)))
         assertEquals(1, standIn.requests.count { created.matches(it.first) })
+    }
+
+    /** The button [id] on the screen itself, or the one in the open dialog. */
+    private fun button(id: Int, inDialog: Boolean = false) =
+        compose.onNode(hasClickAction() and hasText(text(id)) and if (inDialog) hasAnyAncestor(isDialog()) else !hasAnyAncestor(isDialog()))
+
+    /** The signed-in account's own team: the captain's, or with [role] MEMBER one that Ece captains. */
+    private fun mine(role: String = "CAPTAIN", name: String = "Kuzey Spor", jersey: Int? = null): JSONObject {
+        val me = member(standIn.userId("ali"), "Ali Yılmaz", role, "2026-11-20T10:00:00Z").put("jersey", jersey ?: JSONObject.NULL)
+        val others = if (role == "CAPTAIN") emptyArray() else arrayOf(member("u-9", "Ece Kaya", "CAPTAIN", "2026-11-19T10:00:00Z"))
+        val team = team("t1", name, 0, *others, me).put("myRole", role).put("myJersey", jersey ?: JSONObject.NULL)
+        return if (role == "CAPTAIN") team else team.put("newJoins", JSONObject.NULL).apply { getJSONObject("seats").put("waiting", JSONObject.NULL) }
+    }
+
+    /** Opens the account's own team from the Teams tab. The team's own read answers with the team the stand-in holds. */
+    private fun ownTeam(role: String = "CAPTAIN"): AppViewModel {
+        standIn.teams = JSONArray().put(team("t1", "Kuzey Spor", 0, captain))
+        val viewModel = teamsTab("Kuzey Spor")
+        standIn.teams = JSONArray().put(mine(role))
+        standIn.answers["GET /teams/t1"] = { standIn.teams.optJSONObject(0)?.let(::ok) ?: standIn.refuse(404, "TEAM_NOT_FOUND") }
+        tapText("Kuzey Spor")
+        waitFor(text(R.string.jersey_title))
+        // The screen counts the new members with its own read's first answer, so that answer is in.
+        until { viewModel.state.value.serverTeams.opened?.recentJoins != null && !viewModel.state.value.serverTeams.loading }
+        return viewModel
+    }
+
+    /**
+     * [tap] sends the call [route], and the phone changes to its dark theme, another text size or another language while the
+     * server works on it: Android builds the activity anew, and the view model with its call lives on. The server then
+     * answers with [answer].
+     */
+    private fun rebuildDuring(viewModel: AppViewModel, route: String, answer: () -> MockResponse, tap: () -> Unit) {
+        val held = CountDownLatch(1)
+        standIn.hold[route] = held
+        standIn.answers[route] = answer
+        tap()
+        until { viewModel.state.value.serverTeams.busy && count(route) == 1 }
+        scenario!!.recreate()
+        compose.waitForIdle()
+        held.countDown()
+        until { !viewModel.state.value.serverTeams.busy && !viewModel.state.value.serverTeams.loading }
+        compose.waitForIdle()
+    }
+
+    /**
+     * AP-2 of the last B4 check: the phone turns dark while Takım Kur waits. The answer reaches the activity that is on the
+     * screen now, which opens the new team; the app sends no second creation.
+     */
+    @Test fun aRebuildDuringTakimKurStillEndsOnTheNewTeam() {
+        val viewModel = teamsTab(text(R.string.teams_empty_title))
+        val created = Regex("PUT /teams/[0-9a-f-]{36}")
+        val held = CountDownLatch(1)
+        standIn.holdLike[created] = held
+        standIn.answersLike[created] = {
+            val id = standIn.requests.last { created.matches(it.first) }.first.substringAfterLast('/')
+            standIn.teams = JSONArray().put(mine(name = "Güney Spor").put("id", id))
+            ok(standIn.teams.getJSONObject(0)).setResponseCode(201)
+        }
+        standIn.answersLike[Regex("GET /teams/[0-9a-f-]{36}")] = { ok(standIn.teams.getJSONObject(0)) }
+        button(R.string.action_create_team).performClick()
+        compose.onNode(hasSetTextAction() and hasText(text(R.string.field_team_name))).performTextReplacement("Güney Spor")
+        button(R.string.action_create_team).performClick()
+        until { viewModel.state.value.serverTeams.busy }
+        scenario!!.recreate()
+        compose.waitForIdle()
+        held.countDown()
+        until { !viewModel.state.value.serverTeams.busy && !viewModel.state.value.serverTeams.loading }
+        // The team screen of the new team, and not the form that asked for it.
+        waitFor(text(R.string.blocked_title))
+        assertTrue(shown("Güney Spor"))
+        assertFalse("the form is gone", shown(text(R.string.field_team_name)))
+        assertEquals(1, standIn.requests.count { created.matches(it.first) })
+        // Back leads to the Teams tab, as without the rebuild (plan U36).
+        systemBack()
+        waitFor(text(R.string.action_create_team))
+        assertFalse(shown(text(R.string.field_team_name)))
+    }
+
+    @Test fun aRebuildDuringTakimiSilStillEndsOnTheTeamsTab() {
+        val viewModel = ownTeam()
+        button(R.string.action_delete_team).performScrollTo().performClick()
+        waitFor(text(R.string.team_delete_body))
+        rebuildDuring(viewModel, "DELETE /teams/t1", { standIn.teams = JSONArray(); MockResponse().setResponseCode(204) }) {
+            button(R.string.action_delete_team, inDialog = true).performClick()
+        }
+        waitFor(text(R.string.teams_empty_title))
+        assertFalse("no screen waits for the deleted team", shown(text(R.string.team_loading)))
+    }
+
+    @Test fun aRebuildDuringTakimdanAyrilStillEndsOnTheTeamsTab() {
+        val viewModel = ownTeam("MEMBER")
+        button(R.string.action_leave_team).performScrollTo().performClick()
+        waitFor(text(R.string.team_leave_body))
+        rebuildDuring(viewModel, "DELETE /teams/t1/members/${standIn.userId("ali")}", { standIn.teams = JSONArray(); MockResponse().setResponseCode(204) }) {
+            button(R.string.action_leave_team, inDialog = true).performClick()
+        }
+        waitFor(text(R.string.teams_empty_title))
+        assertFalse("no screen waits for the team this account left", shown(text(R.string.team_loading)))
+    }
+
+    /** Kaydet on the three forms of the team screen closes the form that is on the screen after the rebuild, once. */
+    @Test fun aRebuildDuringKaydetStillClosesTheForm() {
+        val viewModel = ownTeam()
+        button(R.string.seats_title).performScrollTo().performClick()
+        waitFor(text(R.string.team_seats_body))
+        rebuildDuring(viewModel, "PUT /teams/t1/seats", { ok(mine()) }) { button(R.string.action_save).performClick() }
+        waitFor(text(R.string.blocked_title))
+        assertFalse("As ve Yedek Yerleri closed", shown(text(R.string.team_seats_body)))
+
+        button(R.string.action_team_settings).performScrollTo().performClick()
+        waitFor(text(R.string.action_pick_logo))
+        rebuildDuring(viewModel, "PUT /teams/t1/settings", { ok(mine()) }) { button(R.string.action_save).performClick() }
+        waitFor(text(R.string.blocked_title))
+        assertFalse("Takım Ayarları closed", shown(text(R.string.action_pick_logo)))
+
+        button(R.string.jersey_title).performScrollTo().performClick()
+        waitFor(text(R.string.team_jersey_body))
+        val me = standIn.userId("ali")
+        rebuildDuring(viewModel, "PUT /teams/t1/members/$me/jersey", { ok(member(me, "Ali Yılmaz", "CAPTAIN", "2026-11-20T10:00:00Z")) }) {
+            button(R.string.action_save).performClick()
+        }
+        waitFor(text(R.string.blocked_title))
+        assertFalse("Forma Numaran closed", shown(text(R.string.team_jersey_body)))
+        // Each answer closed one screen: the team screen is still there, and the forms open again.
+        button(R.string.seats_title).performScrollTo().performClick()
+        waitFor(text(R.string.team_seats_body))
+        compose.waitForIdle()
+        assertTrue("the form opened again stays", shown(text(R.string.team_seats_body)))
+    }
+
+    /**
+     * AP-3 of the last B4 check: the captain deleted the team on another phone, and this phone still shows it. Takımı Sil
+     * here gets 404 TEAM_NOT_FOUND, and the screen says that the team is gone; it waits for no read.
+     */
+    @Test fun takimiSilOfATeamThatIsGoneSaysSo() {
+        val viewModel = ownTeam()
+        standIn.teams = JSONArray()
+        standIn.answers["DELETE /teams/t1"] = { standIn.refuse(404, "TEAM_NOT_FOUND") }
+        button(R.string.action_delete_team).performScrollTo().performClick()
+        waitFor(text(R.string.team_delete_body))
+        button(R.string.action_delete_team, inDialog = true).performClick()
+        until { count("DELETE /teams/t1") == 1 && !viewModel.state.value.serverTeams.busy && !viewModel.state.value.serverTeams.loading }
+        compose.waitForIdle()
+        assertTrue("the screen says that the team is gone", shown(text(R.string.team_gone)))
+        assertFalse("the screen waits for no read", shown(text(R.string.team_loading)))
+        assertFalse("the question is gone", shown(text(R.string.team_delete_body)))
+        systemBack()
+        waitFor(text(R.string.teams_empty_title))
+        assertFalse("the Teams tab shows no refusal of the team screen", shown(text(R.string.team_gone)))
+    }
+
+    /** AP-3: the captain removes the member while that member taps Takımdan Ayrıl, so the server answers 403 NOT_A_MEMBER. */
+    @Test fun takimdanAyrilAfterARemovalSaysThatTheTeamIsNoLongerShown() {
+        val viewModel = ownTeam("MEMBER")
+        val route = "DELETE /teams/t1/members/${standIn.userId("ali")}"
+        standIn.teams = JSONArray()
+        standIn.answers[route] = { standIn.refuse(403, "NOT_A_MEMBER") }
+        button(R.string.action_leave_team).performScrollTo().performClick()
+        waitFor(text(R.string.team_leave_body))
+        button(R.string.action_leave_team, inDialog = true).performClick()
+        until { count(route) == 1 && !viewModel.state.value.serverTeams.busy && !viewModel.state.value.serverTeams.loading }
+        compose.waitForIdle()
+        assertTrue("the screen says why it shows no team", shown(text(R.string.team_no_access)))
+        assertFalse("the screen waits for no read", shown(text(R.string.team_loading)))
+    }
+
+    /**
+     * RE-1 and AP-6 of the last B4 check: the server takes Kaydet and never answers. The screen holds the user only for the
+     * short wait of the app's other writes, then it says that no answer came, keeps the input and lets the user go back.
+     */
+    @Test fun aServerThatNeverAnswersHoldsAsVeYedekYerleriOnlyForTheShortWait() {
+        val viewModel = ownTeam()
+        viewModel.correctionTimeoutMs = 700
+        standIn.answers["PUT /teams/t1/seats"] = { MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) }
+        button(R.string.seats_title).performScrollTo().performClick()
+        waitFor(text(R.string.team_seats_body))
+        button(R.string.action_save).performClick()
+        until { viewModel.state.value.serverTeams.busy }
+        compose.onAllNodesWithContentDescription(text(R.string.action_back)).onFirst().assertIsNotEnabled()
+        waitFor(text(R.string.net_no_answer))
+        assertTrue("the form stays", shown(text(R.string.team_seats_body)))
+        compose.onAllNodesWithContentDescription(text(R.string.action_back)).onFirst().assertIsEnabled()
+        systemBack()
+        waitFor(text(R.string.blocked_title))
+        assertFalse(shown(text(R.string.net_no_answer)))
+    }
+
+    /**
+     * AP-7 of the last B4 check: Logo Seç on Takım Ayarları and on Takım Kur first prepares the picture on the phone, which
+     * can take long for a picture that the photo picker fetches. Both forms say so and name no server, the system back
+     * leaves them, and a picture that is ready after that goes to no server and to no other form.
+     */
+    @Test fun aPictureInPreparationNamesNoServerAndTheSystemBackLeavesTheForm() {
+        val viewModel = ownTeam()
+        val finished = java.util.concurrent.atomic.AtomicInteger()
+        var release = CountDownLatch(1)
+        viewModel.logoCompressor = com.voleybolveveleybol.volleystat.data.LogoCodec.Compressor { _, _, _ ->
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            finished.incrementAndGet()
+            ByteArray(100)
+        }
+        fun leftWhilePreparing(name: String, back: String) {
+            waitFor(text(R.string.logo_preparing))
+            assertFalse("$name names no server", shown(text(R.string.account_waiting)))
+            systemBack()
+            waitFor(back)
+            assertFalse("$name closed", shown(text(R.string.action_pick_logo)))
+            val before = finished.get()
+            release.countDown()
+            until { finished.get() == before + 2 && !viewModel.state.value.serverTeams.busy }
+            // The preparation ended off the main thread; what it posts there runs before the checks.
+            repeat(5) { Thread.sleep(50); compose.waitForIdle() }
+            assertEquals("$name: nothing went to the server", 0, standIn.requests.count { it.first.startsWith("PUT /teams") })
+            assertEquals(null, viewModel.state.value.serverTeams.draftLogo)
+            assertFalse(viewModel.state.value.serverTeams.preparingLogo)
+        }
+        tapText(text(R.string.action_team_settings))
+        waitFor(text(R.string.action_pick_logo))
+        scenario!!.onActivity { viewModel.setLogo("t1", picture("ayarlar-bekle.png")) }
+        leftWhilePreparing("Takım Ayarları", text(R.string.blocked_title))
+
+        systemBack()
+        waitFor(text(R.string.action_create_team))
+        button(R.string.action_create_team).performClick()
+        waitFor(text(R.string.action_pick_logo))
+        release = CountDownLatch(1)
+        scenario!!.onActivity { viewModel.pickDraftLogo(picture("kur-bekle.png")) }
+        leftWhilePreparing("Takım Kur", text(R.string.action_create_team))
     }
 
     /**

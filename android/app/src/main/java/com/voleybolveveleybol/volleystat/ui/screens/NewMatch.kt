@@ -63,6 +63,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -105,6 +107,15 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 
+/** The part of the screen's height that the notices above a form's buttons take at most. */
+private const val NOTICES_SHARE = 0.4f
+
+/** At most [share] of the height the parent offers. */
+private fun Modifier.atMostOfHeight(share: Float) = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(maxHeight = (constraints.maxHeight * share).toInt()))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
 /** One step of a linear task: back arrow, centred title, scrolling body, actions pinned above the gesture area. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,17 +125,37 @@ fun FlowScaffold(
     topActions: @Composable () -> Unit = {},
     /** False while leaving would hide how something ended that the screen has started. */
     backEnabled: Boolean = true,
+    /**
+     * What the screen says right above its [actions]: that it waits, or why the server refused. Large text on a small phone
+     * can make this longer than the screen, so it takes at most [NOTICES_SHARE] of the height and scrolls in it: the form and
+     * the buttons stay in reach (AP-4 of the last B4 check). Null when there is nothing to say.
+     */
+    notices: (@Composable ColumnScope.() -> Unit)? = null,
     actions: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // The usual bar has room for two lines of the usual text. A title that needs a second line the bar has no room for, as
+    // team names in large text do, makes the bar taller, so both lines show. A title longer than two lines ends with an
+    // ellipsis, so the user sees that it goes on (APP-2 of the B4 review; RE-2 and AP-5 of the last check).
+    val titleStyle = MaterialTheme.typography.titleLarge
+    var tallBar by remember { mutableStateOf(false) }
+    val barHeight = TopAppBarDefaults.TopAppBarExpandedHeight.let { usual ->
+        // Large text grows by less than its scale, and Compose keeps the line height in proportion to the font size then.
+        val line = with(LocalDensity.current) { titleStyle.fontSize.toDp() } * (titleStyle.lineHeight.value / titleStyle.fontSize.value)
+        if (tallBar) maxOf(usual, line * 2) else usual
+    }
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             CenterAlignedTopAppBar(
-                // The bar has room for two lines; a longer title, such as a team name of 40 characters in large text,
-                // ends with an ellipsis instead of losing its last words unseen (APP-2 of the B4 review).
-                title = { Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        title, style = titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { tallBar = it.hasVisualOverflow || (tallBar && it.lineCount > 1) },
+                    )
+                },
+                expandedHeight = barHeight,
                 navigationIcon = { IconButton(onClick = onBack, enabled = backEnabled) { Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back)) } },
                 actions = { topActions() },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -137,8 +168,12 @@ fun FlowScaffold(
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .padding(horizontal = Dimens.screenPadding, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    content = actions,
-                )
+                ) {
+                    if (notices != null) {
+                        Column(Modifier.atMostOfHeight(NOTICES_SHARE).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp), content = notices)
+                    }
+                    actions()
+                }
             }
         },
     ) { insets ->

@@ -164,6 +164,8 @@
     <string name="field_logo">Logo</string>
     <string name="action_pick_logo">Logo Seç</string>
     <string name="action_remove_logo">Logoyu Kaldır</string>
+    <!-- While the app reads the picked picture and makes the logo's files; it has sent nothing yet. A new proposal. -->
+    <string name="logo_preparing">Uygulama seçtiğin resmi hazırlıyor.</string>
     <!-- 422 LOGO_INVALID: the server stored nothing. -->
     <string name="logo_invalid">Sunucu bu resmi logo olarak kabul etmedi ve takımın logosunu değiştirmedi. Başka bir resim seçebilirsin.</string>
     <!-- The app could not open or decode the picked picture, and sent nothing. -->

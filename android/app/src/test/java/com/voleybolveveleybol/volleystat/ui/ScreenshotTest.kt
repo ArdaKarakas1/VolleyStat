@@ -316,9 +316,12 @@ class ScreenshotTest {
         shotOn("17_takim_koyu", "+w411dp-h1400dp-port", dark = true) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         shotOn("kucuk_buyuk_yazi_17_takim", "+w320dp-h2000dp-port", fontScale = 1.5f) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         // A name of 40 characters, the most the server takes, on a small phone with large text and at 1.3 on a usual phone:
-        // the title keeps two lines and ends with an ellipsis (APP-2 of the B4 review).
+        // the title shows two lines and ends with an ellipsis (APP-2 of the B4 review). A name of two lines shows whole.
         val longName = serverTeam("s9", "Kuzeydoğu Anadolu Gençlik ve Spor Kulübü")
         shotOn("kucuk_buyuk_yazi_17_takim_uzun_ad", "+w320dp-h568dp-port", fontScale = 1.5f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
+        shotOn("kucuk_buyuk_yazi_17_takim_iki_satir_ad", "+w320dp-h568dp-port", fontScale = 1.5f) {
+            TeamScreen(serverTeam("s9", "Çankaya Gençlik Spor"), loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1")
+        }
         shotOn("buyuk_yazi_17_takim_uzun_ad", "+w411dp-h891dp-port", fontScale = 1.3f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
 
         shotOn("18a_as_yedek", "+w411dp-h1200dp-port") { TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {}) }
@@ -329,6 +332,10 @@ class ScreenshotTest {
         shotOn("18a_as_yedek_koyu", "+w411dp-h1200dp-port", dark = true) { TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {}) }
         shotOn("kucuk_buyuk_yazi_18a_as_yedek", "+w320dp-h1800dp-port", fontScale = 1.5f) {
             TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {})
+        }
+        // The longest refusal on a small phone with large text scrolls in its own part, and the form stays in reach (AP-4).
+        shotOn("kucuk_buyuk_yazi_18a_as_yedek_ret", "+w320dp-h568dp-port", fontScale = 1.5f) {
+            TeamSeatsScreen(captainTeam, busy = false, problem = TeamProblem.SeatsBelowHolders(Seat.SUBSTITUTE, 3, 2, movedStarterDown = true), onSave = { _, _ -> }, onEdit = {}, onBack = {})
         }
 
         // Plan P7: the logo on the Teams tab and the team screen, the member menus, Takım Ayarları, Forma Numaran,
@@ -356,10 +363,10 @@ class ScreenshotTest {
             TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1", initialDialog = "remove:u4")
         }
 
-        fun settings(problem: TeamProblem? = null, shownLogo: Boolean = true): @Composable () -> Unit = {
+        fun settings(problem: TeamProblem? = null, shownLogo: Boolean = true, preparing: Boolean = false): @Composable () -> Unit = {
             TeamSettingsScreen(
                 if (shownLogo) withLogo else captainTeam, logo = if (shownLogo) logo else null, busy = false, problem = problem,
-                onSave = { _, _ -> }, onPickLogo = {}, onRemoveLogo = {}, onEdit = {}, onBack = {},
+                onSave = { _, _ -> }, onPickLogo = {}, onRemoveLogo = {}, onEdit = {}, onBack = {}, preparingLogo = preparing,
             )
         }
         shotOn("18_takim_ayarlari", "+w411dp-h1200dp-port", content = settings())
@@ -367,6 +374,7 @@ class ScreenshotTest {
         shotOn("18_takim_ayarlari_koyu", "+w411dp-h1200dp-port", dark = true, content = settings())
         shotOn("18_takim_ayarlari_logo_ret", "+w411dp-h1200dp-port", content = settings(TeamProblem.LogoInvalid("large")))
         shotOn("18_takim_ayarlari_logo_buyuk", "+w411dp-h1200dp-port", content = settings(TeamProblem.LogoTooLarge))
+        shotOn("18_takim_ayarlari_logo_hazirlaniyor", "+w411dp-h1200dp-port", content = settings(preparing = true))
         shotOn("kucuk_buyuk_yazi_18_takim_ayarlari", "+w320dp-h1600dp-port", fontScale = 1.5f, content = settings())
 
         shot("18c_forma_numaran") { TeamJerseyScreen(7, busy = false, problem = null, onSave = {}, onEdit = {}, onBack = {}) }

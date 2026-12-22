@@ -116,6 +116,7 @@ class ApiClient(
      * How long the app waits for the answer to a correction, and for the list and the cards it
      * reads right after one. The screen that sent the correction keeps the user until all three
      * are there, so the wait is short: the server applies a correction in one small transaction.
+     * The writes to a team wait as long, because their screens keep the user as well (RE-1).
      */
     val correctionTimeoutMs: Int = CORRECTION_TIMEOUT_MS,
     private val token: String? = null,
@@ -192,6 +193,7 @@ class ApiClient(
 
     // ----- Teams (docs/API_V1.md, section 10, Takımlar; slice B4) -----
     // A team id is chosen by the phone, so a creation whose answer was lost is repeated with the same id (design 9.6).
+    // Every write but joins-seen keeps the user on its screen, so it waits only [correctionTimeoutMs] for the answer.
 
     /** The teams of the signed-in account, in the order it joined them. */
     fun teams(): List<TeamInfo> = readable { request("GET", "/teams").getJSONArray("teams").objects().map(::parseTeamInfo) }
@@ -205,7 +207,7 @@ class ApiClient(
         val body = JSONObject().put("name", name).put("substituteSeats", substituteSeats).put("captainSeat", captainSeat.name)
             .putOpt("schedule", schedule?.let(::scheduleJson)).putOpt("jersey", jersey)
         val received = Received()
-        val team = readable(received) { parseTeamInfo(request("PUT", "/teams/$teamId", body.toString().toByteArray(), received = received)) }
+        val team = readable(received) { parseTeamInfo(request("PUT", "/teams/$teamId", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs, received = received)) }
         return team to (received.status == 201)
     }
 
@@ -214,7 +216,7 @@ class ApiClient(
     /** Sets the name and the usual match day and time (captain). Both are named: a null [schedule] clears it. */
     fun teamSettings(teamId: String, name: String, schedule: Schedule?): TeamInfo {
         val body = JSONObject().put("name", name).put("schedule", schedule?.let(::scheduleJson) ?: JSONObject.NULL)
-        return readable { parseTeamInfo(request("PUT", "/teams/$teamId/settings", body.toString().toByteArray())) }
+        return readable { parseTeamInfo(request("PUT", "/teams/$teamId/settings", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
     }
 
     /**
@@ -224,7 +226,7 @@ class ApiClient(
     fun teamSeats(teamId: String, substituteSeats: Int, moves: Map<String, Seat>): TeamInfo {
         val body = JSONObject().put("substituteSeats", substituteSeats)
             .put("moves", JSONArray(moves.map { (userId, seat) -> JSONObject().put("userId", userId).put("seat", seat.name) }))
-        return readable { parseTeamInfo(request("PUT", "/teams/$teamId/seats", body.toString().toByteArray())) }
+        return readable { parseTeamInfo(request("PUT", "/teams/$teamId/seats", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
     }
 
     /** Moves the captain's mark for the new-member badge to [upTo], the newest join the team screen showed. */
@@ -234,13 +236,13 @@ class ApiClient(
 
     /** Deletes the team with its seats, memberships and blocks (captain). Only the route's own 204 counts. */
     fun deleteTeam(teamId: String) {
-        request("DELETE", "/teams/$teamId", expectedStatus = 204)
+        request("DELETE", "/teams/$teamId", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
     }
 
     /** Sets a member's jersey; null clears it. A member sets their own, the captain anyone's. The answer is the member's row. */
     fun setJersey(teamId: String, userId: String, jersey: Int?): TeamMember {
         val body = JSONObject().put("jersey", jersey ?: JSONObject.NULL)
-        return readable { parseMember(request("PUT", "/teams/$teamId/members/$userId/jersey", body.toString().toByteArray())) }
+        return readable { parseMember(request("PUT", "/teams/$teamId/members/$userId/jersey", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
     }
 
     /**
@@ -248,7 +250,7 @@ class ApiClient(
      * server blocks the removed account in the team's seat pool. Only the route's own 204 counts.
      */
     fun removeMember(teamId: String, userId: String) {
-        request("DELETE", "/teams/$teamId/members/$userId", expectedStatus = 204)
+        request("DELETE", "/teams/$teamId/members/$userId", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
     }
 
     /** The accounts the captain removed, in the order of their removal (captain). */
@@ -260,23 +262,23 @@ class ApiClient(
 
     /** Lifts the block of [userId] (captain). The server answers 204 also when no block was there. */
     fun unblock(teamId: String, userId: String) {
-        request("DELETE", "/teams/$teamId/blocks/$userId", expectedStatus = 204)
+        request("DELETE", "/teams/$teamId/blocks/$userId", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
     }
 
     /** Hands the captaincy to the member [userId]. The answer shows the team as the old captain now sees it, as a member. */
     fun transferCaptain(teamId: String, userId: String): TeamInfo =
-        readable { parseTeamInfo(request("POST", "/teams/$teamId/captain", JSONObject().put("userId", userId).toString().toByteArray())) }
+        readable { parseTeamInfo(request("POST", "/teams/$teamId/captain", JSONObject().put("userId", userId).toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
 
     /** Sends the logo's two lossy WebP files (captain, design 4.2) and reads the logo's new version. */
     fun putLogo(teamId: String, large: ByteArray, small: ByteArray): Int {
         val encoder = Base64.getEncoder()
         val body = JSONObject().put("large", encoder.encodeToString(large)).put("small", encoder.encodeToString(small))
-        return readable { request("PUT", "/teams/$teamId/logo", body.toString().toByteArray()).getJSONObject("logo").getInt("version") }
+        return readable { request("PUT", "/teams/$teamId/logo", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs).getJSONObject("logo").getInt("version") }
     }
 
     /** Removes the logo (captain). Only the route's own 204 counts. */
     fun deleteLogo(teamId: String) {
-        request("DELETE", "/teams/$teamId/logo", expectedStatus = 204)
+        request("DELETE", "/teams/$teamId/logo", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
     }
 
     /**

@@ -287,6 +287,14 @@ data class TeamsUi(
     val blocked: BlockedRead? = null,
     /** The logo picked on Takım Kur, ready to go to the server once the team exists. */
     val draftLogo: DraftLogo? = null,
+    /** The app reads and encodes the picture that Logo Seç picked. It has sent nothing yet, so the form waits for no server (AP-7). */
+    val preparingLogo: Boolean = false,
+    /**
+     * The screen whose action the server took and which has not closed yet (AP-2). The navigation reads it from here: a dark
+     * theme, a text size or a language builds the activity anew while a call is on its way, and only the activity that is
+     * on the screen when the answer comes can close the screen or open the next one.
+     */
+    val done: TeamDone? = null,
 ) {
     /** The new members of the teams this account captains: the Teams tab's badge. */
     val badge: Int get() = teams.orEmpty().sumOf { it.newJoins ?: 0 }
@@ -295,13 +303,16 @@ data class TeamsUi(
     fun teamOf(id: String): TeamInfo? = teams?.firstOrNull { it.id == id } ?: opened?.team?.takeIf { it.id == id }
 }
 
+/** The action of the screen [screen] (its back stack entry, which a rebuilt activity keeps) on the team [teamId] went through. */
+data class TeamDone(val screen: String, val teamId: String)
+
 /** A team's logo as the app shows it: the decoded large file and the version it belongs to. */
 data class TeamLogo(val version: Int, val image: Bitmap)
 
 /** Çıkarılanlar of the team [teamId]: the list, null until the server answered, and the read's state. */
 data class BlockedRead(val teamId: String, val list: List<BlockedMember>? = null, val loading: Boolean = false, val problem: TeamProblem? = null)
 
-/** A logo picked on Takım Kur: its square for the form, and the two files the app sends after the team is made. */
+/** A picked logo: its square for the screen, and the two files for the server. Takım Kur keeps it until the team is made. */
 class DraftLogo(val image: Bitmap, val large: ByteArray, val small: ByteArray)
 
 /**
@@ -1395,8 +1406,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val logoReads = HashSet<String>()
     /** The read of Çıkarılanlar on its way. A new read replaces it. */
     @Volatile private var blockedJob: Job? = null
-    /** Counts Takım Kur's logo picks and every clearDraftLogo, so a picture ready after the form was left is dropped (P7-C2). */
-    private var draftLogoPicks = 0L
+    /** Counts the logo picks and every clearDraftLogo, so a picture ready after its form was left is dropped (P7-C2). */
+    private var logoPicks = 0L
 
     /** Encodes a logo's files. Tests put a recording encoder here; LogoDeviceTest runs the platform's on an emulator. */
     @Volatile internal var logoCompressor: LogoCodec.Compressor = LogoCodec.platform
@@ -1436,6 +1447,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The list without the team [id], which the server no longer shows to this account. A screen's read of it keeps its outcome. */
     private fun TeamsUi.without(id: String) = copy(teams = teams?.filterNot { it.id == id }, opened = opened?.let { if (it.id == id) it.copy(team = null) else it })
+
+    /**
+     * The state after the server refused an action on the team [id] with [problem]. A team that is gone, or that the server
+     * no longer shows to this account, leaves the list, and the team screen's read says why: without a reason the screen
+     * would wait for a read that nobody sent (AP-3).
+     */
+    private fun TeamsUi.refused(id: String?, problem: TeamProblem): TeamsUi {
+        if (id == null || (problem != TeamProblem.NoAccess && problem != TeamProblem.Gone)) return this
+        return without(id).let { left -> left.copy(opened = left.opened?.let { if (it.id == id) it.copy(problem = problem) else it }) }
+    }
 
     /** The list with [team] as the server just sent it, in its place. A list that is unread stays unread. */
     private fun TeamsUi.listing(team: TeamInfo, add: Boolean = false) = copy(
@@ -1529,6 +1550,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * The server took the action of the screen [screen] on the team [teamId]. The callbacks of the actions put this into the
+     * state instead of navigating themselves, because the activity they came from may be gone by then (AP-2).
+     */
+    fun finishTeamScreen(screen: String, teamId: String) = _state.update { it.copy(serverTeams = it.serverTeams.copy(done = TeamDone(screen, teamId))) }
+
+    /** The navigation moved on from the screen that was done. */
+    fun clearTeamDone() = _state.update { it.copy(serverTeams = it.serverTeams.copy(done = null)) }
+
     /** Clears the refusal of the last team action: its screen was edited or left. */
     fun clearTeamProblem() = _state.update { it.copy(serverTeams = it.serverTeams.copy(problem = null)) }
 
@@ -1558,10 +1588,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { error ->
                     val problem = onRefused(TeamProblem.of(error))
-                    teamState(token) { ui ->
-                        val left = if (teamId != null && (problem == TeamProblem.NoAccess || problem == TeamProblem.Gone)) ui.without(teamId) else ui
-                        left.copy(busy = false, problem = problem)
-                    }
+                    teamState(token) { it.refused(teamId, problem).copy(busy = false, problem = problem) }
                 },
             )
             loadTeams()
@@ -1603,7 +1630,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ) { (team, _) ->
             if (pendingCreation?.id == id) pendingCreation = null
             onCreated(team.id)
-            if (logo != null) sendLogo(team.id, logo.image, logo.large to logo.small) {}
+            if (logo != null) sendLogo(team.id, logo) {}
         }
         // A Takım Kur that did not start (another team action is on its way) leaves the pending one as it was.
         if (started) pendingCreation = creation
@@ -1677,10 +1704,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * The picked picture's square for the screen and its two files. Throws LogoCodec.Unreadable when the app can not read
      * the picture or encode it, and LogoCodec.TooLarge when a file stays above the server's limit: nothing is sent then.
      */
-    private fun prepareLogo(uri: Uri, compressor: LogoCodec.Compressor): Pair<Bitmap, Pair<ByteArray, ByteArray>> {
+    private fun prepareLogo(uri: Uri, compressor: LogoCodec.Compressor): DraftLogo {
         val source = LogoCodec.decodeSource(resolver, uri)
         return try {
-            LogoCodec.square(source, LogoCodec.LARGE) to LogoCodec.encode(source, compressor = compressor)
+            val (large, small) = LogoCodec.encode(source, compressor = compressor)
+            DraftLogo(LogoCodec.square(source, LogoCodec.LARGE), large, small)
         } catch (error: LogoCodec.TooLarge) {
             throw error
         } catch (error: Exception) {
@@ -1688,22 +1716,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Sends a logo's two files (captain); the team shows [image] with the server's new version at once. */
-    private fun sendLogo(teamId: String, image: Bitmap, files: Pair<ByteArray, ByteArray>, onDone: () -> Unit) {
-        teamAction(teamId, { api -> TeamLogo(api.putLogo(teamId, files.first, files.second), image) }, apply = { ui, logo -> ui.withLogo(teamId, logo) }) { onDone() }
+    /**
+     * Logo Seç on either form: reads the picked picture with bounds and makes its files off the main thread (design 4.2),
+     * then hands them to [ready]. The form says that the app prepares the picture, because no server has the request yet, and
+     * the user can leave it meanwhile: the picture then goes with the form (clearDraftLogo). A picture the app can not read,
+     * or can not make small enough, says so on the form.
+     */
+    private fun pickLogo(uri: Uri, ready: (DraftLogo) -> Unit) {
+        val token = session?.token ?: return
+        val compressor = logoCompressor
+        var started = false
+        _state.update {
+            started = false
+            if (session?.token != token || it.serverTeams.busy || it.serverTeams.preparingLogo) return@update it
+            started = true
+            it.copy(serverTeams = it.serverTeams.copy(preparingLogo = true, problem = null))
+        }
+        if (!started) return
+        val pick = ++logoPicks
+        viewModelScope.launch(teamCalls) {
+            val outcome = withContext(Dispatchers.IO) { runCatching { prepareLogo(uri, compressor) } }
+            // The user left the form meanwhile: the picture belongs to no form any more.
+            if (pick != logoPicks || session?.token != token) return@launch
+            teamState(token) { it.copy(preparingLogo = false, draftLogo = null, problem = outcome.exceptionOrNull()?.let(TeamProblem::of)) }
+            outcome.getOrNull()?.let(ready)
+        }
     }
 
-    /**
-     * Logo Seç on the team's settings (captain, design 4.2): reads the picked picture with bounds, makes the two lossy WebP
-     * files and sends them. A picture the app can not read, or can not make small enough, sends nothing and says so.
-     */
-    fun setLogo(teamId: String, uri: Uri, onDone: () -> Unit = {}) {
-        val compressor = logoCompressor
-        teamAction(teamId, { api ->
-            val (image, files) = prepareLogo(uri, compressor)
-            TeamLogo(api.putLogo(teamId, files.first, files.second), image)
-        }, apply = { ui, logo -> ui.withLogo(teamId, logo) }) { onDone() }
+    /** Sends a logo's two files (captain); the team shows its picture with the server's new version at once. */
+    private fun sendLogo(teamId: String, logo: DraftLogo, onDone: () -> Unit) {
+        teamAction(teamId, { api -> TeamLogo(api.putLogo(teamId, logo.large, logo.small), logo.image) }, apply = { ui, sent -> ui.withLogo(teamId, sent) }) { onDone() }
     }
+
+    /** Logo Seç on the team's settings (captain, design 4.2): the app prepares the picture's files and sends them at once. */
+    fun setLogo(teamId: String, uri: Uri, onDone: () -> Unit = {}) = pickLogo(uri) { sendLogo(teamId, it, onDone) }
 
     /** Logoyu Kaldır (captain): the team shows its initials again. */
     fun removeLogo(teamId: String) {
@@ -1714,37 +1760,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * Logo Seç on Takım Kur: the app prepares the picture's files at once, so the form shows the square and says at once
      * when the picture can not be used. The files go to the server after the team is made.
      */
-    fun pickDraftLogo(uri: Uri) {
-        val token = session?.token ?: return
-        val compressor = logoCompressor
-        var started = false
-        _state.update {
-            started = false
-            if (session?.token != token || it.serverTeams.busy) return@update it
-            started = true
-            it.copy(serverTeams = it.serverTeams.copy(busy = true, problem = null))
-        }
-        if (!started) return
-        val pick = ++draftLogoPicks
-        viewModelScope.launch(teamCalls) {
-            val outcome = withContext(Dispatchers.IO) { runCatching { prepareLogo(uri, compressor) } }
-            teamState(token) { ui ->
-                when {
-                    // The user left the form meanwhile: the picture belongs to no form any more.
-                    pick != draftLogoPicks -> ui.copy(busy = false)
-                    else -> outcome.fold(
-                        onSuccess = { (image, files) -> ui.copy(busy = false, draftLogo = DraftLogo(image, files.first, files.second)) },
-                        onFailure = { ui.copy(busy = false, draftLogo = null, problem = TeamProblem.of(it)) },
-                    )
-                }
-            }
-        }
-    }
+    fun pickDraftLogo(uri: Uri) = pickLogo(uri) { logo -> _state.update { it.copy(serverTeams = it.serverTeams.copy(draftLogo = logo)) } }
 
-    /** Takım Kur's logo goes: the user removed it or left the form, with the arrow or the system back. A pick on its way goes too. */
+    /**
+     * The picked logo goes: the user removed it from Takım Kur, or left Takım Kur or Takım Ayarları with the arrow or the
+     * system back. A picture the app still prepares goes too.
+     */
     fun clearDraftLogo() {
-        draftLogoPicks++
-        _state.update { it.copy(serverTeams = it.serverTeams.copy(draftLogo = null)) }
+        logoPicks++
+        _state.update { it.copy(serverTeams = it.serverTeams.copy(draftLogo = null, preparingLogo = false)) }
     }
 
     /** Forma Numaran: sets the account's own jersey in the team; null clears it. */

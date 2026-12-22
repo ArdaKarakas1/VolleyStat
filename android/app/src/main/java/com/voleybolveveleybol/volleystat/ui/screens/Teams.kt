@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -52,9 +53,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.voleybolveveleybol.volleystat.R
@@ -176,10 +181,26 @@ private fun seatName(seat: Seat) = stringResource(if (seat == Seat.STARTER) R.st
 
 // ----- Shared parts -----
 
+/**
+ * The first letter or digit of the first two words that have one. The server takes any character in a name, so a word can
+ * start with a bracket or an emoji: neither is an initial, and an emoji is more than one UTF-16 unit (AP-8).
+ */
+internal fun teamInitials(name: String): String = name.split(' ').mapNotNull(::firstLetterOrDigit).take(2).joinToString("").uppercase(turkish)
+
+private fun firstLetterOrDigit(word: String): String? {
+    var at = 0
+    while (at < word.length) {
+        val character = word.codePointAt(at)
+        if (Character.isLetterOrDigit(character)) return String(Character.toChars(character))
+        at += Character.charCount(character)
+    }
+    return null
+}
+
 /** The team's initials on a tinted circle. P7 puts the logo in its place. The name beside it says the same, so it is silent. */
 @Composable
 private fun TeamInitials(name: String, size: Int = 48) {
-    val initials = name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }.uppercase(turkish)
+    val initials = teamInitials(name)
     Box(
         Modifier.size(size.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
@@ -221,6 +242,24 @@ private fun Waiting(text: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 24.dp).announced(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
         Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * What a team form says right above its buttons: that the app prepares the picked picture or waits for the server, and why
+ * the last action was refused. Null when there is nothing to say.
+ */
+private fun formNotices(busy: Boolean, problem: TeamProblem?, preparingLogo: Boolean = false): (@Composable ColumnScope.() -> Unit)? {
+    if (!busy && !preparingLogo && problem == null) return null
+    return {
+        // The app has sent nothing while it prepares the picture, so it does not speak of the server's answer (AP-7).
+        if (busy || preparingLogo) {
+            Text(stringResource(if (busy) R.string.account_waiting else R.string.logo_preparing), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.announced())
+        }
+        problem?.let { refused ->
+            Notice(teamProblemMessage(refused), Tone.NEGATIVE, Modifier.announced())
+            seatsHint(refused)?.let { Notice(stringResource(it), Tone.NEUTRAL) }
+        }
     }
 }
 
@@ -301,6 +340,8 @@ fun NewJoinsBadge(count: Int, modifier: Modifier = Modifier) {
 fun TeamCreateScreen(
     busy: Boolean, problem: TeamProblem?, onCreate: (TeamDraft) -> Unit, onEdit: () -> Unit, onBack: () -> Unit,
     logo: ImageBitmap? = null, onPickLogo: () -> Unit = {}, onRemoveLogo: () -> Unit = {},
+    /** The app prepares the picked picture. Takım Kur waits for it, and the way back stays open. */
+    preparingLogo: Boolean = false,
 ) {
     var name by rememberSaveable { mutableStateOf("") }
     var substitutes by rememberSaveable { mutableStateOf(TeamRules.DEFAULT_SUBSTITUTES) }
@@ -312,12 +353,10 @@ fun TeamCreateScreen(
     val ready = name.isNotBlank() && scheduleReady(day, time)
     val label = stringResource(R.string.action_create_team)
     FlowScaffold(
-        title = label, onBack = onBack, backEnabled = !busy,
+        title = label, onBack = onBack, backEnabled = !busy, notices = formNotices(busy, problem, preparingLogo),
         actions = {
-            if (busy) Text(stringResource(R.string.account_waiting), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.announced())
-            problem?.let { Notice(teamProblemMessage(it), Tone.NEGATIVE, Modifier.announced()) }
             PrimaryButton(
-                label, enabled = ready && !busy, icon = R.drawable.ic_add,
+                label, enabled = ready && !busy && !preparingLogo, icon = R.drawable.ic_add,
                 onClick = {
                     val schedule = if (day == 0) null else Schedule(day, time)
                     onCreate(TeamDraft(name.trim(), substitutes, mySeat, schedule, jersey.toIntOrNull()))
@@ -330,7 +369,7 @@ fun TeamCreateScreen(
             label = { Text(stringResource(R.string.field_team_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
         )
-        LogoSection(name, logo, enabled = !busy, removable = logo != null, onPick = onPickLogo, onRemove = onRemoveLogo)
+        LogoSection(name, logo, enabled = !busy && !preparingLogo, removable = logo != null, onPick = onPickLogo, onRemove = onRemoveLogo)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(stringResource(R.string.field_substitute_seats))
             Text(stringResource(R.string.team_new_seats_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -370,6 +409,20 @@ private fun typedTime(typed: String): String {
     return if (digits.length > 2) digits.take(2) + ":" + digits.drop(2) else digits
 }
 
+/**
+ * Draws the colon of the time between the digits the field holds. The colon is no part of the field's text, so it never
+ * moves the cursor away from the digit the user typed last (AP-1 of the last B4 check).
+ */
+private val timeColon = VisualTransformation { digits ->
+    TransformedText(
+        AnnotatedString(typedTime(digits.text)),
+        object : OffsetMapping {
+            override fun originalToTransformed(offset: Int) = if (offset > 2) offset + 1 else offset
+            override fun transformedToOriginal(offset: Int) = if (offset > 2) offset - 1 else offset
+        },
+    )
+}
+
 /** Yok, or a day with a time the server takes (00:00 to 23:59). */
 private fun scheduleReady(day: Int, time: String) = day == 0 || TeamRules.TIME.matches(time)
 
@@ -388,7 +441,7 @@ private fun ScheduleFields(day: Int, time: String, onDay: (Int) -> Unit, onTime:
             }
         }
         OutlinedTextField(
-            value = time, enabled = day != 0, onValueChange = { onTime(typedTime(it)) },
+            value = time.filter(Char::isDigit), enabled = day != 0, onValueChange = { onTime(typedTime(it)) }, visualTransformation = timeColon,
             label = { Text(stringResource(R.string.field_schedule_time)) }, placeholder = { Text("20:00") }, singleLine = true,
             isError = day != 0 && timeComplete && !timeValid,
             supportingText = if (day != 0 && timeComplete && !timeValid) ({ Text(stringResource(R.string.team_time_invalid)) }) else null,
@@ -614,13 +667,8 @@ fun TeamSeatsScreen(
     var chosen by rememberSaveable(team.id) { mutableStateOf(HashMap(team.members.associate { it.userId to it.seat })) }
     val save = stringResource(R.string.action_save)
     FlowScaffold(
-        title = stringResource(R.string.seats_title), onBack = onBack, backEnabled = !busy,
+        title = stringResource(R.string.seats_title), onBack = onBack, backEnabled = !busy, notices = formNotices(busy, problem),
         actions = {
-            if (busy) Text(stringResource(R.string.account_waiting), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.announced())
-            problem?.let { refused ->
-                Notice(teamProblemMessage(refused), Tone.NEGATIVE, Modifier.announced())
-                seatsHint(refused)?.let { Notice(stringResource(it), Tone.NEUTRAL) }
-            }
             PrimaryButton(
                 save, enabled = !busy,
                 onClick = {
@@ -684,23 +732,23 @@ private fun SeatToggle(userId: String, seat: Seat, onSelect: (Seat) -> Unit) {
 fun TeamSettingsScreen(
     team: TeamInfo, logo: ImageBitmap?, busy: Boolean, problem: TeamProblem?, onSave: (name: String, schedule: Schedule?) -> Unit,
     onPickLogo: () -> Unit, onRemoveLogo: () -> Unit, onEdit: () -> Unit, onBack: () -> Unit,
+    /** The app prepares the picked picture and sends it next. Kaydet waits for it, and the way back stays open. */
+    preparingLogo: Boolean = false,
 ) {
     var name by rememberSaveable(team.id) { mutableStateOf(team.name) }
     var day by rememberSaveable(team.id) { mutableStateOf(team.schedule?.weekday ?: 0) }
     var time by rememberSaveable(team.id) { mutableStateOf(team.schedule?.time.orEmpty()) }
     val ready = name.isNotBlank() && scheduleReady(day, time)
     FlowScaffold(
-        title = stringResource(R.string.action_team_settings), onBack = onBack, backEnabled = !busy,
+        title = stringResource(R.string.action_team_settings), onBack = onBack, backEnabled = !busy, notices = formNotices(busy, problem, preparingLogo),
         actions = {
-            if (busy) Text(stringResource(R.string.account_waiting), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.announced())
-            problem?.let { Notice(teamProblemMessage(it), Tone.NEGATIVE, Modifier.announced()) }
             PrimaryButton(
-                stringResource(R.string.action_save), enabled = ready && !busy,
+                stringResource(R.string.action_save), enabled = ready && !busy && !preparingLogo,
                 onClick = { onSave(name.trim(), if (day == 0) null else Schedule(day, time)) },
             )
         },
     ) {
-        LogoSection(team.name, logo, enabled = !busy, removable = team.logoVersion != null, onPick = onPickLogo, onRemove = onRemoveLogo)
+        LogoSection(team.name, logo, enabled = !busy && !preparingLogo, removable = team.logoVersion != null, onPick = onPickLogo, onRemove = onRemoveLogo)
         OutlinedTextField(
             value = name, onValueChange = { name = it.take(TeamRules.NAME_MAX * 2); onEdit() },
             label = { Text(stringResource(R.string.field_team_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -763,10 +811,8 @@ private fun BlockedRow(blocked: BlockedMember, enabled: Boolean, onUnblock: () -
 fun TeamJerseyScreen(current: Int?, busy: Boolean, problem: TeamProblem?, onSave: (Int?) -> Unit, onEdit: () -> Unit, onBack: () -> Unit) {
     var typed by rememberSaveable { mutableStateOf(current?.toString().orEmpty()) }
     FlowScaffold(
-        title = stringResource(R.string.jersey_title), onBack = onBack, backEnabled = !busy,
+        title = stringResource(R.string.jersey_title), onBack = onBack, backEnabled = !busy, notices = formNotices(busy, problem),
         actions = {
-            if (busy) Text(stringResource(R.string.account_waiting), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.announced())
-            problem?.let { Notice(teamProblemMessage(it), Tone.NEGATIVE, Modifier.announced()) }
             PrimaryButton(stringResource(R.string.action_save), enabled = !busy, onClick = { onSave(typed.toIntOrNull()) })
             SecondaryButton(stringResource(R.string.action_not_now), onBack, enabled = !busy)
         },
