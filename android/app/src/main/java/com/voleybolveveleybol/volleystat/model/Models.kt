@@ -21,8 +21,8 @@ data class LocalVideo(
     val earlyEnd: EarlyEnd? = null,
 )
 
-/** Why a recording ended before the person ended it, as far as the app knows. [CAMERA] is every end nobody named: a call, the power button, another app, a camera error. */
-enum class EarlyEnd { SPACE, SIZE_LIMIT, CAMERA }
+/** Why a recording ended before the person ended it, as far as the app knows. [UNKNOWN] is every end nobody named: a call, the power button, another app, a camera error. */
+enum class EarlyEnd { SPACE, SIZE_LIMIT, UNKNOWN }
 
 /** Result of the server-side file check. It describes the file, not what the video shows. */
 data class VideoCheck(

@@ -75,6 +75,11 @@ class LocalStoreTest {
             assertEquals(reason, LocalStore(file).load().draft.video!!.earlyEnd)
             assertEquals(reason, LocalStore(file).load().draft.pendingEarlyEnd)
         }
+        // A reason this version does not know, from a newer app or an older one.
+        LocalStore(file).save(StoredState(draft = Draft(video = knownVideo.copy(earlyEnd = EarlyEnd.SPACE), pendingCapturePath = "/data/p.mp4", pendingEarlyEnd = EarlyEnd.SPACE)))
+        file.writeText(file.readText().replace("\"SPACE\"", "\"CAMERA\""))
+        assertEquals(EarlyEnd.UNKNOWN, LocalStore(file).load().draft.video!!.earlyEnd)
+        assertEquals(EarlyEnd.UNKNOWN, LocalStore(file).load().draft.pendingEarlyEnd)
         // What the app wrote before it knew of the mark.
         LocalStore(file).save(StoredState(draft = Draft(video = knownVideo, pendingCapturePath = "/data/p.mp4")))
         assertFalse(file.readText().contains("arlyEnd"))

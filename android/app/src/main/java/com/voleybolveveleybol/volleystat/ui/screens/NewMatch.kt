@@ -528,7 +528,7 @@ private fun ValueOrUnreadable(value: String?) {
 private fun earlyEndText(end: EarlyEnd): Int = when (end) {
     EarlyEnd.SPACE -> R.string.check_early_space
     EarlyEnd.SIZE_LIMIT -> R.string.check_early_size
-    EarlyEnd.CAMERA -> R.string.check_early_camera
+    EarlyEnd.UNKNOWN -> R.string.check_early_camera
 }
 
 /** Between choosing a video and uploading it: what the phone could read, what nobody checked, and the rights statement. */

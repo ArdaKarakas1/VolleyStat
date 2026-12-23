@@ -1,6 +1,7 @@
 package com.voleybolveveleybol.volleystat.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -64,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,6 +110,7 @@ import com.voleybolveveleybol.volleystat.ui.formatZoom
 import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
 import kotlinx.coroutines.delay
 import java.io.File
+import java.util.WeakHashMap
 
 /** What the recording screen shows. Everything here comes from the camera or the file system. */
 data class RecordUi(
@@ -359,18 +362,33 @@ fun RecordPermissionScreen(denied: Boolean, onGrant: () -> Unit, onOpenSettings:
     }
 }
 
+/** What an activity asked for [before] its first camera screen, and how many of them it holds. */
+private class WideHold(val before: Int) { var screens = 0 }
+
+/** Read and written on the main thread only. */
+private val wideHolds = WeakHashMap<Activity, WideHold>()
+
 /**
  * Keeps the display on its side while the camera is open. A match is filmed that way, and this request holds with automatic
  * rotation off too. The value of [before] is saved: an activity that Android rebuilds starts with this screen's own request, and
- * reading it there would leave the whole app on its side.
+ * reading it there would leave the whole app on its side. One camera screen can still fade out while the next one is open, so the
+ * activity gets its old request back when the last of them is gone.
  */
 @Composable
 internal fun WideWhileOpen() {
     val activity = LocalActivity.current ?: return
-    val before = rememberSaveable { activity.requestedOrientation }
+    val before = rememberSaveable { wideHolds[activity]?.before ?: activity.requestedOrientation }
     DisposableEffect(activity) {
+        val hold = wideHolds.getOrPut(activity) { WideHold(before) }
+        hold.screens++
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { activity.requestedOrientation = before }
+        onDispose {
+            hold.screens--
+            if (hold.screens == 0) {
+                wideHolds.remove(activity)
+                activity.requestedOrientation = hold.before
+            }
+        }
     }
 }
 
@@ -382,6 +400,8 @@ fun RecordRoute(
     onRecorded: (EarlyEnd?) -> Unit,
     onUseGallery: () -> Unit,
     onBack: () -> Unit,
+    /** True while the screen has a camera or waits for one. The permission question and a phone without a camera film nothing. */
+    onFilming: (Boolean) -> Unit = {},
     videoCapture: VideoCapture<Recorder> = remember { matchVideo() },
     maxBytes: Long = MAX_RECORDING_BYTES,
 ) {
@@ -469,14 +489,24 @@ fun RecordRoute(
             delay(5_000)
         }
     }
+    if (!cameraUnavailable) {
+        val report by rememberUpdatedState(onFilming)
+        DisposableEffect(Unit) {
+            report(true)
+            onDispose { report(false) }
+        }
+    }
     val view = LocalView.current
+    // Compose does not watch the display. The listener below writes its rotation here, and the box of the picture turns with it.
+    var displayRotation by remember { mutableStateOf(view.display?.rotation) }
     // The activity is not recreated on rotation (a restart would end the recording), so nothing
     // tells the recorder that the phone was turned. Without this a match filmed after turning
     // the phone is stored sideways. A recording that already runs keeps the rotation it started with.
     var held by remember { mutableStateOf<Int?>(null) }
     fun followRotation() {
+        displayRotation = view.display?.rotation
         if (recording != null) return
-        view.display?.let { videoCapture.targetRotation = recordingRotation(it.rotation, held, it.naturallyWide) }
+        recordingRotation(displayRotation, held)?.let { videoCapture.targetRotation = it }
     }
     DisposableEffect(Unit) {
         val displays = context.getSystemService(DisplayManager::class.java)
@@ -545,7 +575,7 @@ fun RecordRoute(
         onSwitchCamera = { backCamera = !backCamera },
         onBack = { if (recording != null) confirmExit = true else onBack() },
         onWide = { wide = it },
-        pictureWide = view.display?.let { isWide(it.rotation, it.naturallyWide) } ?: (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE),
+        pictureWide = displayRotation?.let { rotation -> view.display?.let { isWide(rotation, it.naturallyWide) } } ?: (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE),
         preview = { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) },
     )
     if (confirmExit) {

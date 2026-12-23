@@ -6,11 +6,17 @@ import android.media.CamcorderProfile
 import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraControl
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ResolutionInfo
+import androidx.camera.core.ZoomState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.MutableLiveData
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.ui.screens.heldRotation
 import com.voleybolveveleybol.volleystat.ui.screens.isWide
@@ -19,6 +25,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.matchVideo
 import com.voleybolveveleybol.volleystat.ui.screens.recordingRotation
 import com.voleybolveveleybol.volleystat.ui.screens.samePicture
 import com.voleybolveveleybol.volleystat.ui.screens.wideRatio
+import com.voleybolveveleybol.volleystat.ui.screens.zoomTo
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -26,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.lang.reflect.Proxy
 
 /** The picture sizes CameraX chooses for the camera screen, by its own code, and the rotation a recording is stored with. */
 @RunWith(RobolectricTestRunner::class)
@@ -112,19 +120,45 @@ class MatchCameraTest {
         assertEquals("a phone laid flat keeps its last answer", Surface.ROTATION_90, heldRotation(OrientationEventListener.ORIENTATION_UNKNOWN, before = Surface.ROTATION_90))
     }
 
-    @Test fun aWideDisplayTellsTheRotationOfTheRecording() {
-        assertEquals("the phone lies on its side", Surface.ROTATION_90, recordingRotation(Surface.ROTATION_90, held = Surface.ROTATION_90, naturallyWide = false))
-        assertEquals("the display is wide and the phone still upright", Surface.ROTATION_90, recordingRotation(Surface.ROTATION_90, held = Surface.ROTATION_0, naturallyWide = false))
-        assertEquals("a tablet that is wide by nature", Surface.ROTATION_0, recordingRotation(Surface.ROTATION_0, held = Surface.ROTATION_90, naturallyWide = true))
+    /** The camera screen turns the display on its side on every phone, so the display says nothing about a phone that stands upright. */
+    @Test fun theHandTellsTheRotationOfTheRecording() {
+        assertEquals("the phone lies on its side", Surface.ROTATION_90, recordingRotation(Surface.ROTATION_90, held = Surface.ROTATION_90))
+        assertEquals("the display is wide and the phone still upright", Surface.ROTATION_0, recordingRotation(Surface.ROTATION_90, held = Surface.ROTATION_0))
+        assertEquals("a display that is locked the other way round", Surface.ROTATION_270, recordingRotation(Surface.ROTATION_90, held = Surface.ROTATION_270))
+        // A large screen or a split one: Android ignored the request for a wide display, and automatic rotation is off.
+        assertEquals("a display that stays tall", Surface.ROTATION_90, recordingRotation(Surface.ROTATION_0, held = Surface.ROTATION_90))
+        assertEquals("without a sensor the display is all there is", Surface.ROTATION_90, recordingRotation(Surface.ROTATION_90, held = null))
+        assertNull("nobody knows it, so the recorder keeps what it has", recordingRotation(null, held = null))
     }
 
-    /** A large screen or a split one: Android ignored the request for a wide display, and automatic rotation is off. */
-    @Test fun aDisplayThatStaysTallLeavesTheRotationToTheHand() {
-        assertEquals("on its right side", Surface.ROTATION_270, recordingRotation(Surface.ROTATION_0, held = Surface.ROTATION_270, naturallyWide = false))
-        assertEquals("on its left side", Surface.ROTATION_90, recordingRotation(Surface.ROTATION_0, held = Surface.ROTATION_90, naturallyWide = false))
-        assertEquals("a wide tablet with a display locked upright", Surface.ROTATION_0, recordingRotation(Surface.ROTATION_90, held = Surface.ROTATION_0, naturallyWide = true))
-        assertEquals("without a sensor the display is all there is", Surface.ROTATION_0, recordingRotation(Surface.ROTATION_0, held = null, naturallyWide = false))
+    /** CameraX refuses a ratio while the camera is closed, and the screen asks again when it opens. */
+    @Test fun onlyAnOpenCameraIsAskedForALens() {
+        val asked = mutableListOf<Float>()
+        val state = MutableLiveData(CameraState.create(CameraState.Type.CLOSED))
+        val zoom = MutableLiveData<ZoomState>(object : ZoomState {
+            override fun getZoomRatio() = 1f
+            override fun getMaxZoomRatio() = 8f
+            override fun getMinZoomRatio() = 0.6f
+            override fun getLinearZoom() = 0f
+        })
+        val info = standIn<CameraInfo> { name, _ -> if (name == "getCameraState") state else zoom }
+        val control = standIn<CameraControl> { _, arguments -> asked += arguments.first() as Float; null }
+        val lens = standIn<Camera> { name, _ -> if (name == "getCameraInfo") info else control }
+        listOf(CameraState.Type.CLOSED, CameraState.Type.OPENING, CameraState.Type.PENDING_OPEN, CameraState.Type.CLOSING).forEach { type ->
+            state.value = CameraState.create(type)
+            lens.zoomTo(wide = true)
+            assertEquals("$type", emptyList<Float>(), asked)
+        }
+        state.value = CameraState.create(CameraState.Type.OPEN)
+        lens.zoomTo(wide = false)
+        assertEquals("the camera is at 1x already", emptyList<Float>(), asked)
+        lens.zoomTo(wide = true)
+        assertEquals(listOf(0.6f), asked)
     }
+
+    /** One of CameraX's interfaces, with [answer] for each call by its name and its arguments. */
+    private inline fun <reified T> standIn(crossinline answer: (String, Array<Any?>) -> Any?): T =
+        Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, arguments -> answer(method.name, arguments ?: emptyArray()) } as T
 
     @Test fun aWideRotationDependsOnTheDevice() {
         assertEquals(listOf(false, true, false, true), listOf(Surface.ROTATION_0, Surface.ROTATION_90, Surface.ROTATION_180, Surface.ROTATION_270).map { isWide(it, naturallyWide = false) })

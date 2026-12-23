@@ -193,7 +193,7 @@ class LocalStore(private val file: File) {
     )
 
     /** A file from before the mark says nothing about the end. A reason this version does not know is still an early end. */
-    private fun decodeEarlyEnd(name: String?): EarlyEnd? = name?.let { enumOr(it, EarlyEnd.CAMERA) }
+    private fun decodeEarlyEnd(name: String?): EarlyEnd? = name?.let { enumOr(it, EarlyEnd.UNKNOWN) }
 
     private fun decodeCheck(json: JSONObject): VideoCheck {
         val warnings = json.optJSONArray("warnings") ?: JSONArray()

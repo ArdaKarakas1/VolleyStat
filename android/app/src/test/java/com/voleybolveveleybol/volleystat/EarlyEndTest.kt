@@ -62,9 +62,9 @@ class EarlyEndTest {
         assertNull("the phone filled up while the person ended it", earlyEnd(endedByPerson = true, Finalize.ERROR_INSUFFICIENT_STORAGE))
         assertEquals(EarlyEnd.SPACE, earlyEnd(endedByPerson = false, Finalize.ERROR_INSUFFICIENT_STORAGE))
         assertEquals(EarlyEnd.SIZE_LIMIT, earlyEnd(endedByPerson = false, Finalize.ERROR_FILE_SIZE_LIMIT_REACHED))
-        assertEquals("a call, the power button or another app", EarlyEnd.CAMERA, earlyEnd(endedByPerson = false, Finalize.ERROR_SOURCE_INACTIVE))
-        assertEquals("a camera error", EarlyEnd.CAMERA, earlyEnd(endedByPerson = false, Finalize.ERROR_ENCODING_FAILED))
-        assertEquals("a rebuilt screen ends it without an error", EarlyEnd.CAMERA, earlyEnd(endedByPerson = false, Finalize.ERROR_NONE))
+        assertEquals("a call, the power button or another app", EarlyEnd.UNKNOWN, earlyEnd(endedByPerson = false, Finalize.ERROR_SOURCE_INACTIVE))
+        assertEquals("a camera error", EarlyEnd.UNKNOWN, earlyEnd(endedByPerson = false, Finalize.ERROR_ENCODING_FAILED))
+        assertEquals("a rebuilt screen ends it without an error", EarlyEnd.UNKNOWN, earlyEnd(endedByPerson = false, Finalize.ERROR_NONE))
     }
 
     @Test fun theDraftKeepsTheReasonOfTheEarlyEnd() = EarlyEnd.entries.forEach { reason ->
@@ -90,11 +90,11 @@ class EarlyEndTest {
     @Test fun aRecordingTheEndOfTheAppCutOffIsMarkedAtTheNextStart() {
         val file = start().films()
         val stored = onDisk()
-        assertEquals("the stored draft expects the worst", EarlyEnd.CAMERA, stored.draft.pendingEarlyEnd)
+        assertEquals("the stored draft expects the worst", EarlyEnd.UNKNOWN, stored.draft.pendingEarlyEnd)
         val next = start(stored)
         await("the read") { next.state.value.draft.pendingCapturePath == null }
         assertEquals(file.path, next.state.value.draft.video?.location)
-        assertEquals(EarlyEnd.CAMERA, next.state.value.draft.video?.earlyEnd)
+        assertEquals(EarlyEnd.UNKNOWN, next.state.value.draft.video?.earlyEnd)
         assertNull(onDisk().draft.pendingEarlyEnd)
     }
 
@@ -115,7 +115,7 @@ class EarlyEndTest {
     @Test fun anotherVideoInheritsNoMark() {
         val app = start()
         app.films()
-        app.ends(EarlyEnd.CAMERA)
+        app.ends(EarlyEnd.UNKNOWN)
         SlowGallery.held = null
         Robolectric.buildContentProvider(SlowGallery::class.java).create(ProviderInfo().apply { authority = "slow.gallery" })
         app.onVideoPicked(Uri.parse("content://slow.gallery/1"))
@@ -149,7 +149,7 @@ class EarlyEndTest {
         assertEquals(SourceProblem.CAMERA_NO_SPACE, app.state.value.sourceProblem)
         assertNull(app.state.value.draft.pendingEarlyEnd)
         app.prepareCapture()
-        app.onCaptureFinished(EarlyEnd.CAMERA)
+        app.onCaptureFinished(EarlyEnd.UNKNOWN)
         assertEquals(SourceProblem.CAMERA_EMPTY, app.state.value.sourceProblem)
     }
 }

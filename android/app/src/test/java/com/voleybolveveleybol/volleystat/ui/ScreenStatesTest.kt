@@ -714,7 +714,7 @@ class ScreenStatesTest {
         var starts = 0
         show { VideoCheckScreen(shownVideo, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = { starts++ }, onChangeVideo = {}, onBack = {}) }
         assertEquals("a whole recording", false, shown(text(R.string.check_early_note)))
-        val reasons = mapOf(EarlyEnd.SPACE to R.string.check_early_space, EarlyEnd.SIZE_LIMIT to R.string.check_early_size, EarlyEnd.CAMERA to R.string.check_early_camera)
+        val reasons = mapOf(EarlyEnd.SPACE to R.string.check_early_space, EarlyEnd.SIZE_LIMIT to R.string.check_early_size, EarlyEnd.UNKNOWN to R.string.check_early_camera)
         reasons.forEach { (end, reason) ->
             shownVideo = video.copy(earlyEnd = end)
             compose.waitForIdle()

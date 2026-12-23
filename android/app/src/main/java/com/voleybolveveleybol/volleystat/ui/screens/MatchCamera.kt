@@ -60,14 +60,14 @@ internal fun Camera.zoomTo(wide: Boolean) {
 
 /**
  * What the app can say about the end of a recording. The person ends it with the stop button or in the exit question, and CameraX
- * then tells of no reason. It names a full phone and the size limit. Every other end looks the same from here, also the one that comes
- * without an error when Android builds the screen again.
+ * then tells of no reason. The app names only a full phone and the size limit. Behind every other end can stand a call, the power button,
+ * another app, the camera itself or a screen that Android builds again, and the app does not know which.
  */
 internal fun earlyEnd(endedByPerson: Boolean, error: Int): EarlyEnd? = when {
     endedByPerson -> null
     error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> EarlyEnd.SPACE
     error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED -> EarlyEnd.SIZE_LIMIT
-    else -> EarlyEnd.CAMERA
+    else -> EarlyEnd.UNKNOWN
 }
 
 /**
@@ -90,10 +90,9 @@ internal fun isWide(rotation: Int, naturallyWide: Boolean): Boolean =
 internal val Display.naturallyWide: Boolean get() = mode.let { it.physicalWidth > it.physicalHeight }
 
 /**
- * The rotation the next recording is stored with. The camera screen asks Android for a wide display, and where Android follows, the
- * [display] tells the rotation. Newer versions ignore the request on a large screen or in a split one. With automatic
- * rotation off such a display stays tall although the device lies on its side, and the match would be stored sideways. There the
- * way the device is [held] decides, as long as the device knows it.
+ * The rotation the next recording is stored with, or null when nobody knows it. The camera screen asks Android for a wide display, so
+ * the [display] lies on its side on every phone, also under one that stands upright. A large screen may ignore the request and stay
+ * tall under a device that lies on its side. The way the phone is [held] is what the lens sees, so it decides as soon as the phone
+ * feels it. Until then, and on a phone without the sensor, the display is all there is.
  */
-internal fun recordingRotation(display: Int, held: Int?, naturallyWide: Boolean): Int =
-    if (held == null || isWide(display, naturallyWide)) display else held
+internal fun recordingRotation(display: Int?, held: Int?): Int? = held ?: display

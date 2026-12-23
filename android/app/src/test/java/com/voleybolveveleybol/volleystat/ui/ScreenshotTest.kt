@@ -430,11 +430,11 @@ class ScreenshotTest {
                 onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {},
             )
         }
-        shot("05_video_kontrol_erken_bitti") { check(EarlyEnd.CAMERA) }
-        shot("05_video_kontrol_erken_bitti_koyu", dark = true) { check(EarlyEnd.CAMERA) }
+        shot("05_video_kontrol_erken_bitti") { check(EarlyEnd.UNKNOWN) }
+        shot("05_video_kontrol_erken_bitti_koyu", dark = true) { check(EarlyEnd.UNKNOWN) }
         shot("05_video_kontrol_erken_bitti_yer") { check(EarlyEnd.SPACE) }
         shot("05_video_kontrol_erken_bitti_boyut") { check(EarlyEnd.SIZE_LIMIT) }
-        shotOn("kucuk_buyuk_yazi_05_video_kontrol_erken_bitti", "+w320dp-h1200dp-port", fontScale = 1.5f) { check(EarlyEnd.CAMERA) }
+        shotOn("kucuk_buyuk_yazi_05_video_kontrol_erken_bitti", "+w320dp-h1200dp-port", fontScale = 1.5f) { check(EarlyEnd.UNKNOWN) }
         shot("05_video_kaynagi_yer_yok") { VideoSourceScreen(cameraSelected = true, reading = false, problem = SourceProblem.CAMERA_NO_SPACE, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
         // The rule card stands above the rights box at the end of the screen, so a tall window keeps it in the picture.
         shotOn("05_video_kontrol_kural", "+w411dp-h1500dp-port") {

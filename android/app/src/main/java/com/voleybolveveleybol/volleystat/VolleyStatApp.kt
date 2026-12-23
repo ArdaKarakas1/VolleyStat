@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -212,7 +213,9 @@ fun VolleyStatApp(
     val scheme = MaterialTheme.colorScheme
     // The one place that keeps the display on, for every screen of the app.
     val view = LocalView.current
-    val awake = screenNeeded(filming = route == Routes.NEW_RECORD, state.upload)
+    // The camera screens that have a camera. Two of them overlap while one fades out and the person opens the next.
+    var filming by remember { mutableIntStateOf(0) }
+    val awake = screenNeeded(filming = route == Routes.NEW_RECORD && filming > 0, state.upload)
     DisposableEffect(view, awake) {
         view.keepScreenOn = awake
         onDispose { view.keepScreenOn = false }
@@ -735,6 +738,7 @@ fun VolleyStatApp(
                     prepareFile = viewModel::prepareCapture,
                     onRecorded = viewModel::onCaptureFinished,
                     onUseGallery = { nav.popBackStack() }, onBack = { nav.popBackStack() },
+                    onFilming = { on -> if (on) filming++ else filming-- },
                 )
             }
             composable(Routes.NEW_CHECK) {

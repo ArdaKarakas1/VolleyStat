@@ -1,11 +1,14 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.pm.ActivityInfo
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.util.Range
 import android.view.Surface
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.camera.core.CameraInfo
@@ -14,8 +17,15 @@ import androidx.camera.core.CameraState
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.video.ends
+import androidx.camera.video.reports
+import androidx.camera.video.sizeLimit
+import androidx.camera.view.PreviewView
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotSelected
@@ -26,9 +36,12 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.core.view.children
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.R
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
+import com.voleybolveveleybol.volleystat.model.MAX_RECORDING_BYTES
 import com.voleybolveveleybol.volleystat.ui.screens.RecordRoute
 import com.voleybolveveleybol.volleystat.ui.screens.WideWhileOpen
 import com.voleybolveveleybol.volleystat.ui.screens.matchVideo
@@ -47,6 +60,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.SensorEventBuilder
+import org.robolectric.shadows.ShadowDisplay
 import org.robolectric.shadows.ShadowSensor
 import org.robolectric.shadows.ShadowStatFs
 import java.io.File
@@ -74,17 +88,32 @@ class RecordRouteTest {
     private fun text(id: Int) = context.getString(id)
     private fun shown(id: Int) = compose.onAllNodesWithText(text(id), substring = true).fetchSemanticsNodes().isNotEmpty()
 
-    private fun show(zoom: Range<Float>? = null, front: Boolean = false) {
+    private val told = mutableListOf<EarlyEnd?>()
+    private val filming = mutableListOf<Boolean>()
+
+    @Composable private fun Route() = VolleyStatTheme {
+        if (open) RecordRoute(prepareFile = { File(folder.root, "kayit.mp4") }, onRecorded = { told += it }, onUseGallery = {}, onBack = {}, onFilming = { filming += it }, videoCapture = video)
+    }
+
+    private fun show(zoom: Range<Float>? = null, front: Boolean = false, setContent: (@Composable () -> Unit) -> Unit = compose::setContent) {
         provider = camera.open(zoom = zoom, front = front)
         shadowOf(context.getSystemService(SensorManager::class.java)).addSensor(accelerometer)
         video = matchVideo()
-        compose.setContent {
-            VolleyStatTheme {
-                if (open) RecordRoute(prepareFile = { File(folder.root, "kayit.mp4") }, onRecorded = {}, onUseGallery = {}, onBack = {}, videoCapture = video)
-            }
-        }
+        setContent { Route() }
         compose.waitForIdle()
         cameraInfo = provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA)
+    }
+
+    private fun tap(description: Int) {
+        compose.onNodeWithContentDescription(text(description)).performClick()
+        compose.waitForIdle()
+    }
+
+    /** The recorder said [words], and the screen heard them. */
+    private fun recorder(words: VideoCapture<Recorder>.() -> Unit) {
+        video.words()
+        camera.idle()
+        compose.waitForIdle()
     }
 
     private lateinit var provider: ProcessCameraProvider
@@ -133,6 +162,54 @@ class RecordRouteTest {
         open = false
         compose.waitForIdle()
         assertEquals("the request from before the camera screen", ActivityInfo.SCREEN_ORIENTATION_USER, rebuilt.requestedOrientation)
+    }
+
+    /** The person goes back and opens the camera again at once, so the old screen still fades out while the new one is there. */
+    @Test fun aCameraScreenThatFadesOutLeavesTheNextOneItsWideDisplay() {
+        compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        var screens by mutableStateOf(listOf(1))
+        compose.setContent { screens.forEach { key(it) { WideWhileOpen() } } }
+        compose.waitForIdle()
+        screens = listOf(1, 2)
+        compose.waitForIdle()
+        screens = listOf(2)
+        compose.waitForIdle()
+        assertEquals("the new camera screen is open", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
+        screens = emptyList()
+        compose.waitForIdle()
+        assertEquals("the request from before the first one", ActivityInfo.SCREEN_ORIENTATION_USER, compose.activity.requestedOrientation)
+    }
+
+    /** Android turned the display on its side. The activity stays the same one, and Compose hears nothing of it here. */
+    private fun turnTheDisplay() {
+        shadowOf(ShadowDisplay.getDefaultDisplay()).setRotation(Surface.ROTATION_90)
+        camera.idle()
+        compose.waitForIdle()
+    }
+
+    private fun picture(): View {
+        fun find(view: View): View? = if (view is PreviewView) view else (view as? ViewGroup)?.children?.firstNotNullOfOrNull(::find)
+        return find(compose.activity.window.decorView)!!
+    }
+
+    @Test fun thePictureAndTheRecordingTurnWithTheDisplay() {
+        show()
+        assertTrue("a tall display", picture().run { height > width })
+        turnTheDisplay()
+        assertEquals("the phone knows nothing about the hand yet", Surface.ROTATION_90, video.targetRotation)
+        assertTrue("the picture stays ${picture().width}x${picture().height}", picture().run { width > height })
+    }
+
+    /** The camera screen turned the display, and the phone still stands upright on the tripod. */
+    @Test fun aPhoneThatStandsUprightRecordsUprightOnAWideDisplay() {
+        show()
+        turnTheDisplay()
+        upright()
+        assertEquals(Surface.ROTATION_0, video.targetRotation)
+        assertTrue(shown(R.string.record_rotate))
+        onItsLeftSide()
+        assertEquals(Surface.ROTATION_90, video.targetRotation)
+        assertFalse(shown(R.string.record_rotate))
     }
 
     /** This display ignores the request, as a large screen may, and it does not turn. */
@@ -219,5 +296,88 @@ class RecordRouteTest {
         compose.onNodeWithContentDescription(text(R.string.record_stop)).assertExists()
         upright()
         assertEquals(Surface.ROTATION_90, video.targetRotation)
+    }
+
+    @Test fun aRotationThatChangedDuringARecordingCountsForTheNextOne() {
+        show()
+        onItsLeftSide()
+        tap(R.string.record_start)
+        upright()
+        tap(R.string.record_stop)
+        until("the end of the recording") { told.isNotEmpty() }
+        assertEquals(Surface.ROTATION_0, video.targetRotation)
+    }
+
+    @Test fun theSensorRestsOnceTheScreenIsGone() {
+        show()
+        val sensors = shadowOf(compose.activity.getSystemService(SensorManager::class.java))
+        assertTrue("the open screen asks the sensor", sensors.listeners.isNotEmpty())
+        open = false
+        compose.waitForIdle()
+        assertEquals(emptyList<Any>(), sensors.listeners)
+    }
+
+    /** The minutes come from what the recorder writes and from what the phone still has. */
+    @Test fun theMinutesThatAreLeftFollowTheRecorderAndThePhone() {
+        freeSpace(40_000_000_000)
+        show()
+        tap(R.string.record_start)
+        assertEquals("the recorder ends the file before the server's limit", MAX_RECORDING_BYTES, video.sizeLimit)
+        // 5 Mbit/s for ten minutes: 375 MB are written and about 3.7 GB still fit.
+        recorder { reports(recordedMs = 600_000, bytes = 375_000_000) }
+        assertTrue(compose.onAllNodesWithText(context.getString(R.string.record_left, 95)).fetchSemanticsNodes().isNotEmpty())
+        // Another app fills the phone: 980 MB are free and 300 MB of them stay free.
+        freeSpace(980_000_000)
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+        assertTrue("the phone fills up first", compose.onAllNodesWithText(context.getString(R.string.record_left_space, 18)).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    /** The person ended the first recording. The second one stops by itself, and the screen must not say the same of it. */
+    @Test fun everyRecordingTellsItsOwnEnd() {
+        show()
+        tap(R.string.record_start)
+        tap(R.string.record_stop)
+        until("the end of the first recording") { told.size == 1 }
+        tap(R.string.record_start)
+        recorder { ends(VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) }
+        assertEquals(listOf(null, EarlyEnd.UNKNOWN), told)
+    }
+
+    /** Android builds the activity again for a new text size. */
+    @Test fun aRebuiltScreenKeepsTheChosenLens() {
+        val state = StateRestorationTester(compose)
+        show(zoom = Range(0.6f, 8f), setContent = state::setContent)
+        until("the camera") { compose.onAllNodesWithContentDescription(text(R.string.record_zoom_normal)).fetchSemanticsNodes().isNotEmpty() }
+        wideLens.performClick()
+        until("the wide lens") { ratio() == 0.6f }
+        state.emulateSavedInstanceStateRestore()
+        until("the camera of the new screen") { compose.onAllNodesWithContentDescription(text(R.string.record_zoom_normal)).fetchSemanticsNodes().isNotEmpty() }
+        wideLens.assertIsSelected()
+    }
+
+    @Test fun theScreenFilmsWhileItHasACameraAndNotAfterwards() {
+        show()
+        assertEquals(listOf(true), filming)
+        open = false
+        compose.waitForIdle()
+        assertEquals(listOf(true, false), filming)
+    }
+
+    @Test fun aScreenThatStillAsksForTheCameraFilmsNothing() {
+        video = matchVideo()
+        shadowOf(context).denyPermissions(Manifest.permission.CAMERA)
+        compose.setContent { Route() }
+        compose.waitForIdle()
+        assertTrue(shown(R.string.record_permission_title))
+        assertEquals(emptyList<Boolean>(), filming)
+    }
+
+    /** The phone has no front camera to change to. */
+    @Test fun aScreenWithoutACameraFilmsNothing() {
+        show()
+        tap(R.string.record_switch)
+        until("the answer of the camera") { shown(R.string.record_no_camera) }
+        assertEquals(listOf(true, false), filming)
     }
 }
