@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.ProviderInfo
 import android.content.res.Configuration
 import android.database.MatrixCursor
@@ -509,13 +510,22 @@ class RebuildFlowTest {
         assertFalse("the recorder closed", described(R.string.record_start) || described(R.string.record_stop))
     }
 
+    private fun askedOrientation(): Int {
+        var asked = 0
+        scenario!!.onActivity { asked = it.requestedOrientation }
+        return asked
+    }
+
     /** A recording the person ends with [end] opens the check screen and carries no mark. */
     private fun thePersonEndsARecording(end: () -> Unit) {
         slowCamera()
         launch(StoredState(draft = draft))
+        val before = askedOrientation()
         val file = record(bytes = 4096)
+        assertEquals("the camera lies on its side", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, askedOrientation())
         end()
         waitFor(R.string.check_title)
+        until("the display as it was before the camera") { askedOrientation() == before }
         assertEquals(file.path, viewModel.state.value.draft.video?.location)
         assertFalse("the person ended it", shown(R.string.check_early_note))
     }

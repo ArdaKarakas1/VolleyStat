@@ -3,6 +3,7 @@ package com.voleybolveveleybol.volleystat
 import android.Manifest
 import android.app.UiAutomation
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.provider.Settings
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.semantics.SemanticsActions
@@ -130,8 +131,17 @@ class DeviceFlowE2eTest {
         val stored = runCatching { storedMatch() }.getOrNull()
         val state = if (stored == null) "no stored match" else "check=${stored.check} session=${stored.session} analysis=${stored.analysis} video=${stored.video.sizeBytes} bytes ${stored.video.mimeType}"
         val screen = runCatching { app.onAllNodes(isRoot()).fetchSemanticsNodes().flatMap(::textsOf).take(40).joinToString(" | ") }.getOrElse { "unreadable: $it" }
-        return "Stored: $state. On screen: $screen"
+        return "Stored: $state. ${display()}. On screen: $screen"
     }
+
+    /** How the display stands and who asked for it. The journey taps without scrolling, so on its side it misses what lies below the fold. */
+    private fun display(): String = runCatching {
+        val asked = app.activity.requestedOrientation
+        val now = app.activity.resources.configuration
+        val settings = target.contentResolver
+        "Display: ${now.screenWidthDp}x${now.screenHeightDp} dp, rotation ${app.activity.display?.rotation}, the app asks for $asked, " +
+            "automatic rotation ${Settings.System.getInt(settings, Settings.System.ACCELEROMETER_ROTATION, -1)}, locked at ${Settings.System.getInt(settings, Settings.System.USER_ROTATION, -1)}"
+    }.getOrElse { "Display: unreadable: $it" }
 
     private fun waitFor(step: String, timeoutMs: Long = 30_000, condition: () -> Boolean) {
         try {
@@ -187,6 +197,7 @@ class DeviceFlowE2eTest {
 
         // The phone's own reading of the file, then the rights statement and the upload.
         waitForText(text(R.string.check_title))
+        waitFor("The display upright again after the camera") { app.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
         app.onNodeWithText(text(R.string.check_rights)).performScrollTo().performClick()
         app.onNodeWithText(text(R.string.action_start_upload)).assertIsEnabled().performClick()
 
