@@ -1,10 +1,12 @@
 """The live side of joining: arrivals, published pools, polls, heartbeats, pauses and the clock (app/joinlive.py).
 
 The engine (app/seats.py) is a stand-in here. A test writes the attempts as it wants them, and it looks at the Moment
-that the engine would judge by. No test waits for a deadline: the clock is moved by hand.
+that the engine would judge by. test_join_together.py runs both. No test waits for a deadline: the clock is moved by
+hand.
 """
 import asyncio
 import dataclasses
+import inspect
 import json
 import sqlite3
 import threading
@@ -163,8 +165,15 @@ def view_of(attempt_id):
 def engine(monkeypatch):
     fake = FakeEngine()
     for name in ("settle", "snapshot", "recover", "due_pools", "flush_heartbeats"):
-        monkeypatch.setattr(seats, name, getattr(fake, name), raising=False)
+        stand_in = getattr(fake, name)
+        # A stand-in with other arguments than the engine would hide a call that fails in the server.
+        assert arguments(stand_in) == arguments(getattr(seats, name)), name
+        monkeypatch.setattr(seats, name, stand_in)
     return fake
+
+
+def arguments(function):
+    return [(argument.name, argument.default) for argument in inspect.signature(function).parameters.values()]
 
 
 @pytest.fixture
