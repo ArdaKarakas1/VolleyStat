@@ -18,6 +18,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.matchPreview
 import com.voleybolveveleybol.volleystat.ui.screens.matchVideo
 import com.voleybolveveleybol.volleystat.ui.screens.recordingRotation
 import com.voleybolveveleybol.volleystat.ui.screens.samePicture
+import com.voleybolveveleybol.volleystat.ui.screens.wideRatio
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -90,6 +91,14 @@ class MatchCameraTest {
             assertEquals(size, file.resolution)
             assertSamePicture("SD $size", screen, file)
         }
+    }
+
+    @Test fun onlyARatioBelowOneIsAWideLens() {
+        assertEquals(0.5f, wideRatio(0.5f))
+        assertEquals(0.67f, wideRatio(0.67f))
+        assertNull("a camera that only cuts its picture", wideRatio(1f))
+        assertNull("the screen would write 1x next to 1x", wideRatio(0.97f))
+        assertEquals(listOf("0,5x", "0,6x", "0,7x", "1x"), listOf(0.5f, 0.6f, 0.67f, 1f).map(::formatZoom))
     }
 
     @Test fun thePhoneTellsHowItIsHeld() {

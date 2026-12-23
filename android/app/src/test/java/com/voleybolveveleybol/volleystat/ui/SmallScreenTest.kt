@@ -278,6 +278,7 @@ class SmallScreenTest {
         val states = mapOf(
             "ready" to RecordUi(room = RecordingRoom(107, RoomLimit.SIZE, short = false)), "low space" to low, "stopped by itself" to low.copy(failed = true),
             "no camera" to low.copy(cameraUnavailable = true), "running" to low.copy(recording = true, elapsedMs = 5_400_000),
+            "wide lens" to low.copy(smallestZoom = 0.6f), "no wide lens" to low.copy(smallestZoom = 1f),
         )
         listOf(smallest, large, largest, narrowLargest, Phone(568, 320, 1f), Phone(568, 320, 2f)).forEach { phone ->
             states.forEach { (name, ui) ->
@@ -286,6 +287,18 @@ class SmallScreenTest {
                     val button = compose.onNode(hasClickAction() and hasContentDescription(label)).fetchSemanticsNode()
                     assertEquals("the height of the button, $name on $phone", 80f, button.boundsInRoot.height / density, 0.5f)
                     assertEquals("the width of the button, $name on $phone", 80f, button.boundsInRoot.width / density, 0.5f)
+                }
+            }
+        }
+    }
+
+    @Test fun theLensSwitchKeepsItsSizeBesideTheRecordButton() {
+        listOf(smallest, large, largest, narrowLargest, Phone(568, 320, 1f), Phone(568, 320, 2f)).forEach { phone ->
+            on(phone, content = { Overlay(low.copy(smallestZoom = 0.6f)) }) {
+                listOf(text(R.string.record_zoom_wide, "0,6x"), text(R.string.record_zoom_normal)).forEach { lens ->
+                    val bounds = compose.onNode(hasClickAction() and hasContentDescription(lens)).fetchSemanticsNode().boundsInRoot
+                    assertEquals("the height of $lens on $phone", 48f, bounds.height / density, 0.5f)
+                    assertEquals("the width of $lens on $phone", 48f, bounds.width / density, 0.5f)
                 }
             }
         }

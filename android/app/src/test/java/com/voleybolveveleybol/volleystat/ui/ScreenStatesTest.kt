@@ -62,6 +62,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.ReportScreen
 import com.voleybolveveleybol.volleystat.ui.screens.ReviewScreen
 import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoCheckScreen
+import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
 import org.junit.Assert.assertEquals
@@ -691,6 +692,19 @@ class ScreenStatesTest {
         assertTrue(rule.bottom <= box.top)
         compose.onNodeWithText(text(R.string.rule_card_change)).performClick()
         assertEquals(1, opens)
+    }
+
+    /** The app's camera has no setting for the resolution or the frame rate. Those tips are for a video the person films elsewhere. */
+    @Test fun theTipsFollowTheCameraThatFilms() {
+        var camera by mutableStateOf(true)
+        show { VideoSourceScreen(cameraSelected = camera, reading = false, problem = null, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
+        val elsewhere = listOf(R.string.source_tip_2, R.string.source_tip_3)
+        assertTrue(shown(text(R.string.source_tip_app)))
+        elsewhere.forEach { assertEquals(text(it), false, shown(text(it))) }
+        camera = false
+        compose.waitForIdle()
+        assertEquals(false, shown(text(R.string.source_tip_app)))
+        elsewhere.forEach { assertTrue(text(it), shown(text(it))) }
     }
 
     /** The length of a recording that broke off looks like any other. The check screen says it, and the person can go on all the same. */

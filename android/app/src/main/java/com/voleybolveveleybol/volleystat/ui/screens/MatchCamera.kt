@@ -4,6 +4,8 @@ import android.util.Rational
 import android.view.Display
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraState
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
@@ -39,6 +41,22 @@ internal fun matchPreview(): Preview = Preview.Builder()
 internal fun samePicture(preview: Preview, video: VideoCapture<Recorder>): UseCaseGroup = UseCaseGroup.Builder()
     .addUseCase(preview).addUseCase(video)
     .setViewPort(ViewPort.Builder(Rational(16, 9), Surface.ROTATION_0).setScaleType(ViewPort.FIT).build()).build()
+
+/**
+ * The ratio of the wide lens behind the smallest zoom ratio a camera reports, or null when it has none. A camera that only cuts its
+ * picture reports 1. A ratio the screen would write as 1x is no choice for anybody.
+ */
+internal fun wideRatio(smallest: Float): Float? = smallest.takeIf { it < 0.95f }
+
+/**
+ * Brings the open camera to the chosen lens, for the screen and the file alike. CameraX goes back to 1x each time a camera closes, and a
+ * closed camera refuses a ratio, so this runs on every change of the camera's state and of its zoom.
+ */
+internal fun Camera.zoomTo(wide: Boolean) {
+    val zoom = cameraInfo.zoomState.value ?: return
+    val ratio = if (wide) wideRatio(zoom.minZoomRatio) ?: 1f else 1f
+    if (cameraInfo.cameraState.value?.type == CameraState.Type.OPEN && zoom.zoomRatio != ratio) cameraControl.setZoomRatio(ratio)
+}
 
 /**
  * What the app can say about the end of a recording. The person ends it with the stop button or in the exit question, and CameraX

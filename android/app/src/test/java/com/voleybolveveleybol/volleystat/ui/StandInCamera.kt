@@ -63,32 +63,16 @@ class NamedProfiles {
 class StandInCamera(private val context: Application) {
     private val cameras get() = shadowOf(context.getSystemService(CameraManager::class.java))
 
-    /** Starts CameraX afresh with one camera: [recordings] are its sizes for [CamcorderProfile], [zoom] its zoom ratios on Android 11 and later. */
-    fun open(recordings: Map<Int, Size> = FULL_HD, zoom: Range<Float>? = null): ProcessCameraProvider {
+    /**
+     * Starts CameraX afresh with a back camera, and with a [front] one of the same make: [recordings] are the sizes for
+     * [CamcorderProfile], [zoom] the zoom ratios on Android 11 and later.
+     */
+    fun open(recordings: Map<Int, Size> = FULL_HD, zoom: Range<Float>? = null, front: Boolean = false): ProcessCameraProvider {
         close()
         shadowOf(context).grantPermissions(Manifest.permission.CAMERA)
         NamedProfiles.sizes += recordings
-        val streams = StreamConfigurationMapBuilder.newBuilder().apply {
-            PICTURES.forEach { size ->
-                addOutputSize(size)
-                listOf(ImageFormat.PRIVATE, ImageFormat.YUV_420_888, HAL_JPEG).forEach { addOutputSize(it, size) }
-            }
-        }.build()
-        val facts = ShadowCameraCharacteristics.newCameraCharacteristics()
-        shadowOf(facts).run {
-            set(CameraCharacteristics.LENS_FACING, CameraMetadata.LENS_FACING_BACK)
-            set(CameraCharacteristics.SENSOR_ORIENTATION, 90)
-            set(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE, CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
-            set(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE, SENSOR)
-            set(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE, Size(SENSOR.width(), SENSOR.height()))
-            set(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED)
-            set(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP, streams)
-            set(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES, intArrayOf(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE))
-            set(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, arrayOf(Range(15, 30), Range(30, 30)))
-            set(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, 8f)
-            zoom?.let { set(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE, it) }
-        }
-        cameras.addCamera(ID, facts)
+        cameras.addCamera(BACK, facts(CameraMetadata.LENS_FACING_BACK, zoom))
+        if (front) cameras.addCamera(FRONT, facts(CameraMetadata.LENS_FACING_FRONT, zoom))
         ShadowMediaCodecList.addCodec(encoder())
         val provider = ProcessCameraProvider.getInstance(context)
         val end = System.currentTimeMillis() + 10_000
@@ -102,7 +86,7 @@ class StandInCamera(private val context: Application) {
     /** Takes the camera away and ends CameraX, which all tests of this process share. */
     fun close() {
         ProcessCameraProvider.shutdown().get(5, TimeUnit.SECONDS)
-        runCatching { cameras.removeCamera(ID) }
+        listOf(BACK, FRONT).forEach { runCatching { cameras.removeCamera(it) } }
         NamedProfiles.sizes.clear()
         ShadowMediaCodecList.reset()
     }
@@ -113,6 +97,30 @@ class StandInCamera(private val context: Application) {
         Thread.sleep(10)
     }
 
+    private fun facts(facing: Int, zoom: Range<Float>?): CameraCharacteristics {
+        val streams = StreamConfigurationMapBuilder.newBuilder().apply {
+            PICTURES.forEach { size ->
+                addOutputSize(size)
+                listOf(ImageFormat.PRIVATE, ImageFormat.YUV_420_888, HAL_JPEG).forEach { addOutputSize(it, size) }
+            }
+        }.build()
+        val facts = ShadowCameraCharacteristics.newCameraCharacteristics()
+        shadowOf(facts).run {
+            set(CameraCharacteristics.LENS_FACING, facing)
+            set(CameraCharacteristics.SENSOR_ORIENTATION, 90)
+            set(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE, CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
+            set(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE, SENSOR)
+            set(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE, Size(SENSOR.width(), SENSOR.height()))
+            set(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED)
+            set(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP, streams)
+            set(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES, intArrayOf(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE))
+            set(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, arrayOf(Range(15, 30), Range(30, 30)))
+            set(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, 8f)
+            zoom?.let { set(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE, it) }
+        }
+        return facts
+    }
+
     private fun encoder(): MediaCodecInfo = MediaCodecInfoBuilder.newBuilder().setName("stand-in.avc.encoder").setIsEncoder(true).setCapabilities(
         MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
             .setMediaFormat(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080)).setIsEncoder(true)
@@ -121,7 +129,8 @@ class StandInCamera(private val context: Application) {
     ).build()
 
     companion object {
-        private const val ID = "0"
+        private const val BACK = "0"
+        private const val FRONT = "1"
         /** The number under which a camera lists its JPEG sizes to Android. */
         private const val HAL_JPEG = 0x21
         /** A 4:3 sensor, as phones have. */

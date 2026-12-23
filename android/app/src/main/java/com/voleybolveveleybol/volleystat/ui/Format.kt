@@ -48,6 +48,9 @@ fun formatClockTenths(positionMs: Long): String = "${formatClock(positionMs)},${
 /** "12 Kas 21:40". */
 fun formatMoment(epochMs: Long): String = SimpleDateFormat("d MMM HH:mm", turkish).format(Date(epochMs))
 
+/** "0,6x" and "1x", as camera apps write a zoom ratio. */
+fun formatZoom(ratio: Float): String = String.format(turkish, "%.1f", ratio).removeSuffix(",0") + "x"
+
 fun formatFps(fps: Double): String =
     if (fps % 1.0 == 0.0) fps.toLong().toString() else String.format(turkish, "%.2f", fps)
 

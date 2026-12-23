@@ -240,6 +240,7 @@
     <string name="source_tip_2">En az 1080p (Full HD)</string>
     <string name="source_tip_3">Telefon destekliyorsa 60 FPS</string>
     <string name="source_tip_4">Sahanın tamamı kadrajda olsun</string>
+    <string name="source_tip_app">Uygulama en çok 1080p çeker ve ses kaydetmez</string>
     <string name="source_limits">Sunucu en çok 4 GB büyüklüğünde MP4, MOV, MKV ya da WebM videoyu kabul eder.</string>
     <string name="source_guide_link">Çekim rehberini aç</string>
     <string name="action_record">Kayda Başla</string>
@@ -260,8 +261,12 @@
     <string name="guide_rule_1">Telefonu yatay tut.</string>
     <string name="guide_rule_2">Telefonu tripoda ya da sabit bir yere bağla. Elde çekim görüntüyü sallar.</string>
     <string name="guide_rule_3">Telefonu dip çizgisinin ortasının arkasına koy. Salon izin verdiği kadar geriye ve yükseğe çık.</string>
-    <string name="guide_rule_4">Sahanın tamamı kadraja girsin. Yakın köşeler sığmıyorsa geniş açı lensine (0,5x) geç.</string>
+    <string name="guide_rule_4">Sahanın tamamı kadraja girsin. Yakın köşeler sığmıyorsa geniş açıya (0,5x) geç. Uygulama geniş açı bulursa düğmesini kamera ekranında gösterir.</string>
     <string name="guide_rule_5">Maçı tek parça kaydet.</string>
+    <string name="guide_app_camera">Uygulamanın kamerası</string>
+    <string name="guide_app_camera_body">Uygulama en çok 1080p çeker ve ses kaydetmez. Bu kamerada 60 FPS seçeneği yok.</string>
+    <string name="guide_phone_camera">Telefonun kendi kamerası</string>
+    <string name="guide_phone_camera_body">Uygulama geniş açı bulamazsa maçı telefonun kendi kamerasıyla çekip galeriden seçebilirsin. Telefonun kamerası ses de kaydeder. Sunucu 4 GB sınırını aşan videoyu kabul etmez.</string>
     <string name="guide_note">Bu kurallar benzer uygulamaların çekim önerilerinden ve saha geometrisinden geliyor. VolleyStat bu kuralları kendi modeliyle henüz sınamadı. Geniş açı lensi uzaktaki topu küçültür ve kimse bu etkiyi henüz ölçmedi.</string>
 
     <!-- Video check before upload -->
@@ -310,6 +315,9 @@
     <string name="record_pause">Kaydı duraklat</string>
     <string name="record_resume">Kaydı sürdür</string>
     <string name="record_switch">Kamerayı değiştir</string>
+    <string name="record_zoom_wide">Geniş açı, %1$s</string>
+    <string name="record_zoom_normal">Normal açı, 1x</string>
+    <string name="record_no_wide">Uygulama bu kamerada daha geniş bir açı bulamadı. Yakın köşeler sığmıyorsa telefonu geriye ve yükseğe taşı.</string>
     <string name="record_paused">Duraklamada</string>
     <string name="record_room_space">Telefondaki boş alan yaklaşık %1$d dakikalık kayda yeter.</string>
     <string name="record_room_size">Bir kayıt yaklaşık %1$d dakikada 4 GB sınırına ulaşır ve biter.</string>

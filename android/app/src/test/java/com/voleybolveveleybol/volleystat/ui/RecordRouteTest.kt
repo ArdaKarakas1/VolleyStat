@@ -4,21 +4,29 @@ import android.app.Application
 import android.content.pm.ActivityInfo
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.util.Range
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
+import androidx.camera.core.CameraInfo
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ui.screens.RecordRoute
@@ -66,8 +74,8 @@ class RecordRouteTest {
     private fun text(id: Int) = context.getString(id)
     private fun shown(id: Int) = compose.onAllNodesWithText(text(id), substring = true).fetchSemanticsNodes().isNotEmpty()
 
-    private fun show() {
-        camera.open()
+    private fun show(zoom: Range<Float>? = null, front: Boolean = false) {
+        provider = camera.open(zoom = zoom, front = front)
         shadowOf(context.getSystemService(SensorManager::class.java)).addSensor(accelerometer)
         video = matchVideo()
         compose.setContent {
@@ -76,6 +84,21 @@ class RecordRouteTest {
             }
         }
         compose.waitForIdle()
+        cameraInfo = provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA)
+    }
+
+    private lateinit var provider: ProcessCameraProvider
+    private lateinit var cameraInfo: CameraInfo
+    private fun ratio() = cameraInfo.zoomState.value!!.zoomRatio
+
+    /** CameraX opens and closes the camera on its own threads. */
+    private fun until(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!condition()) {
+            check(System.currentTimeMillis() < end) { "timed out waiting for $what" }
+            camera.idle()
+            compose.waitForIdle()
+        }
     }
 
     /** The pull of the earth on the axes of the phone: [x] to its right, [y] to its upper edge. */
@@ -142,6 +165,50 @@ class RecordRouteTest {
         compose.waitForIdle()
         assertTrue("the recording runs", compose.onAllNodesWithContentDescription(text(R.string.record_stop)).fetchSemanticsNodes().isNotEmpty())
         assertFalse("no number before the recorder wrote enough", compose.onAllNodesWithText("yaklaşık", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    private val wideLens get() = compose.onNodeWithContentDescription(context.getString(R.string.record_zoom_wide, "0,6x"))
+
+    @Test fun theWideLensIsOnOfferAndOutlivesAPause() {
+        show(zoom = Range(0.6f, 8f))
+        until("the open camera") { cameraInfo.cameraState.value?.type == CameraState.Type.OPEN }
+        assertEquals("the camera starts at 1x", 1f, ratio())
+        assertFalse("the app found a wide lens", shown(R.string.record_no_wide))
+        wideLens.assertIsNotSelected().performClick()
+        until("the wide lens") { ratio() == 0.6f }
+        wideLens.assertIsSelected()
+
+        // The phone was locked for a moment. CameraX closes the camera and opens it at 1x again.
+        val screen = compose.activityRule.scenario
+        screen.moveToState(Lifecycle.State.CREATED)
+        until("the closed camera") { cameraInfo.cameraState.value?.type == CameraState.Type.CLOSED && ratio() == 1f }
+        screen.moveToState(Lifecycle.State.RESUMED)
+        until("the wide lens after the pause") { cameraInfo.cameraState.value?.type == CameraState.Type.OPEN && ratio() == 0.6f }
+        wideLens.assertIsSelected()
+
+        compose.onNodeWithContentDescription(text(R.string.record_zoom_normal)).performClick()
+        until("1x") { ratio() == 1f }
+        compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
+        compose.waitForIdle()
+        wideLens.assertDoesNotExist()
+    }
+
+    @Test fun theWideLensOutlivesASwitchOfTheCamera() {
+        show(zoom = Range(0.6f, 8f), front = true)
+        wideLens.performClick()
+        until("the wide lens") { ratio() == 0.6f }
+        val front = provider.getCameraInfo(CameraSelector.DEFAULT_FRONT_CAMERA)
+        val switch = compose.onNodeWithContentDescription(text(R.string.record_switch))
+        switch.performClick()
+        until("the wide lens of the other camera") { front.zoomState.value!!.zoomRatio == 0.6f && ratio() == 1f }
+        switch.performClick()
+        until("the wide lens of the first camera") { ratio() == 0.6f }
+    }
+
+    @Test fun aCameraWithoutAWideLensSaysSoWhereTheCornersAreMissing() {
+        show()
+        until("the camera") { shown(R.string.record_no_wide) }
+        compose.onNodeWithContentDescription(text(R.string.record_zoom_normal)).assertDoesNotExist()
     }
 
     @Test fun aRecordingThatRunsKeepsItsRotation() {

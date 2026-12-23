@@ -402,7 +402,9 @@ fun VideoSourceScreen(
                 Text(stringResource(R.string.source_recommended), style = MaterialTheme.typography.titleSmall)
             }
             Spacer(Modifier.height(8.dp))
-            listOf(R.string.source_tip_1, R.string.source_tip_2, R.string.source_tip_3, R.string.source_tip_4).forEach { tip ->
+            // The app's own camera has no setting for the resolution or the frame rate, so these tips are for a video from elsewhere.
+            val tips = if (cameraSelected) listOf(R.string.source_tip_1, R.string.source_tip_4, R.string.source_tip_app) else listOf(R.string.source_tip_1, R.string.source_tip_2, R.string.source_tip_3, R.string.source_tip_4)
+            tips.forEach { tip ->
                 Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.positive, modifier = Modifier.size(18.dp))
                     Text(stringResource(tip), style = MaterialTheme.typography.bodyMedium)
@@ -485,6 +487,16 @@ fun GuideScreen(onBack: () -> Unit) {
                             Text("${index + 1}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                         Text(stringResource(rule), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        VsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                listOf(R.string.guide_app_camera to R.string.guide_app_camera_body, R.string.guide_phone_camera to R.string.guide_phone_camera_body).forEach { (camera, body) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(stringResource(camera), style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(body), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }

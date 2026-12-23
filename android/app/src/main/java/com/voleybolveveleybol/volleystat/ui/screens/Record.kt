@@ -16,7 +16,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
+import androidx.camera.core.ZoomState
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Recorder
@@ -45,6 +48,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -63,21 +68,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -94,6 +104,7 @@ import com.voleybolveveleybol.volleystat.ui.components.PrimaryButton
 import com.voleybolveveleybol.volleystat.ui.components.SecondaryButton
 import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.formatClock
+import com.voleybolveveleybol.volleystat.ui.formatZoom
 import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
 import kotlinx.coroutines.delay
 import java.io.File
@@ -109,6 +120,9 @@ data class RecordUi(
     val cameraUnavailable: Boolean = false,
     /** The phone feels that it is held upright. Null while it can not tell: the shape of the display then speaks for it. */
     val heldUpright: Boolean? = null,
+    /** The smallest zoom ratio the camera reports. Null until a camera is bound. */
+    val smallestZoom: Float? = null,
+    val wide: Boolean = false,
 )
 
 @Composable
@@ -116,6 +130,28 @@ private fun RoundControl(icon: Int, description: String, onClick: () -> Unit, en
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape)) {
         Icon(painterResource(icon), contentDescription = description, tint = Color.White, modifier = Modifier.size(28.dp))
     }
+}
+
+/** 1x and the wide lens. The chosen one is filled, so the picture and the button say the same. */
+@Composable
+private fun LensSwitch(wideRatio: Float, wide: Boolean, onWide: (Boolean) -> Unit, vertical: Boolean) {
+    val choices: @Composable () -> Unit = {
+        listOf(true, false).forEach { choice ->
+            val ratio = formatZoom(if (choice) wideRatio else 1f)
+            val label = if (choice) stringResource(R.string.record_zoom_wide, ratio) else stringResource(R.string.record_zoom_normal)
+            val chosen = choice == wide
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(if (chosen) Color.White else Color.Black.copy(alpha = 0.55f))
+                    .border(1.dp, Color.White, CircleShape).selectable(selected = chosen, role = Role.RadioButton, onClick = { onWide(choice) }).semantics { contentDescription = label },
+                contentAlignment = Alignment.Center,
+            ) {
+                // The circle does not grow with the text size of the phone, so the text in it does not either.
+                val size = with(LocalDensity.current) { 14.dp.toSp() }
+                Text(ratio, fontSize = size, style = MaterialTheme.typography.labelLarge, color = if (chosen) Color.Black else Color.White, modifier = Modifier.clearAndSetSemantics {})
+            }
+        }
+    }
+    if (vertical) Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) { choices() } else Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { choices() }
 }
 
 /** Corner brackets that only help the user line the court up. Nothing here claims a detected court. */
@@ -178,7 +214,9 @@ private fun RecordMessages(ui: RecordUi, portrait: Boolean, modifier: Modifier =
             // lie on its side while the phone stands upright, and the other way round where rotation is locked.
             if (ui.heldUpright ?: portrait) Notice(stringResource(R.string.record_rotate), Tone.CAUTION)
             Text(
-                listOf(R.string.record_ready, R.string.record_keep_open, R.string.record_overlay_note).map { stringResource(it) }.joinToString("\n"),
+                listOfNotNull(
+                    R.string.record_ready, R.string.record_no_wide.takeIf { ui.smallestZoom != null && wideRatio(ui.smallestZoom) == null }, R.string.record_keep_open, R.string.record_overlay_note,
+                ).map { stringResource(it) }.joinToString("\n"),
                 style = MaterialTheme.typography.bodySmall, color = Color.White, textAlign = TextAlign.Center,
                 modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
             )
@@ -222,6 +260,7 @@ fun RecordOverlay(
     onPauseResume: () -> Unit,
     onSwitchCamera: () -> Unit,
     onBack: () -> Unit,
+    onWide: (Boolean) -> Unit = {},
     /** The shape of the picture follows the display. In a split screen the window can have the other one. */
     pictureWide: Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE,
     preview: @Composable () -> Unit,
@@ -232,7 +271,9 @@ fun RecordOverlay(
         if (ui.recording) {
             RoundControl(if (ui.paused) R.drawable.ic_play_arrow else R.drawable.ic_pause, stringResource(if (ui.paused) R.string.record_resume else R.string.record_pause), onPauseResume)
         } else {
-            Spacer(Modifier.size(56.dp))
+            // The lens is a choice for the framing. A recording keeps the one it started with.
+            val wideRatio = ui.smallestZoom?.let(::wideRatio)
+            if (wideRatio != null) LensSwitch(wideRatio, ui.wide, onWide, vertical = !portrait) else Spacer(Modifier.size(56.dp))
         }
     }
     val switch: @Composable () -> Unit = {
@@ -383,6 +424,10 @@ fun RecordRoute(
     var meter by remember { mutableStateOf(RecordingMeter()) }
     var confirmExit by remember { mutableStateOf(false) }
 
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var wide by rememberSaveable { mutableStateOf(false) }
+    var smallestZoom by remember { mutableStateOf<Float?>(null) }
+
     DisposableEffect(backCamera) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -390,13 +435,31 @@ fun RecordRoute(
                 val provider = future.get()
                 provider.unbindAll()
                 val preview = matchPreview().also { it.surfaceProvider = previewView.surfaceProvider }
-                provider.bindToLifecycle(lifecycleOwner, if (backCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA, samePicture(preview, videoCapture))
+                camera = provider.bindToLifecycle(lifecycleOwner, if (backCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA, samePicture(preview, videoCapture))
                 cameraUnavailable = false
             } catch (error: Exception) {
                 cameraUnavailable = true
             }
         }, ContextCompat.getMainExecutor(context))
-        onDispose { runCatching { future.get().unbindAll() } }
+        onDispose {
+            camera = null
+            runCatching { future.get().unbindAll() }
+        }
+    }
+    DisposableEffect(camera, wide) {
+        val bound = camera
+        val zoom = Observer<ZoomState> {
+            smallestZoom = it.minZoomRatio
+            bound?.zoomTo(wide)
+        }
+        val state = Observer<CameraState> { bound?.zoomTo(wide) }
+        if (bound == null) smallestZoom = null
+        bound?.cameraInfo?.zoomState?.observe(lifecycleOwner, zoom)
+        bound?.cameraInfo?.cameraState?.observe(lifecycleOwner, state)
+        onDispose {
+            bound?.cameraInfo?.zoomState?.removeObserver(zoom)
+            bound?.cameraInfo?.cameraState?.removeObserver(state)
+        }
     }
     // Leaving the screen ends the recording; the part recorded so far is kept as a file.
     DisposableEffect(Unit) { onDispose { recording?.stop() } }
@@ -453,6 +516,7 @@ fun RecordRoute(
     RecordOverlay(
         RecordUi(
             recording != null, paused, elapsedMs, if (recording != null) roomLeft(meter, freeBytes, maxBytes) else roomAhead(freeBytes, maxBytes), failed, cameraUnavailable,
+            smallestZoom = smallestZoom, wide = wide,
             heldUpright = held?.let { rotation -> view.display?.let { !isWide(rotation, it.naturallyWide) } },
         ),
         onStart = {
@@ -484,6 +548,7 @@ fun RecordRoute(
         onPauseResume = { if (paused) recording?.resume() else recording?.pause() },
         onSwitchCamera = { backCamera = !backCamera },
         onBack = { if (recording != null) confirmExit = true else onBack() },
+        onWide = { wide = it },
         pictureWide = view.display?.let { isWide(it.rotation, it.naturallyWide) } ?: (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE),
         preview = { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) },
     )

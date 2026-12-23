@@ -436,7 +436,9 @@ class ScreenshotTest {
         shotOn("05_video_kontrol_kural", "+w411dp-h1500dp-port") {
             VideoCheckScreen(video, rightsAccepted = false, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}, rules = MatchRules(2, 21, 15))
         }
+        shot("05_video_kaynagi_galeri") { VideoSourceScreen(cameraSelected = false, reading = false, problem = null, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
         shot("cekim_rehberi") { GuideScreen {} }
+        shotOn("cekim_rehberi_tam_koyu", "+w411dp-h1300dp-port", dark = true) { GuideScreen {} }
     }
 
     @Test fun s06_record() {
@@ -453,7 +455,14 @@ class ScreenshotTest {
         shot("06_mac_kaydi_hazir_az_yer") { record(short) }
         shot("06_kamera_izni") { RecordPermissionScreen(denied = true, {}, {}, {}, {}) }
         // A match is filmed with the phone on its side, so this is the layout that matters most.
+        shot("06_mac_kaydi_genis_aci") { record(ready.copy(smallestZoom = 0.6f)) }
         val wide = "+w891dp-h411dp-land"
+        shotOn("06_mac_kaydi_genis_aci_yatay", wide) { record(ready.copy(smallestZoom = 0.6f)) }
+        shotOn("06_mac_kaydi_genis_aci_secili_yatay", wide) { record(ready.copy(smallestZoom = 0.6f, wide = true)) }
+        shotOn("06_mac_kaydi_genis_aci_secili_yatay_koyu", wide, dark = true) { record(ready.copy(smallestZoom = 0.6f, wide = true)) }
+        shotOn("06_mac_kaydi_genis_aci_yok_yatay", wide) { record(ready.copy(smallestZoom = 1f)) }
+        // A phone with a lower screen: the switch and both buttons stand above each other.
+        shotOn("kucuk_06_mac_kaydi_genis_aci_yatay", "+w640dp-h320dp-land") { record(short.copy(smallestZoom = 0.5f)) }
         shotOn("06_mac_kaydi_yatay", wide) { record(running) }
         shotOn("06_mac_kaydi_az_kaldi_yatay", wide) { record(sizeEnds) }
         shotOn("06_mac_kaydi_az_kaldi_yatay_koyu", wide, dark = true) { record(sizeEnds) }

@@ -56,6 +56,11 @@ class RecordingDeviceTest {
         }
         val start = context.getString(R.string.record_start)
         screen.waitUntil(30_000) { screen.onAllNodesWithContentDescription(start).fetchSemanticsNodes().isNotEmpty() }
+        // The camera has told the screen whether it has a wide lens: the switch is there, or the sentence that says why not.
+        screen.waitUntil(30_000) {
+            screen.onAllNodesWithContentDescription(context.getString(R.string.record_zoom_normal)).fetchSemanticsNodes().isNotEmpty() ||
+                screen.onAllNodesWithText(context.getString(R.string.record_no_wide), substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         screen.onNodeWithContentDescription(start).performClick()
     }
 
