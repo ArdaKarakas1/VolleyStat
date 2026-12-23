@@ -155,8 +155,9 @@ Ekip bu bölümü 13 Kasım 2026'da, kodu yazdıktan sonra ekledi. Üstteki böl
 
 | Konu | Uygulamada | Neden |
 |---|---|---|
-| Kayıt ekranı | Yatay düzen ve dikey tutuşta "telefonu çevir" uyarısı | Çekim rehberi yatay çekim ister. Görsel dikey ekranı gösterir. |
-| Hizalama köşeleri | Köşeler düğmelerin arasındaki boş alanda durur | İlk çizimde köşeler geri ve kamera değiştir düğmelerinin altında kalıyordu. |
+| Kayıt ekranı | Uygulama kamera açıkken ekranı yatay tutar. Telefon dikey duruyorsa "telefonu çevir" uyarısı çıkar. | Çekim rehberi yatay çekim ister. Görsel dikey ekranı gösterir. |
+| Kayıt ekranının mesajları | Mesajlar hizalama köşelerinin üstünde durur | Yakın köşeler görüntünün alt kenarına düşer ve alttaki mesajlar o bölümü örtüyordu. |
+| Hizalama köşeleri | Köşeler düğmelerin arasındaki boş alanda ve görüntünün içinde durur | İlk çizimde köşeler geri ve kamera değiştir düğmelerinin altında kalıyordu. |
 | Doğrulama yanıtları | İki takım yan yana, diğer iki yanıt alt satırda. İki satıra sığmayan bir yanıtın çifti alt alta durur. | 320 dp telefonda dört satırlık liste klibin altında ekran dışına taşıyordu. |
 | Oyuncu tablosu | Dar ekranda ve büyük yazıda ad sayıların üstüne geçer | Ad sütunu 320 dp genişlikte çöküyordu. |
 | Oyuncu sayıları | Doğrulama bitene kadar `5+` | Sayı hâlâ artabilir. Kesin görünen bir `0` eksik ölçümü sıfır gibi gösterirdi. |

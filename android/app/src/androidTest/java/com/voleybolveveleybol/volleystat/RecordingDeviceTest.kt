@@ -1,7 +1,9 @@
 package com.voleybolveveleybol.volleystat
 
 import android.Manifest
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.MediaMetadataRetriever
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -32,7 +34,17 @@ class RecordingDeviceTest {
     @get:Rule(order = 0) val camera: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.CAMERA)
     @get:Rule(order = 1) val screen = createAndroidComposeRule<ComponentActivity>()
 
+    /**
+     * The recording screen asks for a display on its side. The app's activity lives through that turn, and this test's own does
+     * not: Android builds it again without the screen. So the display turns before the screen opens.
+     */
+    private fun turnDisplay() {
+        screen.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+        screen.waitUntil(30_000) { screen.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+    }
+
     @Test fun theCameraRecordsAVideoFileThePlatformCanRead() {
+        turnDisplay()
         val context = screen.activity
         assumeTrue("this device has no camera", context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
         val file = File(context.cacheDir, "recording-device-test.mp4").apply { delete() }
@@ -61,7 +73,11 @@ class RecordingDeviceTest {
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
             assertNotNull(duration)
             assertTrue("recorded $duration ms", duration!! >= 2_000)
-            assertNotNull(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+            // The picture a player shows: on its side, and 16:9 as the preview.
+            val stored = listOf(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).map { retriever.extractMetadata(it)!!.toInt() }
+            val turned = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)!!.toInt() % 180 != 0
+            val (width, height) = if (turned) stored.reversed() else stored
+            assertEquals("the picture is $width x $height", 16.0 / 9, width.toDouble() / height, 0.05)
         } finally {
             retriever.release()
             file.delete()

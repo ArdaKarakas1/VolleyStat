@@ -1,0 +1,65 @@
+package com.voleybolveveleybol.volleystat.ui.screens
+
+import android.util.Rational
+import android.view.Display
+import android.view.OrientationEventListener
+import android.view.Surface
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
+
+/** The recorder of a match: Full HD when the phone offers it, the next lower quality otherwise. */
+internal fun matchVideo(): VideoCapture<Recorder> = VideoCapture.withOutput(
+    Recorder.Builder().setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.FHD, Quality.HD, Quality.SD), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build()
+)
+
+/** The picture on the screen. CameraX prefers 4:3 for it unless it is asked for the shape of the recording. */
+internal fun matchPreview(): Preview = Preview.Builder()
+    .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY).build()).build()
+
+/**
+ * Binds the screen and the file to one picture. The captain moves the tripod until the near corners stand at the lower edge of
+ * the preview, so the preview must not show a row that the file does not hold.
+ *
+ * Full HD and HD are 16:9, and so is the preview. The view port covers a phone whose best recording is SD: that size is 3:2 or
+ * 4:3, and both streams are then cut to the part they share. Two streams of the same shape share everything, so nothing is cut
+ * and the phone does no extra work through a whole match. FIT ignores the ratio and the rotation the view port asks for.
+ */
+internal fun samePicture(preview: Preview, video: VideoCapture<Recorder>): UseCaseGroup = UseCaseGroup.Builder()
+    .addUseCase(preview).addUseCase(video)
+    .setViewPort(ViewPort.Builder(Rational(16, 9), Surface.ROTATION_0).setScaleType(ViewPort.FIT).build()).build()
+
+/**
+ * How the phone is held, as a Surface.ROTATION_ value, from the [degrees] of an OrientationEventListener. A phone that lies flat
+ * has no upper edge, so the answer stays what it was [before].
+ */
+internal fun heldRotation(degrees: Int, before: Int?): Int? = when (degrees) {
+    OrientationEventListener.ORIENTATION_UNKNOWN -> before
+    in 45 until 135 -> Surface.ROTATION_270
+    in 135 until 225 -> Surface.ROTATION_180
+    in 225 until 315 -> Surface.ROTATION_90
+    else -> Surface.ROTATION_0
+}
+
+/** True when the long edge lies level in this rotation. Phones are tall in ROTATION_0, and some tablets are [naturallyWide]. */
+internal fun isWide(rotation: Int, naturallyWide: Boolean): Boolean =
+    (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) != naturallyWide
+
+/** The shape of the display in ROTATION_0. A display mode keeps its size when the display turns. */
+internal val Display.naturallyWide: Boolean get() = mode.let { it.physicalWidth > it.physicalHeight }
+
+/**
+ * The rotation the next recording is stored with. The camera screen asks Android for a wide display, and where Android follows, the
+ * [display] tells the rotation. Newer versions ignore the request on a large screen or in a split one. With automatic
+ * rotation off such a display stays tall although the device lies on its side, and the match would be stored sideways. There the
+ * way the device is [held] decides, as long as the device knows it.
+ */
+internal fun recordingRotation(display: Int, held: Int?, naturallyWide: Boolean): Int =
+    if (held == null || isWide(display, naturallyWide)) display else held
