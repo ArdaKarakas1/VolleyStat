@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app import accounts
+from app import accounts, links
 from app.analyzers.base import BASELINE, AnalyzerInfo, RallyProposal
 from app.db import migrate, new_id
 from app.main import create_app
@@ -113,7 +113,7 @@ def as_account(client, storage, username, signup_via="SIGNUP_CODE"):
     return As(client, bearer(session_for(storage, username, signup_via)))
 
 
-# --- teams (B4 has no join: members are seeded straight into SQLite, as design 14.3 seeds holders) ---
+# --- teams (members are seeded straight into SQLite, without a join) ---
 
 def create_team(client, name="Kuzey Spor", team_id=None, **body) -> dict:
     """Create a team through the route under a new client id and return the Team of the 201."""
@@ -143,6 +143,84 @@ def delete_team_rows(storage, team_id) -> None:
     with closing(sqlite3.connect(Path(storage) / "volleystat.sqlite3")) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("DELETE FROM teams WHERE id=?", (team_id,))
+
+
+# --- links, open matches and joining ---
+
+def invite_of(client, team_id) -> dict:
+    """Make a new invite of the team as its captain and return the Invite of the 201 with its token and code."""
+    response = client.post(f"/v1/teams/{team_id}/invite", json={})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def claim(client, token):
+    """Claim a seat through the link with this token, and return the response."""
+    return client.post("/v1/join-attempts", json={"link": {"token": token}})
+
+
+def seed_open_match(storage, organiser, starters=12, substitutes=2, played_on="2026-11-22",
+                    venue="Moda Spor Salonu") -> dict:
+    """Make an open match of `starters` + `substitutes` seats without a route, organised by the account
+    `organiser`, who plays on a starter seat of side A. Returns {match_id, pool_id, organiser_id}."""
+    session_for(storage, organiser)
+    organiser_id, match_id, pool_id = user_id_of(storage, organiser), new_id(), new_id()
+    moment = accounts.iso(accounts.now())
+    with closing(sqlite3.connect(Path(storage) / "volleystat.sqlite3")) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("INSERT INTO matches(id, home_team, away_team, played_on, venue, status)"
+                   " VALUES(?,'A Tarafı','B Tarafı',?,?,'OPEN_MATCH')", (match_id, played_on, venue))
+        db.execute("INSERT INTO open_matches(match_id, organiser_user_id, created_at) VALUES(?,?,?)",
+                   (match_id, organiser_id, moment))
+        db.execute("INSERT INTO seat_pools(id, kind, match_id, starter_seats, substitute_seats, created_at)"
+                   " VALUES(?,'OPEN_MATCH',?,?,?,?)", (pool_id, match_id, starters, substitutes, moment))
+        db.execute("INSERT INTO open_match_players(match_id, user_id, seat, proposed_side, joined_at)"
+                   " VALUES(?,?,'STARTER','A',?)", (match_id, organiser_id, moment))
+    return {"match_id": match_id, "pool_id": pool_id, "organiser_id": organiser_id}
+
+
+def seed_link(storage, pool_id, created_by=None, now=None, expires_at=None, signups=0, closed=None, closed_at=None,
+              key=None) -> dict:
+    """Make a join link of the pool without a route and return {token, code, token_hash}.
+
+    It opens at `now` for the days of an invite unless `expires_at` says otherwise. `closed` names a reason and
+    makes it a tombstone of `closed_at` (`now` by default). `created_by` is an account's id. `key` is the link key
+    of the server under test, for a server that runs with another key file than the tests do.
+    """
+    storage = Path(storage)
+    now = accounts.now().timestamp() if now is None else now
+    key = key or links.LinkKey(links.key_path(), storage)
+    with closing(sqlite3.connect(storage / "volleystat.sqlite3")) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        pool = db.execute("SELECT * FROM seat_pools WHERE id=?", (pool_id,)).fetchone()
+        token, code = links.create(
+            db, key, kind="TEAM_INVITE" if pool["kind"] == "TEAM" else "OPEN_MATCH", pool_id=pool_id,
+            team_id=pool["team_id"], match_id=pool["match_id"], created_by=created_by, now=now,
+            expires_at=now + links.INVITE_DAYS * 24 * 3600 if expires_at is None else expires_at)
+        token_hash = accounts.digest(token)
+        db.execute("UPDATE share_links SET signups=? WHERE token_hash=?", (signups, token_hash))
+        if closed is not None:
+            links.close(db, links.look_up(db, key, token, None), closed, now if closed_at is None else closed_at)
+    return {"token": token, "code": code, "token_hash": token_hash}
+
+
+def join_rows(storage, pool_id) -> list[dict]:
+    """The attempts of the pool in the order of its queue."""
+    return rows(Path(storage), "SELECT * FROM join_attempts WHERE pool_id=? ORDER BY queue_no", pool_id)
+
+
+# What server 0.11 added, children first.
+JOIN_TABLES = ("join_attempts", "link_signups", "share_links", "open_match_players", "open_matches")
+
+
+def drop_join_tables(db) -> None:
+    """Take away what server 0.11 added, to rebuild the storage of an earlier server. The view goes first: while
+    it names a table that is gone, SQLite refuses to drop a column of any table."""
+    db.execute("DROP VIEW pool_holders")
+    for table in JOIN_TABLES:
+        db.execute(f"DROP TABLE {table}")
+
 
 # Four rally spans inside the one-second synthetic clip.
 SPANS = ((100, 250), (300, 450), (500, 650), (700, 850))
@@ -199,10 +277,11 @@ class BlockingAnalyzer:
 
 
 @contextmanager
-def serve(storage, analyzer, start_worker=False, user=OWNER, **options):
+def serve(storage, analyzer, start_worker=False, user=OWNER, clock=None, join=None, **options):
     """A client over `storage`, signed in as `user`. Without the worker thread, tests step the queue
-    with run_pending(client)."""
-    with TestClient(create_app(storage, analyzer=analyzer, start_worker=start_worker), **options) as client:
+    with run_pending(client). `clock` (fake_clock) and `join` (JoinSettings) go to the app when a test gives them."""
+    given = {name: value for name, value in (("clock", clock), ("join", join)) if value is not None}
+    with TestClient(create_app(storage, analyzer=analyzer, start_worker=start_worker, **given), **options) as client:
         sign_in(client, storage, user)
         yield client
 

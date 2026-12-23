@@ -5,13 +5,18 @@ import logging
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable, Protocol
 
 from .errors import fail
+from .writerlock import Ticket, WriterLock
 
 log = logging.getLogger(__name__)
+
+# How long a transaction waits in SQLite's busy handler while another process (an operator command) writes.
+BUSY_SECONDS = 30.0
 
 # How long a deletion waits for a reader before it gives up emptying the write-ahead log: each
 # attempt waits CHECKPOINT_WAIT in SQLite's busy handler, CHECKPOINT_ATTEMPTS times, about 3 s in all.
@@ -309,6 +314,144 @@ CREATE TABLE IF NOT EXISTS pool_blocks (
   created_at TEXT NOT NULL,
   PRIMARY KEY (pool_id, user_id)
 );
+
+-- An open match: a match record that any account opens and that people join through its link
+CREATE TABLE IF NOT EXISTS open_matches (
+  match_id TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+  -- NULL once the organiser deleted their account. The match then has no organiser.
+  organiser_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  -- The player the organiser offered the role to or NULL. The player accepts or declines.
+  transfer_to_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  transfer_offered_at TEXT,
+  created_at TEXT NOT NULL,
+  -- When the organiser cancelled it.
+  cancelled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS open_matches_organiser ON open_matches(organiser_user_id);
+
+-- The players of an open match: the holders of its pool
+CREATE TABLE IF NOT EXISTS open_match_players (
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- STARTER or SUBSTITUTE
+  seat TEXT NOT NULL CHECK (seat IN ('STARTER', 'SUBSTITUTE')),
+  -- The jersey the player suggests. The organiser writes the roster.
+  jersey INTEGER,
+  -- A or B: the side the server proposed when the player joined. It never moves when others leave.
+  proposed_side TEXT NOT NULL CHECK (proposed_side IN ('A', 'B')),
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (match_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS open_match_players_user ON open_match_players(user_id);
+
+-- Every holder of every pool with its seat type. The join engine counts holders only through this view.
+CREATE VIEW IF NOT EXISTS pool_holders AS
+  SELECT p.id AS pool_id, m.user_id AS user_id, m.seat AS seat, m.joined_at AS joined_at
+    FROM seat_pools p JOIN memberships m ON m.team_id = p.team_id
+  UNION ALL
+  SELECT p.id, o.user_id, o.seat, o.joined_at
+    FROM seat_pools p JOIN open_match_players o ON o.match_id = p.match_id;
+
+-- A link a captain or an organiser shares: a team invite or an open match link or a match request.
+-- A closed link stays 30 days as a tombstone.
+CREATE TABLE IF NOT EXISTS share_links (
+  -- SHA-256 hex of the token. The token itself is never stored.
+  token_hash TEXT PRIMARY KEY,
+  -- HMAC-SHA256 hex of the normalized code under the link key. NULL once closed.
+  code_hmac TEXT UNIQUE,
+  -- The same HMAC once the link closed. Kept for the 30 days of the tombstone so a code can say why it no longer works.
+  closed_code_hmac TEXT,
+  -- TEAM_INVITE or OPEN_MATCH or MATCH_REQUEST
+  kind TEXT NOT NULL,
+  -- The pool a TEAM_INVITE or OPEN_MATCH link leads into. NULL for MATCH_REQUEST.
+  pool_id TEXT REFERENCES seat_pools(id) ON DELETE CASCADE,
+  -- The team that invites or that requests the match. NULL for OPEN_MATCH.
+  team_id TEXT REFERENCES teams(id) ON DELETE CASCADE,
+  -- The requested record of a MATCH_REQUEST or the record of an OPEN_MATCH. NULL for TEAM_INVITE.
+  match_id TEXT REFERENCES matches(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  -- Server clock in seconds since 1970
+  expires_at REAL NOT NULL,
+  -- Registrations this link opened
+  signups INTEGER NOT NULL DEFAULT 0,
+  -- The account that created the link. A registration through the link writes a link_signups row for it. NULL once the link closes or that account is deleted.
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  -- For a renewed or closed link or a cancelled open match the arrival of the request that closed it. Otherwise the time it closed.
+  closed_at REAL,
+  -- EXPIRED or RENEWED or CLOSED or FULL or USED or DECLINED or CANCELLED or PLAYED or ORGANISER_GONE
+  closed_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS share_links_creator ON share_links(created_by) WHERE created_by IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS share_links_one_join ON share_links(pool_id)
+  WHERE pool_id IS NOT NULL AND closed_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS share_links_one_request ON share_links(match_id)
+  WHERE kind = 'MATCH_REQUEST' AND closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS share_links_live_expiry ON share_links(expires_at)
+  WHERE pool_id IS NOT NULL AND closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS share_links_pool ON share_links(pool_id, closed_at) WHERE pool_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS share_links_closed ON share_links(closed_at) WHERE closed_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS share_links_closed_code ON share_links(closed_code_hmac) WHERE closed_code_hmac IS NOT NULL;
+
+-- One row per registration through a join link. The creator's sign-up limit counts these rows.
+-- Deleting a team or an open match leaves them. The minute sweep deletes a row 7 days after its time.
+CREATE TABLE IF NOT EXISTS link_signups (
+  -- The account that created the link. The row goes with that account.
+  creator_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- The account the registration opened. NULL once that account is deleted.
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  -- Server clock in seconds since 1970
+  at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS link_signups_creator ON link_signups(creator_id, at);
+CREATE INDEX IF NOT EXISTS link_signups_user ON link_signups(user_id) WHERE user_id IS NOT NULL;
+
+-- One person's try to get a seat of one pool through its join link (docs/API_V1.md section 10)
+CREATE TABLE IF NOT EXISTS join_attempts (
+  id TEXT PRIMARY KEY,
+  pool_id TEXT NOT NULL REFERENCES seat_pools(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- The token hash of the link the attempt came through. The link stays as a tombstone longer than the attempt.
+  link_hash TEXT NOT NULL,
+  -- WAITING or OFFERED or HOLDING while open. JOINED or REJECTED or EXPIRED or SKIPPED or DROPPED or LEFT or CLOSED once closed.
+  state TEXT NOT NULL,
+  -- NO_DECISION or TIME_UP for EXPIRED. FULL or LINK_RENEWED or LINK_CLOSED or LINK_EXPIRED or MATCH_CANCELLED
+  -- or MATCH_PLAYED or ORGANISER_GONE or LIMIT for CLOSED.
+  reason TEXT,
+  -- STARTER or SUBSTITUTE from the moment the attempt is OFFERED or HOLDING. It never changes after that. NULL while WAITING.
+  seat TEXT,
+  -- Place in the queue of the pool in the order the claims reached the server
+  queue_no INTEGER NOT NULL,
+  -- Every time below is server clock in seconds since 1970. arrived_at is the claim's arrival stamp.
+  arrived_at REAL NOT NULL,
+  -- The last heartbeat of a waiting person as the clock flushed it
+  seen_at REAL NOT NULL,
+  -- When the seat was offered or when pause recovery last moved the offer deadline
+  offered_at REAL,
+  offer_deadline REAL,
+  hold_started_at REAL,
+  expires_at REAL,
+  -- expires_at plus the 2 s grace. Only pause recovery moves it later.
+  grace_until REAL,
+  -- When the clock must look at this attempt again. NULL once closed.
+  due_at REAL,
+  closed_at REAL,
+  -- The first 16 hex characters of the hash of the session that created the attempt
+  opened_session TEXT NOT NULL,
+  -- 1 once a second session of the same person claimed the attempt
+  other_session INTEGER NOT NULL DEFAULT 0,
+  -- 1 once a TIMEOUT arrived while HOLDING
+  timeout_reported INTEGER NOT NULL DEFAULT 0,
+  -- The first 16 hex characters of the hash of the session that decided or left
+  decided_session TEXT,
+  -- The arrival of an ACCEPT that came after the attempt had closed
+  late_accept_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS join_attempts_one_open ON join_attempts(pool_id, user_id)
+  WHERE state IN ('WAITING', 'OFFERED', 'HOLDING');
+CREATE INDEX IF NOT EXISTS join_attempts_queue ON join_attempts(pool_id, state, queue_no);
+CREATE INDEX IF NOT EXISTS join_attempts_due ON join_attempts(due_at) WHERE due_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS join_attempts_user ON join_attempts(user_id, state);
+CREATE INDEX IF NOT EXISTS join_attempts_closed ON join_attempts(pool_id, closed_at) WHERE closed_at IS NOT NULL;
 """
 
 # Storage folders created by earlier previews lack the newer columns.
@@ -421,31 +564,93 @@ def migrate(db_path: Path) -> None:
         setup.close()
 
 
-def connector(db_path: Path):
-    """Return connect(write=False): one transaction per `with` block, committed on a clean exit."""
+class Connection(sqlite3.Connection):
+    """The connection of one transaction of the connector, with what has to happen once it committed."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Run in this order right after COMMIT, never after a rollback. What the server keeps in memory
+        # changes here only, so it never shows a state that is not in the file.
+        self.after_commit: list[Callable[[], None]] = []
+        # The pools whose join state this transaction changed and has not handed to the waiting polls yet.
+        self.changed_pools: set[str] = set()
+
+
+class Recovery(Protocol):
+    """What must be put right after a pause of the server before a write transaction may judge a deadline."""
+
+    def due(self) -> bool: ...
+    def run(self, db: Connection) -> None: ...
+    def done(self) -> None: ...
+
+
+class Connect:
+    """connect(write=False, ticket=None): one transaction per `with` block, committed on a clean exit.
+
+    A write transaction holds the writer lock from before its connection opens until after it is closed, so a
+    start that fails in any place still lets the next writer in. `ticket` is a place in the line that the caller
+    took with connect.lock.reserve(). A read takes no place and waits for nobody.
+    """
+
+    def __init__(self, db_path: Path, ticket_wait: float):
+        self._db_path = db_path
+        self.lock = WriterLock(ticket_wait)
+        self.recovery: Recovery | None = None
 
     @contextmanager
-    def connect(write: bool = False):
-        conn = sqlite3.connect(db_path, timeout=30, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        try:
-            # Also what makes the ON DELETE CASCADE clauses above take effect.
-            conn.execute("PRAGMA foreign_keys=ON")
-            # A deleted row is overwritten with zeros. Without this its text stays readable in the
-            # freed pages of the file, long after the server said the match was deleted.
-            conn.execute("PRAGMA secure_delete=ON")
-            # Readers take a snapshot and never wait for a writer (WAL).
-            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield conn
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-        finally:
-            conn.close()
+    def __call__(self, write: bool = False, ticket: Ticket | None = None):
+        with self.lock.held(ticket) if write else nullcontext():
+            conn = sqlite3.connect(self._db_path, timeout=BUSY_SECONDS, isolation_level=None, factory=Connection)
+            try:
+                conn.row_factory = sqlite3.Row
+                # Also what makes the ON DELETE CASCADE clauses above take effect.
+                conn.execute("PRAGMA foreign_keys=ON")
+                # A deleted row is overwritten with zeros. Without this its text stays readable in the
+                # freed pages of the file, long after the server said the match was deleted.
+                conn.execute("PRAGMA secure_delete=ON")
+                # Readers take a snapshot and never wait for a writer (WAL).
+                conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                if write:
+                    self._recover(conn)
+                yield conn
+                self._commit(conn)
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                conn.after_commit.clear()
+                conn.changed_pools.clear()
+                raise
+            finally:
+                conn.close()
 
-    return connect
+    def _recover(self, conn: Connection) -> None:
+        """Run a recovery that is due as a transaction of its own under the ticket of this writer.
+
+        It commits before the caller's block begins, so a refusal of the caller does not undo it. The check
+        stands behind BEGIN IMMEDIATE because the server can also pause while it waits for that lock.
+        """
+        while self.recovery is not None and self.recovery.due():
+            self.recovery.run(conn)
+            self._commit(conn)
+            self.recovery.done()
+            conn.execute("BEGIN IMMEDIATE")
+
+    @staticmethod
+    def _commit(conn: Connection) -> None:
+        conn.execute("COMMIT")
+        # The writer lock is still held, so the functions of two transactions run in the order of their commits.
+        while conn.after_commit:
+            follow_up = conn.after_commit.pop(0)
+            try:
+                follow_up()
+            except Exception:
+                # The rows are stored: the caller's request succeeded and must not hear otherwise.
+                log.exception("A step after the commit failed")
+
+
+def connector(db_path: Path, ticket_wait: float = 30.0) -> Connect:
+    """The transactions of one process on one database. `ticket_wait` is how long a writer waits for its turn."""
+    return Connect(db_path, ticket_wait)
 
 
 def empty_write_ahead_log(db_path: Path) -> None:

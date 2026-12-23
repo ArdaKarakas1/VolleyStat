@@ -24,6 +24,16 @@ def no_disk_floor(monkeypatch):
     monkeypatch.setenv("VOLLEYSTAT_DISK_FLOOR_GIB", "0")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def link_key_outside_the_storage(tmp_path_factory):
+    # Without a path of its own a test run would make a link key in the developer's configuration folder. The
+    # file never lies under a test's tmp_path: that is its storage folder, and the server refuses a key there.
+    # Session scope, because a server of a whole module starts before the fixtures of its first test.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("VOLLEYSTAT_LINK_KEY_FILE", str(tmp_path_factory.mktemp("link-key") / "link.key"))
+        yield
+
+
 @pytest.fixture
 def clock(monkeypatch):
     """A clock the test moves by hand. It starts at a fixed moment."""
@@ -39,6 +49,40 @@ def clock(monkeypatch):
             return state["now"]
 
     return Clock()
+
+
+class FakeClock:
+    """Both clocks of the server, moved by hand: hand it to serve(clock=) and to whatever takes a `clock`.
+
+    advance() moves the time and does nothing else. A test calls the beat, the clock's tick or a write itself,
+    so it says which of them comes first.
+    """
+
+    def __init__(self):
+        self._wall = datetime(2026, 11, 17, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+        self._monotonic = 1000.0
+
+    def time(self) -> float:
+        return self._wall
+
+    def monotonic(self) -> float:
+        return self._monotonic
+
+    def advance(self, seconds: float) -> None:
+        self._wall += seconds
+        self._monotonic += seconds
+
+    def set_back(self, seconds: float) -> None:
+        """The wall clock of the computer is set back. The monotonic clock never goes back."""
+        self._wall -= seconds
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    """A FakeClock that starts at 2026-11-17 12:00 UTC. The sessions read the same time through accounts.now."""
+    fake = FakeClock()
+    monkeypatch.setattr(accounts, "now", lambda: datetime.fromtimestamp(fake.time(), timezone.utc))
+    return fake
 
 
 @pytest.fixture

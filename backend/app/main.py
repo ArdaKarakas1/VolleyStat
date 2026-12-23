@@ -219,8 +219,9 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
             if start_worker:
                 # One server per storage folder (storagelock.py): a second one stops here, before its threads start.
                 storage_lock.acquire()
-                worker.start()
-                sweeper.start()
+                # In a worker thread: the sweep writes when it starts, and the event loop never waits for the writer lock.
+                await run_in_threadpool(worker.start)
+                await run_in_threadpool(sweeper.start)
             yield
         finally:
             hash_pool.close()
