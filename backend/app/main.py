@@ -260,7 +260,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     def health():
         info = analyzer.info if analyzer is not None else None
         return {"status": "ok", "mode": "local-dev",
-                # A mock or an unmeasured baseline is not a trained model.
+                # A mock or a baseline is not a trained model.
                 "ai": "configured" if info is not None and info.kind == MODEL else "not-configured",
                 "analyzer": {"id": info.id, "version": info.version, "kind": info.kind} if info is not None else None,
                 "mediaProbe": "available" if media.probe_available() else "unavailable",
