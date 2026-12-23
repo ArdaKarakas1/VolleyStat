@@ -3,6 +3,7 @@ package com.voleybolveveleybol.volleystat.ui.screens
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +65,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -132,6 +134,8 @@ fun FlowScaffold(
      */
     notices: (@Composable ColumnScope.() -> Unit)? = null,
     actions: (@Composable ColumnScope.() -> Unit)? = null,
+    /** Where the form stands. A screen that has news at its top passes its own and moves there. */
+    formScroll: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // The usual bar has room for two lines of the usual text. A title that needs a second line the bar has no room for, as
@@ -178,7 +182,7 @@ fun FlowScaffold(
         },
     ) { insets ->
         Column(
-            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+            Modifier.fillMaxSize().padding(insets).verticalScroll(formScroll).padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(Dimens.gapLarge),
             content = content,
         )
@@ -234,6 +238,8 @@ fun MatchCreateScreen(
         StatusChip(stringResource(R.string.match_rules), Tone.NEUTRAL)
     }
     if (pickingDate) {
+        // The dialog is 360 dp wide on every phone. On a narrower one it runs over both edges, so its last button keeps clear of the right one.
+        val beyondTheEdge = ((360 - LocalConfiguration.current.screenWidthDp) / 2).coerceAtLeast(0).dp
         val picker = rememberDatePickerState(initialSelectedDateMillis = LocalDate.parse(day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
         DatePickerDialog(
             onDismissRequest = { pickingDate = false },
@@ -241,10 +247,13 @@ fun MatchCreateScreen(
                 TextButton(onClick = {
                     picker.selectedDateMillis?.let { millis -> onEdit { it.copy(playedOn = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toString()) } }
                     pickingDate = false
-                }) { Text(stringResource(R.string.action_continue)) }
+                }, modifier = Modifier.padding(end = beyondTheEdge)) { Text(stringResource(R.string.action_continue)) }
             },
             dismissButton = { TextButton(onClick = { pickingDate = false }) { Text(stringResource(R.string.action_give_up)) } },
-        ) { DatePicker(picker) }
+        ) {
+            // A phone on its side has no height for a whole month. The dialog leaves the calendar what its buttons do not take, so the days scroll.
+            DatePicker(picker, Modifier.verticalScroll(rememberScrollState()))
+        }
     }
 }
 
@@ -300,7 +309,11 @@ fun MatchTeamsScreen(
         var newName by rememberSaveable { mutableStateOf("") }
         var failed by rememberSaveable { mutableStateOf(false) }
         ModalBottomSheet(onDismissRequest = { sheetFor = null }, containerColor = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.padding(horizontal = Dimens.screenPadding).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Every saved team has a row, so the sheet can be longer than the screen: the last rows and the field below them scroll.
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Dimens.screenPadding).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(stringResource(if (home) R.string.team_home else R.string.team_away), style = MaterialTheme.typography.titleLarge)
                 if (teams.isNotEmpty()) {
                     Text(stringResource(R.string.team_sheet_saved), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -327,7 +340,7 @@ fun MatchTeamsScreen(
     }
     if (rosterSheet) {
         ModalBottomSheet(onDismissRequest = { rosterSheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.padding(bottom = 24.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
                 Text(stringResource(R.string.match_rosters_pick), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp))
                 chosen.forEach { team -> ListRow(R.drawable.ic_apparel, team.name, null, onClick = { rosterSheet = false; onOpenRoster(team) }) }
             }
@@ -359,9 +372,10 @@ fun VideoSourceScreen(
             )
         },
     ) {
+        // A read that ends puts its video in the place of this one, so nobody goes on with this one meanwhile.
         if (existing != null) {
             VsCard(padding = PaddingValues(vertical = 4.dp)) {
-                ListRow(R.drawable.ic_smart_display, existing.fileName, stringResource(R.string.source_existing_action), onContinueExisting)
+                ListRow(R.drawable.ic_smart_display, existing.fileName, stringResource(R.string.source_existing_action), onContinueExisting, enabled = !reading)
             }
         }
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {

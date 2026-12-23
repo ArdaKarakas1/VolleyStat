@@ -1,0 +1,505 @@
+package com.voleybolveveleybol.volleystat.ui
+
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.WindowInsets
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import com.voleybolveveleybol.volleystat.AccountUi
+import com.voleybolveveleybol.volleystat.AnalysisUi
+import com.voleybolveveleybol.volleystat.CorrectionProblem
+import com.voleybolveveleybol.volleystat.JobLoad
+import com.voleybolveveleybol.volleystat.LegacyQuestion
+import com.voleybolveveleybol.volleystat.R
+import com.voleybolveveleybol.volleystat.RalliesLoad
+import com.voleybolveveleybol.volleystat.ReportLoad
+import com.voleybolveveleybol.volleystat.UnconfirmedDeletion
+import com.voleybolveveleybol.volleystat.model.AnalysisJob
+import com.voleybolveveleybol.volleystat.model.AnalysisSummary
+import com.voleybolveveleybol.volleystat.model.Coverage
+import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.MatchReport
+import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.PlayerLine
+import com.voleybolveveleybol.volleystat.model.Rally
+import com.voleybolveveleybol.volleystat.model.RallyList
+import com.voleybolveveleybol.volleystat.model.ReviewCard
+import com.voleybolveveleybol.volleystat.model.ReviewDeck
+import com.voleybolveveleybol.volleystat.model.SetScore
+import com.voleybolveveleybol.volleystat.model.StatValue
+import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.TeamStats
+import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.model.gapTarget
+import com.voleybolveveleybol.volleystat.model.rallyTarget
+import com.voleybolveveleybol.volleystat.part
+import com.voleybolveveleybol.volleystat.ui.screens.ClipPlaceholder
+import com.voleybolveveleybol.volleystat.ui.screens.ConfirmDialog
+import com.voleybolveveleybol.volleystat.ui.screens.LegacyScreen
+import com.voleybolveveleybol.volleystat.ui.screens.LoginScreen
+import com.voleybolveveleybol.volleystat.ui.screens.MatchCreateScreen
+import com.voleybolveveleybol.volleystat.ui.screens.MatchTeamsScreen
+import com.voleybolveveleybol.volleystat.ui.screens.PlayersScreen
+import com.voleybolveveleybol.volleystat.ui.screens.RallyEditorScreen
+import com.voleybolveveleybol.volleystat.ui.screens.RecordOverlay
+import com.voleybolveveleybol.volleystat.ui.screens.RecordUi
+import com.voleybolveveleybol.volleystat.ui.screens.RegisterScreen
+import com.voleybolveveleybol.volleystat.ui.screens.ReportScreen
+import com.voleybolveveleybol.volleystat.ui.screens.ReviewScreen
+import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * The older screens on a small phone and with large text. Each screen shows in an activity of its own, because a dialog and a
+ * sheet have a window of their own and take the text size from the phone. Every team, player and number here is invented.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
+class SmallScreenTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val context get() = ApplicationProvider.getApplicationContext<Context>()
+    private fun text(id: Int, vararg arguments: Any) = context.getString(id, *arguments)
+    private val density get() = context.resources.displayMetrics.density
+
+    /** A phone by its width and height in dp and by its text size. */
+    private data class Phone(val width: Int, val height: Int, val scale: Float)
+
+    private val smallest = Phone(320, 568, 1f)
+    private val large = Phone(320, 568, 1.5f)
+    private val largest = Phone(320, 568, 2f)
+    private val narrowLargest = Phone(360, 640, 2f)
+    private val usual = Phone(411, 891, 1f)
+
+    @After fun usualTextAgain() = RuntimeEnvironment.setFontScale(1f)
+
+    /** [content] on [phone]. A [keyboard] of 250 dp is one the test reports to the screen; no real one opens here. */
+    private fun on(phone: Phone, keyboard: Boolean = false, content: @Composable () -> Unit, check: () -> Unit) {
+        val side = if (phone.width > phone.height) "land" else "port"
+        RuntimeEnvironment.setQualifiers("+w${phone.width}dp-h${phone.height}dp-$side-xhdpi")
+        RuntimeEnvironment.setFontScale(phone.scale)
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    VolleyStatTheme(dark = false) {
+                        if (keyboard) DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(keyboardInsets())) { content() } else content()
+                    }
+                }
+            }
+            compose.waitForIdle()
+            check()
+        }
+    }
+
+    private fun keyboardInsets(): WindowInsetsCompat {
+        fun px(dp: Int) = Math.round(dp * density)
+        return WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, px(24), 0, 0))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, px(48)))
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, px(250)))
+            .setVisible(WindowInsetsCompat.Type.ime(), true)
+            .build()
+    }
+
+    // ----- What a test asks of a node -----
+
+    private fun scrollerOf(node: SemanticsNode): SemanticsNode? = generateSequence(node.parent) { it.parent }.firstOrNull { SemanticsProperties.VerticalScrollAxisRange in it.config }
+
+    /** Brings the node onto the screen where something scrolls. The part of it that shows then is as tall as the node itself. */
+    private fun reach(what: String, node: SemanticsNodeInteraction): SemanticsNode {
+        val before = node.fetchSemanticsNode(what)
+        // The calendar turns its pages sideways, so the part that scrolls up and down is asked by name.
+        scrollerOf(before)?.let { scroller -> scroll(scroller, before.positionInRoot.y - scroller.boundsInRoot.center.y + before.size.height / 2f) }
+        return node.fetchSemanticsNode(what).also {
+            assertTrue("$what shows ${it.boundsInRoot.height / density} dp of ${it.size.height / density}", it.size.height > 0 && it.boundsInRoot.height >= it.size.height - 1)
+        }
+    }
+
+    private fun scroll(scroller: SemanticsNode, by: Float) {
+        compose.onNode(SemanticsMatcher("the scrolling part") { it.id == scroller.id }, useUnmergedTree = true).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, by) }
+        compose.waitForIdle()
+    }
+
+    /** The height, in dp, of the scrolling part that holds the node. */
+    private fun roomAround(node: SemanticsNodeInteraction): Float = scrollerOf(node.fetchSemanticsNode())!!.boundsInRoot.height / density
+
+    private fun layoutOf(node: SemanticsNodeInteraction): TextLayoutResult {
+        val out = mutableListOf<TextLayoutResult>()
+        node.fetchSemanticsNode().config.getOrNull(SemanticsActions.GetTextLayoutResult)!!.action!!.invoke(out)
+        return out.single()
+    }
+
+    /** Every letter of the text has its place: no ellipsis, no line past the bottom and none past the side. */
+    private fun assertWhole(what: String, node: SemanticsNodeInteraction) {
+        val layout = layoutOf(node)
+        val lines = 0 until layout.lineCount
+        assertFalse("$what ends in an ellipsis after ${layout.lineCount} lines", lines.any { layout.isLineEllipsized(it) })
+        assertFalse("$what loses lines at the bottom", layout.didOverflowHeight)
+        lines.forEach { line ->
+            val wide = layout.getLineRight(line) - layout.getLineLeft(line)
+            assertTrue("$what is ${wide / density} dp wide in ${layout.size.width / density}", wide <= layout.size.width + 1)
+        }
+    }
+
+    private fun word(text: String) = compose.onNode(hasText(text), useUnmergedTree = true)
+    private fun button(text: String) = compose.onNode(hasClickAction() and hasText(text))
+
+    // ----- 04: the sheets -----
+
+    private val names = listOf("Kuzey Gençlik", "Güney Voleybol", "Batı Spor", "Doğu Spor", "Merkez Lisesi", "Okul Takımı", "Mahalle Takımı", "Yaz Ligi Takımı", "Kış Ligi Takımı", "Genç Kızlar")
+
+    private fun openWhole() {
+        val expandable = SemanticsMatcher("a sheet that opens further") { SemanticsActions.Expand in it.config }
+        if (compose.onAllNodes(expandable).fetchSemanticsNodes().isNotEmpty()) compose.onNode(expandable).performSemanticsAction(SemanticsActions.Expand)
+        compose.waitForIdle()
+    }
+
+    @Test fun theTeamSheetReachesItsLastTeamAndTheFieldForANewOne() {
+        // Five saved teams filled the smallest phone, ten the usual one. The field and its button came after them.
+        listOf(smallest to 6, largest to 3, usual to 10).forEach { (phone, count) ->
+            val teams = List(count) { Team("t$it", names[it]) }
+            var added: String? = null
+            on(phone, content = { MatchTeamsScreen(Draft(), teams, { _, team -> added = team.name }, { Team("new", it) }, {}, {}, {}) }) {
+                compose.onAllNodesWithText(text(R.string.match_team_pick)).onFirst().performClick()
+                openWhole()
+                reach("the last of $count teams on $phone", button(names[count - 1]))
+                reach("the field on $phone", compose.onNode(hasSetTextAction() and hasText(text(R.string.teams_new_label)))).let { field ->
+                    compose.onNode(SemanticsMatcher("the field") { it.id == field.id }).performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("Yeni Takım")) }
+                }
+                reach("the button on $phone", button(text(R.string.team_sheet_add)))
+                button(text(R.string.team_sheet_add)).performClick()
+                compose.waitForIdle()
+                assertEquals("on $phone", "Yeni Takım", added)
+            }
+        }
+    }
+
+    @Test fun theRosterSheetReachesBothTeamsInHalfAScreen() {
+        // The app shares the screen with another one.
+        val teams = listOf(Team("t1", "Kuzey Gençlik ve Spor Kulübü Kadın Takımı"), Team("t2", "Güney Mahallesi Voleybol Gönüllüleri"))
+        var opened: String? = null
+        val draft = Draft(homeTeam = teams[0].name, awayTeam = teams[1].name, homeTeamId = "t1", awayTeamId = "t2")
+        on(Phone(320, 300, 2f), content = { MatchTeamsScreen(draft, teams, { _, _ -> }, { null }, { opened = it.name }, {}, {}) }) {
+            button(text(R.string.match_rosters_action)).performScrollTo().performClick()
+            openWhole()
+            val last = compose.onAllNodes(hasClickAction() and hasText(teams[1].name)).onLast()
+            reach("the second team", last)
+            last.performClick()
+            compose.waitForIdle()
+            assertEquals(teams[1].name, opened)
+        }
+    }
+
+    // ----- 03: the date -----
+
+    @Test fun theDateCanBeSavedOnASmallPhoneAndOnItsSide() {
+        listOf(Phone(568, 320, 1f), Phone(891, 411, 1f), smallest, largest).forEach { phone ->
+            var saved: Draft? = null
+            on(phone, content = { MatchCreateScreen(Draft(), "2026-08-12", { edit -> saved = edit(Draft()) }, {}, {}) }) {
+                compose.onNode(hasClickAction() and hasText(text(R.string.match_date), substring = true)).performScrollTo().performClick()
+                compose.waitForIdle()
+                // August 2026 needs six weeks, the tallest month there is. The calendar names a day in the language of the phone, which is English here.
+                val last = compose.onNode(hasClickAction() and hasText("August 31, 2026", substring = true))
+                reach("the last day on $phone", last)
+                last.performClick()
+                val save = compose.onAllNodes(hasClickAction() and hasText(text(R.string.action_continue))).onLast()
+                val seen = reach("the button of the dialog on $phone", save)
+                assertTrue("the button of the dialog on $phone ends at ${seen.boundsInRoot.right / density}", seen.boundsInRoot.right <= phone.width * density)
+                save.performClick()
+                compose.waitForIdle()
+                assertEquals("on $phone", "2026-08-31", saved?.playedOn)
+            }
+        }
+    }
+
+    @Test fun theYearsOfTheCalendarOpenOnItsSide() = on(Phone(568, 320, 1f), content = { MatchCreateScreen(Draft(), "2026-08-12", {}, {}, {}) }) {
+        compose.onNode(hasClickAction() and hasText(text(R.string.match_date), substring = true)).performScrollTo().performClick()
+        // The years are a list that scrolls by itself, inside the calendar that scrolls too.
+        compose.onNode(hasClickAction() and hasText("August 2026")).performClick()
+        compose.onNode(hasClickAction() and hasText("2027", substring = true)).performClick()
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodes(hasText("August 2027")).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    // ----- 06: the record screen -----
+
+    private val low = RecordUi(freeBytes = 1_200_000_000)
+    @Composable private fun Overlay(ui: RecordUi, onStart: () -> Unit = {}, onStop: () -> Unit = {}) = RecordOverlay(ui, onStart, onStop, {}, {}, {}) { Box(Modifier.fillMaxSize()) }
+
+    @Test fun noMessageTakesTheRoomOfTheRecordButton() {
+        val states = mapOf(
+            "ready" to RecordUi(freeBytes = 40_000_000_000), "low space" to low, "stopped by itself" to low.copy(failed = true),
+            "no camera" to low.copy(cameraUnavailable = true), "running" to low.copy(recording = true, elapsedMs = 5_400_000),
+        )
+        listOf(smallest, large, largest, narrowLargest, Phone(568, 320, 1f), Phone(568, 320, 2f)).forEach { phone ->
+            states.forEach { (name, ui) ->
+                on(phone, content = { Overlay(ui) }) {
+                    val label = text(if (ui.recording) R.string.record_stop else R.string.record_start)
+                    val button = compose.onNode(hasClickAction() and hasContentDescription(label)).fetchSemanticsNode()
+                    assertEquals("the height of the button, $name on $phone", 80f, button.boundsInRoot.height / density, 0.5f)
+                    assertEquals("the width of the button, $name on $phone", 80f, button.boundsInRoot.width / density, 0.5f)
+                }
+            }
+        }
+    }
+
+    @Test fun everyMessageOfTheRecordScreenCanBeReadToItsEnd() {
+        listOf(largest, narrowLargest, Phone(568, 320, 1.5f), Phone(568, 320, 2f)).forEach { phone ->
+            on(phone, content = { Overlay(low.copy(failed = true)) }) {
+                reach("the error on $phone", word(text(R.string.record_error)))
+                reach("the space that is left on $phone", compose.onNode(hasText(text(R.string.record_free_space, "").trim(), substring = true), useUnmergedTree = true))
+            }
+        }
+    }
+
+    // ----- 12: the range editor -----
+
+    private val video = LocalVideo("/data/kayit.mp4", VideoSource.CAMERA, "kayit.mp4", 1_000, "video/mp4", 60_000, 1920, 1080, null)
+    private fun match(home: String = "Kuzey Gençlik", away: String = "Güney Voleybol") = MatchRecord("m1", home, away, 1L, video)
+    private val job = AnalysisJob("j1", "v1", AnalysisSummary.NEEDS_REVIEW, null, null, null, "demo", "MOCK", true, null, 3, 3, 3)
+    private val rallies = RallyList(
+        listOf(rally(1, 2_000, 9_000), rally(2, 15_000, 24_000), rally(3, 40_000, 49_000)),
+        version = 7, confirmed = false, videoDurationMs = 60_000, matches = listOf(part(SetScore(1, 0, 0, false))),
+    )
+    private fun rally(sequence: Int, startMs: Long, endMs: Long) = Rally("r$sequence", sequence, startMs, endMs, true, Rally.PROPOSED, null, null)
+    private val quiet = AnalysisUi("m1", JobLoad.READY, job, rallies = rallies, ralliesLoad = RalliesLoad.READY)
+
+    private var analysis by mutableStateOf(quiet)
+    private val bar get() = compose.onNode(hasContentDescription(text(R.string.editor_seek)))
+
+    @Test fun aRefusedCorrectionLeavesTheRangeEditorItsForm() {
+        val editors = mapOf("a rally" to rallyTarget(rallies, "r2")!!, "a pause" to gapTarget(rallies, 24_000)!!)
+        editors.forEach { (name, target) ->
+            listOf(large, largest, narrowLargest, Phone(891, 411, 1f)).forEach { phone ->
+                analysis = quiet
+                on(phone, content = { RallyEditorScreen(target, analysis, FakeControl(20_000).video, { _, _ -> }, {}, {}, { _, _ -> }, {}, onChooseWinner = {}) }) {
+                    val room = roomAround(bar)
+                    // The user stands at the end of the form when the answer comes.
+                    scroll(scrollerOf(bar.fetchSemanticsNode())!!, 9_999f)
+                    listOf(
+                        quiet.copy(correcting = true) to text(R.string.correction_sending),
+                        quiet.copy(correctionProblem = CorrectionProblem.STALE) to text(R.string.correction_stale),
+                        quiet.copy(correctionProblem = CorrectionProblem.UNREACHABLE) to text(R.string.correction_unreachable),
+                    ).forEach { (state, words) ->
+                        analysis = state
+                        compose.waitForIdle()
+                        assertEquals("the form of $name on $phone keeps its height next to '$words'", room, roomAround(bar), 1f)
+                        val line = word(words).fetchSemanticsNode()
+                        assertTrue("'$words' starts on the screen, $name on $phone", line.boundsInRoot.height > 0 && line.boundsInRoot.top >= line.positionInRoot.y - 1)
+                    }
+                    reach("the bar on $phone", bar)
+                }
+            }
+        }
+    }
+
+    /** The user reads why the server refused, scrolls to the step button and taps it as often as the moment needs. */
+    @Test fun afterARefusalTheControlsOfTheRangeEditorStayUnderTheFinger() {
+        // On the first four the refusal opens the form. On the others it stands above the buttons and the form has to scroll.
+        listOf(large, largest, Phone(360, 640, 1.5f), Phone(891, 411, 1f), smallest, Phone(360, 640, 1f), Phone(411, 731, 1f)).forEach { phone ->
+            listOf(CorrectionProblem.UNREACHABLE, CorrectionProblem.OVERLAP, CorrectionProblem.STALE).forEach { problem ->
+                analysis = quiet
+                val control = FakeControl(20_000)
+                val clear = { analysis = analysis.copy(correctionProblem = null) }
+                on(phone, content = { RallyEditorScreen(rallyTarget(rallies, "r2")!!, analysis, control.video, { _, _ -> }, {}, {}, { _, _ -> }, {}, onProblemSeen = clear) }) {
+                    analysis = quiet.copy(correctionProblem = problem, overlapsRally = 3)
+                    compose.waitForIdle()
+                    val step = button(text(R.string.editor_back_02))
+                    val place = reach("the step button on $phone", step).boundsInRoot
+                    repeat(3) { tap ->
+                        compose.onRoot().performTouchInput { click(place.center) }
+                        compose.waitForIdle()
+                        assertEquals("the step button after tap ${tap + 1}, $problem on $phone", place, step.fetchSemanticsNode().boundsInRoot)
+                    }
+                    assertEquals("each tap moved the picture, $problem on $phone", 19_400L, control.positionMs)
+                    // The bar starts a drag, which is the other way to move the picture.
+                    val drag = reach("the bar on $phone", bar).boundsInRoot
+                    bar.performSemanticsAction(SemanticsActions.SetProgress) { it(5_000f) }
+                    compose.waitForIdle()
+                    assertEquals("the bar under the finger, $problem on $phone", drag, bar.fetchSemanticsNode().boundsInRoot)
+                }
+            }
+        }
+    }
+
+    @Test fun withRoomForItTheRefusalStaysAboveTheButtons() {
+        listOf(smallest, usual).forEach { phone ->
+            analysis = quiet.copy(correctionProblem = CorrectionProblem.OVERLAP, overlapsRally = 3)
+            on(phone, content = { RallyEditorScreen(rallyTarget(rallies, "r2")!!, analysis, FakeControl(20_000).video, { _, _ -> }, {}, {}, { _, _ -> }, {}) }) {
+                val line = word(text(R.string.correction_overlap, 3))
+                assertEquals("on $phone nothing scrolls the line away", null, scrollerOf(line.fetchSemanticsNode()))
+                assertTrue("on $phone the form keeps a third of the screen", roomAround(bar) >= phone.height / 3f)
+            }
+        }
+    }
+
+    @Test fun theStepButtonsNameTheirUnitWithTheLargestText() = on(
+        largest, content = { RallyEditorScreen(rallyTarget(rallies, "r2")!!, quiet, FakeControl(20_000).video, { _, _ -> }, {}, {}, { _, _ -> }, {}) },
+    ) {
+        listOf(R.string.editor_back_1, R.string.editor_back_02, R.string.editor_forward_02, R.string.editor_forward_1).forEach { assertWhole(text(it), word(text(it))) }
+    }
+
+    // ----- Dialogs -----
+
+    @Test fun theQuestionBeforeAMatchLeavesThePhoneOrTwoRalliesMergeCanBeReadToItsEnd() {
+        val removal = Triple(text(R.string.remove_from_phone_title), text(R.string.remove_from_phone_body), text(R.string.action_remove_from_phone))
+        // The merge that names every effect it has.
+        val effects = listOf(text(R.string.merge_body, 2, 3), text(R.string.merge_body_previous_answer, 2), text(R.string.merge_body_reopens, 3))
+        val merge = Triple(text(R.string.merge_title), effects.joinToString(" "), text(R.string.merge_confirm))
+        listOf(removal, merge).forEach { (title, body, confirm) ->
+            on(largest, content = { ConfirmDialog(title, body, confirm, {}, {}) }) {
+                assertWhole("the body of '$title'", word(body))
+                assertReachesItsEnd("the body of '$title'", word(body))
+            }
+        }
+    }
+
+    @Test fun theQuestionBeforeThePhonesDataGoesCanBeReadToItsEnd() {
+        val label = text(R.string.action_delete_from_phone)
+        val body = text(R.string.delete_from_phone_body, "deneme")
+        listOf(large, largest, narrowLargest).forEach { phone ->
+            on(phone, content = { LoginScreen(AccountUi(unconfirmedDeletion = UnconfirmedDeletion("user-1", "deneme")), { _, _ -> }, {}) }) {
+                button(label).performScrollTo().performClick()
+                compose.waitForIdle()
+                assertWhole("the body on $phone", word(body))
+                assertReachesItsEnd("the body on $phone", word(body))
+            }
+        }
+    }
+
+    /** The text is taller than the dialog leaves it, and it scrolls by all that does not show. */
+    private fun assertReachesItsEnd(what: String, node: SemanticsNodeInteraction) {
+        val hidden = layoutOf(node).size.height - node.fetchSemanticsNode().boundsInRoot.height
+        assertTrue("$what does not fit, or this test shows nothing", hidden > 1)
+        scroll(node.fetchSemanticsNode(), 9_999f)
+        assertEquals("$what shows its last line", hidden, node.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 1f)
+    }
+
+    // ----- 08: the winner -----
+
+    @Test fun twoTeamsThatDifferInTheirLastLetterReadDifferently() {
+        val home = "Karşıyaka Gençlik A"
+        val away = "Karşıyaka Gençlik B"
+        val card = ReviewCard("c1", "r1", 1, ReviewCard.RALLY_WINNER, "SCORE", 2_000, 9_000, null, listOf(ReviewCard.HOME, ReviewCard.AWAY, ReviewCard.NOT_A_RALLY, ReviewCard.UNSURE), "OPEN", null, 1)
+        listOf(smallest, large, largest, narrowLargest, usual.copy(scale = 2f)).forEach { phone ->
+            on(phone, content = { ReviewScreen(match(home, away), AnalysisUi("m1", JobLoad.READY, job, ReviewDeck(listOf(card), 0, 1)), emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }) {
+                listOf(home, away, text(R.string.review_not_a_rally), text(R.string.review_unsure)).forEach { assertWhole("'$it' on $phone", word(it)) }
+            }
+        }
+    }
+
+    // ----- 09 and 10: the report -----
+
+    private val stats = TeamStats(StatValue(9, "PARTIAL"), StatValue(4, "PARTIAL"), StatValue(1, "PARTIAL"), StatValue(1, "PARTIAL"), StatValue(null, "UNKNOWN"))
+    private val report = MatchReport(
+        "j1", "demo", "MOCK", mock = true, verificationStatus = "PARTIALLY_VERIFIED", ralliesProposed = 18, ralliesVerified = 13, ralliesRejected = 1, ralliesUnresolved = 1, ralliesOpen = 3,
+        scoreStatus = "PARTIAL", matches = listOf(part(SetScore(1, 7, 6, false))), scoreStoppedAtRally = 14, ralliesMayBeMissing = true, home = stats, away = stats,
+        players = listOf(PlayerLine(true, 7, 6, 5, 1, 0)), unattributedHome = 1, unattributedAway = 2, coverage = listOf(Coverage("RALLY_WINNER", 18, 13)), rules = MatchRules.FIVB, corrections = 0, ralliesUserCreated = 0,
+    )
+
+    @Test fun theReportSaysThatTheScoreIsPartialWithLargeText() {
+        listOf(large, largest, narrowLargest).forEach { phone ->
+            on(phone, content = { ReportScreen(match(), ReportLoad.READY, report, {}, {}, {}, {}, {}) }) {
+                listOf(R.string.report_verification_partial, R.string.report_score_partial).map { text(it) }.forEach { chip ->
+                    reach("'$chip' on $phone", word(chip))
+                    assertWhole("'$chip' on $phone", word(chip))
+                }
+            }
+        }
+    }
+
+    @Test fun theColumnsOfThePlayerTableKeepTheirNamesWithTheLargestText() {
+        listOf(largest, narrowLargest).forEach { phone ->
+            on(phone, content = { PlayersScreen(match(), report, emptyList(), emptyList()) {} }) {
+                listOf(R.string.players_col_attack, R.string.players_col_block, R.string.players_col_serve, R.string.players_col_dig, R.string.players_col_points).map { text(it) }.forEach { column ->
+                    assertWhole("'$column' on $phone", compose.onAllNodes(hasText(column), useUnmergedTree = true).onFirst())
+                }
+            }
+        }
+    }
+
+    // ----- The account screens -----
+
+    @Test fun aMoveThatWasNotSavedLeavesTheQuestionItsRoom() {
+        val question = LegacyQuestion(List(8) { "Hazırlık Maçı $it" }, teams = 2, recordings = 3, draft = true)
+        var failed by mutableStateOf(false)
+        listOf(large, largest).forEach { phone ->
+            failed = false
+            on(phone, content = { LegacyScreen(question, saveFailed = failed, moving = false) {} }) {
+                val note = word(text(R.string.legacy_keep_note))
+                val room = roomAround(note)
+                note.performScrollTo()
+                failed = true
+                compose.waitForIdle()
+                assertEquals("the room for the question on $phone", room, roomAround(note), 1f)
+                val line = word(text(R.string.store_save_failed)).fetchSemanticsNode()
+                assertTrue("the failure starts on the screen, $phone", line.boundsInRoot.height > 0 && line.boundsInRoot.top >= line.positionInRoot.y - 1)
+            }
+        }
+    }
+
+    @Test fun onASmallPhoneTheKeyboardLeavesTheFieldsTheRoomOfTheSecondButton() {
+        val login: @Composable () -> Unit = { LoginScreen(AccountUi(), { _, _ -> }, {}) }
+        val register: @Composable () -> Unit = { RegisterScreen(AccountUi(), { _, _, _, _ -> }, {}, {}) }
+        listOf(Triple(login, R.string.action_login, R.string.action_create_account), Triple(register, R.string.action_create_account, R.string.action_have_account)).forEach { (screen, first, second) ->
+            val field = hasSetTextAction() and hasText(text(R.string.field_password))
+            listOf(smallest, largest).forEach { phone ->
+                on(phone, keyboard = true, content = screen) {
+                    val room = roomAround(compose.onNode(field))
+                    assertTrue("the form of ${text(first)} on $phone keeps $room dp", room >= 150)
+                    reach("${text(first)} on $phone", button(text(first)))
+                }
+                // Without a keyboard both ways on are there.
+                on(phone, content = screen) { listOf(first, second).forEach { reach("${text(it)} on $phone", button(text(it))) } }
+            }
+            // A phone with room for both keeps both, so nothing moves while the user types.
+            on(usual, keyboard = true, content = screen) { listOf(first, second).forEach { reach("${text(it)} on $usual", button(text(it))) } }
+        }
+    }
+}
