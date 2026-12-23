@@ -815,6 +815,21 @@ def test_the_spared_hold_closes_when_no_decision_came(bench):
     assert bench.state("P7") == "CLOSED/LINK_RENEWED SUBSTITUTE"
 
 
+def test_an_attempt_whose_own_time_ended_says_so_and_not_that_its_link_ended(bench):
+    """Both ends can lie before the same step of the clock. Whoever was too late reads that, and only a person who still
+    had time reads that the link ended."""
+    bench.team(starters=5, substitutes=1, link=False, people=("P6", "P7", "P8", "P9", "P10"))
+    bench.new_link(seconds=5.0)
+    for who in ("P6", "P7", "P8", "P9", "P10"):
+        bench.claim(who)
+    bench.decide("P7", "REJECT")
+    people = ("P6", "P8", "P9", "P10")
+    assert bench.states(*people) == ["HOLDING STARTER", "OFFERED SUBSTITUTE", "WAITING", "WAITING"]
+    bench.t = 40.0
+    assert bench.tick(seen={"P10": 39.0})
+    assert bench.states(*people) == ["EXPIRED/NO_DECISION STARTER", "SKIPPED SUBSTITUTE", "DROPPED", "CLOSED/LINK_EXPIRED"]
+
+
 def test_a_link_that_closed_as_full_takes_nobody_out(bench):
     """The end of the queue does that. Whoever holds a seat at that moment keeps it."""
     last_seat(bench, "P8")

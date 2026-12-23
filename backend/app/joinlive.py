@@ -62,18 +62,23 @@ ATTEMPT_PATH = re.compile(r"^/v1/join-attempts/([^/]{1,64})(?:/(ack|decision))?$
 class _Session:
     user_id: str
     ends_at: float
+    # When the database showed it, on both clocks.
     read_at: float
+    read_monotonic: float
 
 
 class SessionCache:
     """Whose session a token hash is, so that a poll reads no database. Times are seconds since 1970.
 
     Only the polls read it. Every other route reads the session in the database. An entry is trusted for `seconds`:
-    a session that the operator ended from another process stops its polls after that time at the latest.
+    a session that the operator ended from another process stops its polls after that time at the latest. `monotonic`
+    is the clock that nobody sets.
     """
 
-    def __init__(self, seconds: float = 60.0, lock: threading.Lock | None = None):
+    def __init__(self, seconds: float = 60.0, lock: threading.Lock | None = None,
+                 monotonic: Callable[[], float] = time.monotonic):
         self._seconds = seconds
+        self._monotonic = monotonic
         self._lock = threading.Lock() if lock is None else lock
         self._entries: dict[str, _Session] = {}
         self._generation = 0
@@ -99,7 +104,7 @@ class SessionCache:
         evicted since: a read that began before a logout must not bring the session back."""
         with self._lock:
             if generation is None or generation == self._generation:
-                self._entries[token_hash] = _Session(user_id, ends_at, now)
+                self._entries[token_hash] = _Session(user_id, ends_at, now, self._monotonic())
 
     def evict(self, token_hash: str) -> None:
         with self._lock:
@@ -120,8 +125,10 @@ class SessionCache:
                              if self._trusted(entry, now)}
 
     def _trusted(self, entry: _Session, now: float) -> bool:
-        # The distance counts both ways: a wall clock that was set back must not lengthen the trust.
-        return abs(now - entry.read_at) < self._seconds and now < entry.ends_at
+        # Both clocks have to agree that the entry is young. The wall clock can be set back and then shows the same
+        # minute twice, and the monotonic one stands still while the computer sleeps.
+        return (abs(now - entry.read_at) < self._seconds
+                and self._monotonic() - entry.read_monotonic < self._seconds and now < entry.ends_at)
 
 
 # --- the arrival of a request ---------------------------------------------------------------------------
@@ -213,7 +220,7 @@ class JoinQueue:
         self.settings = settings
         self.clock = clock
         self._lock = threading.Lock()
-        self.sessions = SessionCache(settings.session_seconds, self._lock)
+        self.sessions = SessionCache(settings.session_seconds, self._lock, clock.monotonic)
         self._join_threads: anyio.lowlevel.RunVar[anyio.CapacityLimiter] = anyio.lowlevel.RunVar("join threads")
         # The acks and decisions in flight: entry -> (attempt id, arrival). A second request on an attempt has its
         # own entry, so the end of the first one leaves it protected.

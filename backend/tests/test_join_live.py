@@ -8,10 +8,11 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import selectors
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import anyio.to_thread
 import pytest
@@ -40,7 +41,7 @@ class FakeEngine:
         # Pools that the next settle changes, and what the clock finds due.
         self.stale: set[str] = set()
         self.due: list[str] = []
-        self.settled, self.recoveries, self.flushes = [], [], []
+        self.settled, self.recoveries, self.flushes, self.kept = [], [], [], []
         self.open_pools: list[str] = []
         # Called in the middle of a recovery, of a flush and of a settle.
         self.during_recovery = self.during_flush = self.after_flush = self.during_settle = lambda: None
@@ -56,6 +57,7 @@ class FakeEngine:
         return True
 
     def snapshot(self, db, pool_id, now, keep_closed=600.0, include=None):
+        self.kept.append(keep_closed)
         pool = db.execute("SELECT p.*, (SELECT user_id FROM memberships m WHERE m.team_id = p.team_id AND"
                           " role='CAPTAIN') AS captain FROM seat_pools p WHERE id=?", (pool_id,)).fetchone()
         if pool is None:
@@ -408,6 +410,15 @@ def test_every_change_of_a_pool_moves_its_version_and_shows_after_the_commit(wor
         assert world.queue.finish(db, pool_id, world.queue.moment()) is None
 
 
+def test_a_pool_shows_closed_attempts_as_long_as_the_settings_say(make_world):
+    world = make_world(keep_closed=60.0)
+    world.pool(attempt("a1", state="LEFT", closed_at=world.clock.time()))
+    assert world.engine.kept == [60.0]
+    world.clock.advance(60)
+    world.queue.tick()
+    assert world.queue.attempt("a1") is None
+
+
 def test_a_snapshot_is_replaced_only_by_a_higher_version(world):
     pool_id = world.pool(attempt("a1"), attempt("a2", queue_no=2))
     second = world.show(pool_id, attempt("a1"))
@@ -555,6 +566,44 @@ def test_a_wait_ends_after_its_seconds(world, make_world):
     poll(make_world(poll_wait=0.05), wait=3600)
 
 
+def loop_that_skips_waits():
+    """An event loop whose time jumps to the next timer, so a wait of 15 s has its exact length and takes no time."""
+    selector = selectors.DefaultSelector()
+    select, skipped = selector.select, [0.0]
+
+    def jump(timeout=None):
+        skipped[0] += timeout or 0.0
+        return select(0)
+
+    selector.select = jump
+    loop = asyncio.SelectorEventLoop(selector)
+    now = loop.time
+    loop.time = lambda: now() + skipped[0]
+    return loop
+
+
+def test_a_waiting_poll_looks_when_something_happened_and_ends_in_time(world):
+    """Hundreds of polls can wait at once. One that looked again and again would cost the server its processor."""
+    pool_id = world.pool(attempt("a1"))
+    looks = []
+
+    def tag(snapshot):
+        looks.append(snapshot.version)
+        return view_of("a1")(snapshot)
+
+    async def scene():
+        known, loop = view_of("a1")(world.queue.known(pool_id)), asyncio.get_running_loop()
+        for wait, lasts in ((15.0, 15.0), (2.0, 2.0), (3600.0, SETTINGS.poll_wait)):
+            looks.clear()
+            began = loop.time()
+            assert await world.watch(pool_id, "a1", known_tag=known, wait=wait, tag=tag) == (world.queue.known(pool_id), False)
+            assert loop.time() - began == pytest.approx(lasts, abs=0.1)
+            # Once before the wait and once in it. A timer that comes a hair early may bring one more.
+            assert len(looks) <= 3
+
+    asyncio.run(scene(), loop_factory=loop_that_skips_waits)
+
+
 def test_a_poll_answers_when_its_pool_goes_or_its_view_ends(world):
     first, second = world.pool(attempt("a1")), world.pool(attempt("a2"))
 
@@ -627,6 +676,48 @@ def test_each_cap_answers_at_once_and_still_counts_the_heartbeat(make_world, lim
         await asyncio.gather(newer, third, return_exceptions=True)
 
     asyncio.run(scene())
+
+
+def test_the_polls_of_other_pools_take_no_place_of_a_pool(make_world):
+    """Two teams fill their queues at the same time. The first person who waits for a third one still waits."""
+    world = make_world(polls_above_seats=-10)  # Two polls for a pool of 12 seats.
+    full = [world.pool(*(attempt(f"{team}{n}", queue_no=n) for n in (1, 2))) for team in ("a", "b")]
+    third = world.pool(attempt("c1"))
+
+    async def scene():
+        waiting = await asleep(world, *(world.watch(pool_id, f"{team}{n}") for pool_id, team in zip(full, "ab") for n in (1, 2)))
+        waiting += await asleep(world, world.watch(third, "c1"))
+        world.queue._answer_all()
+        assert [limited for _snapshot, limited in await asyncio.wait_for(asyncio.gather(*waiting), 5)] == [False] * 5
+
+    asyncio.run(scene())
+
+
+def test_a_change_wakes_every_poll_on_the_event_loop_it_sleeps_on(world):
+    """An event of one loop must not be set from another one. A loop that is closed has nobody left to wake, and it
+    keeps the change from nobody else."""
+    pool_id = world.pool(attempt("a1"))
+    woken = []
+
+    class Changed:
+        def set(self):
+            woken.append(asyncio.get_running_loop())
+
+    loops = [asyncio.new_event_loop() for _ in range(3)]
+    try:
+        for name, loop in enumerate(loops):
+            poll = joinlive._Poll(pool_id, f"user {name}", ("a1", f"phone {name}"), loop)
+            poll.changed = Changed()
+            world.queue._polls[poll.key] = poll
+        loops[0].close()
+        published = world.queue.known(pool_id)
+        world.queue.publish(dataclasses.replace(published, version=published.version + 1))
+        for loop in loops[1:]:
+            loop.run_until_complete(asyncio.sleep(0))
+        assert woken == loops[1:]
+    finally:
+        for loop in loops:
+            loop.close()
 
 
 def test_no_change_is_lost_while_the_polls_come_and_go(world):
@@ -783,6 +874,24 @@ def test_a_heartbeat_leaves_memory_only_after_the_commit(world):
     assert len(engine.flushes) == written
 
 
+def test_a_heartbeat_that_comes_while_the_clock_waits_for_its_turn_is_written_with_the_others(world):
+    """Another writer holds the lock for a while. What the clock writes afterwards is as new as its transaction."""
+    connect, late = world.queue.connect, world.clock.time() + 5
+
+    @contextmanager
+    def after_a_while(write=False, ticket=None):
+        if write:
+            world.clock.advance(5)
+            world.queue.heartbeat("a1", world.clock.time())
+        with connect(write=write, ticket=ticket) as db:
+            yield db
+
+    world.queue.heartbeat("a1", world.clock.time())
+    world.queue.connect = after_a_while
+    world.queue.tick()
+    assert world.engine.flushes == [({"a1": late}, SETTINGS.heartbeat)] and world.queue.moment().seen == {}
+
+
 # --- the clock ----------------------------------------------------------------------------------------------
 
 def test_the_clock_settles_the_due_pools_and_one_failure_stops_no_other(world, caplog):
@@ -835,6 +944,34 @@ def test_the_clock_and_the_beat_run_until_the_stop(make_world, monkeypatch):
     asyncio.run(asyncio.wait_for(scene(), 20))
     assert set(ticks) == {joinlive.THREAD_NAME}
     assert joinlive.THREAD_NAME not in {thread.name for thread in threading.enumerate()}
+
+
+def test_the_stop_waits_for_the_step_that_the_clock_is_in(make_world, monkeypatch):
+    """Whoever stopped the server may take its storage away next. No step of the clock still writes there then."""
+    world = make_world(tick=0.001)
+    inside, go_on, steps = threading.Event(), threading.Event(), []
+
+    def slow(db, now):
+        inside.set()
+        go_on.wait(10)
+        steps.append("done")
+        return []
+
+    monkeypatch.setattr(seats, "due_pools", slow)
+
+    async def scene():
+        await world.queue.start()
+        assert await asyncio.to_thread(inside.wait, 10)
+        stopping = asyncio.ensure_future(world.queue.stop())
+        try:
+            await turns(50)
+            assert not stopping.done()
+        finally:
+            go_on.set()
+        await asyncio.wait_for(stopping, 10)
+        assert steps == ["done"]
+
+    asyncio.run(scene())
 
 
 def test_a_step_of_the_beat_that_fails_does_not_end_it(make_world, monkeypatch, caplog):
@@ -1073,6 +1210,27 @@ def test_three_quiet_seconds_answer_every_poll_and_three_more_start_a_silence(wo
         queue.arrive(None, None)
         world.engine.during_recovery = lambda: queue.arrive(None, None)
         assert not (await asyncio.to_thread(world.moment)).silent and len(world.engine.recoveries) == 1
+
+    asyncio.run(scene())
+
+
+def test_the_only_waiting_poll_is_answered_after_three_quiet_seconds_too(world):
+    """Two people are open and one of them polls. That phone is the one that can show that the way to the server is
+    not cut, so it gets the answer that lets it call again."""
+    pool_id = world.pool(attempt("a1", state="OFFERED"), attempt("a2", queue_no=2))
+
+    async def scene():
+        world.queue.arrive(None, None)
+        [poll] = await asleep(world, world.watch(pool_id, "a2"))
+        world.beat_for(2.75)
+        await turns()
+        assert not poll.done()
+        world.beat_for(0.25)
+        assert await asyncio.wait_for(poll, 5) == (world.queue.known(pool_id), False)
+        # The phone calls again, so nobody takes the quiet for a silence.
+        world.queue.arrive(None, None)
+        world.beat_for(5.75)
+        assert not (await asyncio.to_thread(world.moment)).silent
 
     asyncio.run(scene())
 

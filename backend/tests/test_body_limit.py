@@ -6,6 +6,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
 import uvicorn
 
 from app.bodylimit import BodyLimit
@@ -103,6 +104,38 @@ def test_the_bound_counts_from_the_arrival_and_covers_the_whole_body(fake_clock)
     assert reached == []
     # A body that is complete reaches the route.
     assert call(app, DECISION, b"{", b"}")[0] == 200 and reached == [(DECISION, b"{}")]
+
+
+def test_a_body_that_drips_gets_no_more_time_than_any_other():
+    """Every part comes soon after the one before it. All of them together take longer than an answer may."""
+    reached = []
+
+    async def pause():
+        await asyncio.sleep(0.1)
+
+    parts = [part for byte in (b"{", b" ", b" ", b" ", b"}") for part in (pause, byte)]
+    assert call(app_with(a_queue(protect_max=0.2), reached), DECISION, *parts)[0] == 408
+    assert reached == []
+
+
+@pytest.mark.parametrize("path", [DECISION, "/v1/teams"], ids=["a decision", "another route"])
+def test_a_client_that_leaves_in_the_middle_of_its_body_never_reaches_the_route(path):
+    """A half of a body is none. An empty one in its place would be judged as if the person had sent it."""
+    reached, sent = [], []
+    queue = a_queue()
+    messages = [{"type": "http.request", "body": b'{"decision"', "more_body": True}, {"type": "http.disconnect"}]
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": path, "headers": []}
+    asyncio.run(asyncio.wait_for(app_with(queue, reached)(scope, receive, send), 10))
+    assert reached == [] and sent == [] and messages == []
+    # The request is over, so it protects its attempt no longer.
+    assert queue.moment().arrivals == {}
 
 
 def test_a_slow_body_of_another_route_is_still_read():

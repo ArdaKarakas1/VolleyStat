@@ -2,13 +2,15 @@
 route reads inside its own transaction (app/accounts.py)."""
 import asyncio
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, Request
 
 from app import accounts
 from app.db import connector
-from app.joinlive import SessionCache
+from app.joinlive import JoinQueue, SessionCache
+from app.jointypes import JoinSettings
 from tests.helpers import execute, rows, session_for, user_id_of
 
 DAY = 24 * 3600
@@ -31,6 +33,18 @@ def test_a_clock_set_back_does_not_lengthen_the_trust():
     cache = SessionCache()
     cache.put("token", "u1", ends_at=1000 + DAY, now=1000)
     assert cache.get("token", 400) is None
+
+
+def test_a_small_step_back_of_the_clock_does_not_lengthen_the_trust(fake_clock):
+    """The clock goes back by less than the minute, so it shows most of that minute a second time. The entry still
+    lives for one real minute."""
+    cache = JoinQueue(SimpleNamespace(lock=None), JoinSettings(), fake_clock).sessions
+    cache.put("token", "u1", ends_at=fake_clock.time() + DAY, now=fake_clock.time())
+    fake_clock.set_back(55)
+    fake_clock.advance(59.9)
+    assert cache.get("token", fake_clock.time()) == "u1"
+    fake_clock.advance(0.1)
+    assert cache.get("token", fake_clock.time()) is None
 
 
 def test_an_eviction_counts_at_once_and_leaves_the_others():

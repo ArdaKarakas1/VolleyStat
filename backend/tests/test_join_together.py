@@ -252,3 +252,51 @@ def test_a_stop_of_the_server_costs_nobody_the_place(club):
                                 "deniz": "OFFERED SUBSTITUTE until 79.9", "ece": "WAITING behind 0"}
 
     asyncio.run(asyncio.wait_for(scene(), 20))
+
+
+def test_a_tap_in_time_wins_over_a_later_request_of_the_same_phone(club):
+    """Ada taps in the last moment, and the body of that request is slow. The phone's report that the countdown ended
+    overtakes it. That report must not take the seat away from the tap and hand it to the next person."""
+    async def scene():
+        for who in ("ada", "berk", "can"):
+            await club.claim(who)
+        club.clock.advance(9.9)
+        body = asyncio.Event()
+
+        async def slow_body():
+            await body.wait()
+            return await empty_body()
+
+        [accept] = await asleep(club, club.answer("ada", "ACCEPT", slow_body))
+        club.clock.advance(0.2)
+        assert await club.answer("ada", "TIMEOUT") == 200
+        await club.tick()
+        assert club.views() == {"ada": "HOLDING SUBSTITUTE until 10", "berk": "HOLDING SUBSTITUTE until 10",
+                                "can": "WAITING behind 0"}
+        body.set()
+        assert await accept == 200 and club.views()["ada"] == "JOINED SUBSTITUTE"
+
+    asyncio.run(asyncio.wait_for(scene(), 20))
+
+
+def test_a_person_alone_is_no_silence_when_somebody_else_just_left(club):
+    """The pool still shows how the other one's attempt ended. That person's phone has nothing to call for any more, so
+    its quiet says nothing about the way to the server."""
+    def silent_after(seconds):
+        for _ in range(round(seconds / 0.25)):
+            club.clock.advance(0.25)
+            club.queue.beat()
+        with club.connect(write=True):
+            return club.queue.moment().silent
+
+    async def scene():
+        await club.claim("ada")
+        await club.claim("berk")
+        assert await club.answer("berk", "REJECT") == 200
+        assert club.views() == {"ada": "HOLDING SUBSTITUTE until 10", "berk": "REJECTED SUBSTITUTE"}
+        assert not await asyncio.to_thread(silent_after, 9)
+        # With two open people the same quiet is a silence.
+        assert await club.claim("berk") == 201
+        assert await asyncio.to_thread(silent_after, 6.25)
+
+    asyncio.run(asyncio.wait_for(scene(), 20))
