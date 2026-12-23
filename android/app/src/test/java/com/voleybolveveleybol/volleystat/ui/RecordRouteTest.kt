@@ -19,6 +19,7 @@ import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.video.ends
+import androidx.camera.video.pauses
 import androidx.camera.video.reports
 import androidx.camera.video.sizeLimit
 import androidx.camera.view.PreviewView
@@ -282,10 +283,18 @@ class RecordRouteTest {
         until("the wide lens of the first camera") { ratio() == 0.6f }
     }
 
-    @Test fun aCameraWithoutAWideLensSaysSoWhereTheCornersAreMissing() {
-        show()
+    @Test fun aCameraWithoutAWideLensSaysSoUntilThePersonClosesIt() {
+        val state = StateRestorationTester(compose)
+        show(setContent = state::setContent)
+        onItsLeftSide()
         until("the camera") { shown(R.string.record_no_wide) }
         compose.onNodeWithContentDescription(text(R.string.record_zoom_normal)).assertDoesNotExist()
+        tap(R.string.record_no_wide_close)
+        assertFalse(shown(R.string.record_no_wide))
+        // Android builds the activity again for a new text size.
+        state.emulateSavedInstanceStateRestore()
+        onItsLeftSide()
+        assertFalse("the person has read it", shown(R.string.record_no_wide))
     }
 
     @Test fun aRecordingThatRunsKeepsItsRotation() {
@@ -331,6 +340,10 @@ class RecordRouteTest {
         compose.mainClock.advanceTimeBy(5_000)
         compose.waitForIdle()
         assertTrue("the phone fills up first", compose.onAllNodesWithText(context.getString(R.string.record_left_space, 18)).fetchSemanticsNodes().isNotEmpty())
+        // The advice to pause has been followed.
+        recorder { pauses(recordedMs = 600_000, bytes = 375_000_000) }
+        assertTrue("in a pause", compose.onAllNodesWithText(context.getString(R.string.record_paused_left, 18)).fetchSemanticsNodes().isNotEmpty())
+        assertFalse(compose.onAllNodesWithText(context.getString(R.string.record_left_space, 18)).fetchSemanticsNodes().isNotEmpty())
     }
 
     /** The person ended the first recording. The second one stops by itself, and the screen must not say the same of it. */

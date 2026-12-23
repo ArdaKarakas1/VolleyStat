@@ -15,6 +15,10 @@ val VideoCapture<Recorder>.sizeLimit: Long get() = record.outputOptions.fileSize
 fun VideoCapture<Recorder>.reports(recordedMs: Long, bytes: Long) =
     record.run { updateVideoRecordEvent(VideoRecordEvent.status(outputOptions, stats(recordedMs, bytes))) }
 
+/** The recorder pauses. The counts stand still from here on. */
+fun VideoCapture<Recorder>.pauses(recordedMs: Long, bytes: Long) =
+    record.run { updateVideoRecordEvent(VideoRecordEvent.pause(outputOptions, stats(recordedMs, bytes))) }
+
 /** The recorder ended the file by itself, with one of CameraX's error numbers. */
 fun VideoCapture<Recorder>.ends(error: Int) =
     record.run { updateVideoRecordEvent(VideoRecordEvent.finalizeWithError(outputOptions, stats(0, 0), OutputResults.of(Uri.EMPTY), error, null)) }

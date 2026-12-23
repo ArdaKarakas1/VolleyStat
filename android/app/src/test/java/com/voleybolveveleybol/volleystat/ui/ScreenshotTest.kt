@@ -472,6 +472,18 @@ class ScreenshotTest {
         shotOn("06_mac_kaydi_az_kaldi_yatay_koyu", wide, dark = true) { record(sizeEnds) }
         shotOn("06_mac_kaydi_yer_bitiyor_yatay", wide) { record(spaceEnds) }
         shotOn("06_mac_kaydi_birazdan_biter_yatay", wide) { record(spaceEnds.copy(room = RecordingRoom(0, RoomLimit.SPACE, short = true))) }
+        // The person followed the advice to pause.
+        shotOn("06_mac_kaydi_duraklamada_az_kaldi_yatay", wide) { record(sizeEnds.copy(paused = true)) }
+        shotOn("06_mac_kaydi_duraklamada_birazdan_biter_yatay", wide) { record(spaceEnds.copy(paused = true, room = RecordingRoom(0, RoomLimit.SPACE, short = true))) }
+        // The first seconds, before the recorder has written enough for a number.
+        shotOn("06_mac_kaydi_yeni_basladi_yatay", wide) { record(RecordUi(recording = true, elapsedMs = 4_000)) }
+        shotOn("06_mac_kaydi_dikey_tutuluyor_yatay", wide) { record(ready.copy(heldUpright = true, smallestZoom = 1f)) }
+        shotOn("06_mac_kaydi_kamera_durdu_yatay", wide) { record(short.copy(failed = true)) }
+        // The low screens of small phones on their side, with the most the screen can say before a recording.
+        listOf("800x360" to "+w800dp-h360dp-land", "568x320" to "+w568dp-h320dp-land").forEach { (size, phone) ->
+            shotOn("06_mac_kaydi_hazir_$size", phone) { record(ready.copy(smallestZoom = 0.6f)) }
+            shotOn("06_mac_kaydi_genis_aci_yok_$size", phone) { record(short.copy(smallestZoom = 1f)) }
+        }
         shotOn("06_mac_kaydi_hazir_yatay", wide) { record(ready) }
         shotOn("06_mac_kaydi_hazir_yer_var_yatay", wide) { record(RecordUi(room = RecordingRoom(98, RoomLimit.SPACE, short = false))) }
         shotOn("06_mac_kaydi_hazir_az_yer_yatay", wide) { record(short) }
@@ -502,6 +514,9 @@ class ScreenshotTest {
         shot("07_yukleme_baglanti_bekliyor", content = screen(uploading, lost, AnalysisUi()))
         shot("07_yukleme_baglanti_bekliyor_koyu", dark = true, content = screen(uploading, lost, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_yukleme_baglanti_bekliyor", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(uploading, lost, AnalysisUi()))
+        // Lost while the server reads the whole file, and a wait that is long enough for the display to go dark.
+        shot("07_kontrol_baglanti_bekliyor", content = screen(uploading, lost.copy(phase = UploadPhase.VERIFYING, doneBytes = lost.totalBytes), AnalysisUi()))
+        shot("07_yukleme_baglanti_uzun_bekliyor", content = screen(uploading, lost.copy(waitingLong = true), AnalysisUi()))
         shot("maclar_baglanti_bekliyor") { MatchesScreen(state.copy(upload = lost), {}, {}) }
         shot("07_analiz_modeli_yok", content = screen(match("m4"), null, AnalysisUi("m4", JobLoad.NO_ANALYZER)))
         shot("07_analiz_suruyor", content = screen(match("m4"), null, AnalysisUi("m4", JobLoad.READY, job(AnalysisSummary.PROCESSING, mock = false, done = 3100, total = 5400))))

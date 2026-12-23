@@ -10,6 +10,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -78,6 +82,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.MatchCreateScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchTeamsScreen
 import com.voleybolveveleybol.volleystat.ui.screens.PlayersScreen
 import com.voleybolveveleybol.volleystat.ui.screens.RallyEditorScreen
+import com.voleybolveveleybol.volleystat.ui.screens.FRAMING_TAG
 import com.voleybolveveleybol.volleystat.ui.screens.RecordOverlay
 import com.voleybolveveleybol.volleystat.ui.screens.RecordUi
 import com.voleybolveveleybol.volleystat.ui.screens.RegisterScreen
@@ -311,6 +316,49 @@ class SmallScreenTest {
                 reach("the space that is left on $phone", compose.onNode(hasText(text(R.string.record_room_short, 20), substring = true), useUnmergedTree = true))
             }
         }
+    }
+
+    /** The captain fits the court into the brackets, so no message may move them or lie over them. */
+    @Test fun noMessageMovesOrCoversTheBrackets() {
+        val size = RecordingRoom(107, RoomLimit.SIZE, short = false)
+        val states = mapOf(
+            "nothing to say" to RecordUi(), "ready" to RecordUi(room = size), "low space" to low, "no space" to RecordUi(room = RecordingRoom(0, RoomLimit.SPACE, short = true)),
+            "stopped by itself" to low.copy(failed = true), "no camera" to low.copy(cameraUnavailable = true), "held upright" to low.copy(heldUpright = true),
+            "wide lens" to low.copy(smallestZoom = 0.6f), "no wide lens" to RecordUi(room = size, smallestZoom = 1f), "no wide lens and low space" to low.copy(smallestZoom = 1f),
+        )
+        mapOf(Phone(800, 360, 1f) to 200f, Phone(568, 320, 1f) to 180f).forEach { (phone, least) ->
+            val places = states.mapValues { (name, ui) ->
+                var brackets = Rect.Zero
+                on(phone, content = { Overlay(ui) }) {
+                    brackets = compose.onNodeWithTag(FRAMING_TAG).fetchSemanticsNode().boundsInRoot
+                    val arm = 28 * density
+                    val corners = listOf(brackets.topLeft, brackets.topRight - Offset(arm, 0f), brackets.bottomLeft - Offset(0f, arm), brackets.bottomRight - Offset(arm, arm)).map { Rect(it, Size(arm, arm)) }
+                    everyWord().forEach { words -> assertFalse("$name on $phone: ${words.config[SemanticsProperties.Text]} lies over a bracket", corners.any { it.overlaps(words.boundsInRoot) }) }
+                }
+                brackets
+            }
+            assertEquals("the brackets on $phone: $places", 1, places.values.toSet().size)
+            val shown = places.values.first()
+            assertTrue("$phone: ${shown.width / density} x ${shown.height / density}", shown.height >= least * density && shown.width >= 300 * density)
+        }
+    }
+
+    /** Every text, with the part of it that the screen shows. */
+    private fun everyWord() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+
+    /** The near corners of the court lie in the lower half of the picture. Larger text gets a larger part of it. */
+    @Test fun theLongestWordsLeaveTheNearHalfOfThePictureFree() {
+        listOf(Phone(800, 360, 1f), Phone(568, 320, 1f), Phone(568, 320, 1.3f)).forEach { phone ->
+            on(phone, content = { Overlay(low.copy(smallestZoom = 1f)) }) {
+                val end = everyWord().maxOf { it.boundsInRoot.bottom } / density
+                assertTrue("on $phone the words end at $end", end <= phone.height / 2f * phone.scale + 0.5f)
+            }
+        }
+    }
+
+    /** A window with no room for two arms and a gap between them would draw crosses. */
+    @Test fun aWindowThatIsTooLowForTheBracketsShowsNone() = on(Phone(568, 170, 1f), content = { Overlay(RecordUi()) }) {
+        compose.onNodeWithTag(FRAMING_TAG).assertDoesNotExist()
     }
 
     // ----- 12: the range editor -----

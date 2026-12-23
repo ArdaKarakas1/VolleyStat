@@ -117,7 +117,7 @@ fun matchChips(match: MatchRecord, upload: UploadProgress?): List<Pair<String, T
         }
         MatchStatus.FILE_REJECTED -> stringResource(R.string.status_file_rejected) to Tone.NEGATIVE
         MatchStatus.FILE_UNVERIFIED -> stringResource(R.string.status_file_unverified) to Tone.CAUTION
-        MatchStatus.FILE_ACCEPTED -> stringResource(R.string.status_file_accepted) to Tone.POSITIVE
+        MatchStatus.FILE_ACCEPTED -> stringResource(R.string.status_no_analysis) to Tone.NEUTRAL
         MatchStatus.ANALYZING -> stringResource(R.string.status_analyzing) to Tone.ACTIVE
         MatchStatus.NEEDS_REVIEW -> stringResource(R.string.status_needs_review) to Tone.CAUTION
         MatchStatus.REPORT_READY -> stringResource(R.string.status_report_ready) to Tone.POSITIVE
@@ -193,6 +193,13 @@ private fun NewMatchCard(onClick: () -> Unit) {
     }
 }
 
+/**
+ * What is not finished: unfinished uploads, rejected files, analysis in progress, open reviews and files without an analysis. The last
+ * ones stand at the end: nothing runs there and the person has nothing to do, and Home shows only the first few.
+ */
+internal fun unfinished(matches: List<MatchRecord>): List<MatchRecord> =
+    matches.filter { it.status != MatchStatus.REPORT_READY }.sortedBy { it.status == MatchStatus.FILE_ACCEPTED }
+
 @Composable
 fun HomeScreen(
     state: AppUiState,
@@ -208,8 +215,7 @@ fun HomeScreen(
     // The teams the server holds (slice B4). While the list is unread, or its read failed, the row names no count: "Henüz
     // takım yok" would be false for an account with teams (plan D2).
     val serverTeams = state.serverTeams.teams
-    // What is not finished: unfinished uploads, rejected files, files without an analysis, analysis in progress, open reviews.
-    val attention = state.matches.filter { it.status != MatchStatus.REPORT_READY }
+    val attention = unfinished(state.matches)
     TabScaffold {
         Text(
             if (name.isEmpty()) stringResource(R.string.home_greeting) + " 👋" else stringResource(R.string.home_greeting_name, name) + " 👋",

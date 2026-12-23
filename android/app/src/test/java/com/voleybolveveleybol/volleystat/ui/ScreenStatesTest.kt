@@ -35,6 +35,8 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RecordingFile
 import com.voleybolveveleybol.volleystat.ReportLoad
 import com.voleybolveveleybol.volleystat.ReviewProblem
+import com.voleybolveveleybol.volleystat.model.RecordingRoom
+import com.voleybolveveleybol.volleystat.model.RoomLimit
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Coverage
@@ -58,12 +60,15 @@ import com.voleybolveveleybol.volleystat.ui.screens.MatchesScreen
 import com.voleybolveveleybol.volleystat.ui.screens.PlayersScreen
 import com.voleybolveveleybol.volleystat.FEEDBACK_ADDRESS
 import com.voleybolveveleybol.volleystat.ui.screens.ProfileScreen
+import com.voleybolveveleybol.volleystat.ui.screens.RecordOverlay
+import com.voleybolveveleybol.volleystat.ui.screens.RecordUi
 import com.voleybolveveleybol.volleystat.ui.screens.ReportScreen
 import com.voleybolveveleybol.volleystat.ui.screens.ReviewScreen
 import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoCheckScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
+import com.voleybolveveleybol.volleystat.ui.screens.unfinished
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -699,12 +704,13 @@ class ScreenStatesTest {
     @Test fun theTipsFollowTheCameraThatFilms() {
         var camera by mutableStateOf(true)
         show { VideoSourceScreen(cameraSelected = camera, reading = false, problem = null, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
-        val elsewhere = listOf(R.string.source_tip_2, R.string.source_tip_3)
-        assertTrue(shown(text(R.string.source_tip_app)))
+        // The tips ask for a large file, so the size of a whole match stands with them.
+        val elsewhere = listOf(R.string.source_tip_2, R.string.source_tip_3, R.string.phone_camera_size)
+        assertTrue(shown(text(R.string.source_app_camera)))
         elsewhere.forEach { assertEquals(text(it), false, shown(text(it))) }
         camera = false
         compose.waitForIdle()
-        assertEquals(false, shown(text(R.string.source_tip_app)))
+        assertEquals(false, shown(text(R.string.source_app_camera)))
         elsewhere.forEach { assertTrue(text(it), shown(text(it))) }
     }
 
@@ -714,7 +720,7 @@ class ScreenStatesTest {
         var starts = 0
         show { VideoCheckScreen(shownVideo, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = { starts++ }, onChangeVideo = {}, onBack = {}) }
         assertEquals("a whole recording", false, shown(text(R.string.check_early_note)))
-        val reasons = mapOf(EarlyEnd.SPACE to R.string.check_early_space, EarlyEnd.SIZE_LIMIT to R.string.check_early_size, EarlyEnd.UNKNOWN to R.string.check_early_camera)
+        val reasons = mapOf(EarlyEnd.SPACE to R.string.check_early_space, EarlyEnd.SIZE_LIMIT to R.string.check_early_size, EarlyEnd.UNKNOWN to R.string.check_early_unknown)
         reasons.forEach { (end, reason) ->
             shownVideo = video.copy(earlyEnd = end)
             compose.waitForIdle()
@@ -1413,9 +1419,21 @@ class ScreenStatesTest {
         var matches by mutableStateOf(listOf(match))
         show { HomeScreen(AppUiState(matches = matches), {}, {}, {}, {}, {}) }
         compose.onNodeWithText(text(R.string.home_section_now)).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.status_file_accepted)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.status_no_analysis)).performScrollTo().assertIsDisplayed()
         matches = listOf(match.copy(analysis = report))
         assertFalse("a finished match is no ongoing one", shown(text(R.string.home_section_now)))
+    }
+
+    /** Home shows three of them. A file that waits for an analyzer the server does not have needs nobody, and it may stay so for good. */
+    @Test fun whatWaitsForThePersonStandsBeforeAFileWithoutAnAnalysis() {
+        fun analysis(state: String) = AnalysisSummary("j", state, mock = false, reviewOpen = 0, reviewTotal = 0)
+        val waiting = (1..3).map { match.copy(localId = "w$it", name = "Bekleyen $it") }
+        val upload = match.copy(localId = "u", name = "Yarım yükleme", check = null)
+        val review = match.copy(localId = "r", name = "Sorular", analysis = analysis(AnalysisSummary.NEEDS_REVIEW))
+        val done = match.copy(localId = "d", name = "Bitti", analysis = analysis(AnalysisSummary.COMPLETE))
+        assertEquals(listOf("u", "r", "w1", "w2", "w3"), unfinished(waiting + done + upload + review).map { it.localId })
+        show { HomeScreen(AppUiState(matches = waiting + done + upload + review), {}, {}, {}, {}, {}) }
+        listOf("Yarım yükleme", "Sorular", "Bekleyen 1").forEach { assertTrue(it, shown(it)) }
     }
 
     // ----- An upload that lost the connection and tries again -----
@@ -1428,6 +1446,11 @@ class ScreenStatesTest {
         show { StatusScreen(whole, upload, AnalysisUi(), null, { pauses++ }, {}, {}, {}, {}, {}, {}) }
         compose.onNodeWithText(text(R.string.upload_connection_lost)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.upload_connection_lost_body)).assertIsDisplayed()
+        // After a long wait the display may go dark, and the person then has to open the app again.
+        val lost = upload
+        upload = lost.copy(waitingLong = true)
+        compose.onNodeWithText(text(R.string.upload_connection_lost_body) + " " + text(R.string.upload_connection_lost_long)).assertIsDisplayed()
+        upload = lost
         // What the server has stays on screen, and nothing says that the upload stopped or that it still sends.
         assertTrue(shown(text(R.string.percent, 40)))
         listOf(R.string.phase_sending, R.string.upload_stopped, R.string.upload_error_unreachable, R.string.action_resume).forEach { assertFalse(text(it), shown(text(it))) }
@@ -1442,6 +1465,44 @@ class ScreenStatesTest {
         upload = sending
         compose.onNodeWithText(text(R.string.phase_sending)).assertIsDisplayed()
         assertFalse(shown(text(R.string.upload_connection_lost)))
+    }
+
+    /** Nobody touches a phone that uploads, so a screen reader says the loss by itself. */
+    @Test fun aLostConnectionIsAnnounced() {
+        val sending = UploadProgress(unfinished.localId, UploadPhase.SENDING, 400_000_000, 1_000_000_000, running = true)
+        var upload by mutableStateOf(sending)
+        val announcements = Announcements(compose)
+        show { StatusScreen(unfinished, upload, AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}) }
+        announcements.reset()
+        upload = sending.copy(doneBytes = 500_000_000)
+        assertEquals("the progress stays silent", emptyList<String>(), announcements.heard())
+        upload = upload.copy(connectionLost = true)
+        assertEquals(listOf(text(R.string.upload_connection_lost)), announcements.heard())
+    }
+
+    // ----- The warnings of the camera screen -----
+
+    @Test fun aWarningOfTheCameraIsAnnouncedOnceAndItsMinutesAreNot() {
+        fun left(minutes: Int) = RecordUi(recording = true, room = RecordingRoom(minutes, RoomLimit.SIZE, short = minutes < 90))
+        var ui by mutableStateOf(left(94))
+        val announcements = Announcements(compose)
+        show { RecordOverlay(ui, {}, {}, {}, {}, {}) {} }
+        announcements.reset()
+        ui = left(90)
+        assertEquals("nothing to warn of", emptyList<String>(), announcements.heard())
+        ui = left(17)
+        assertTrue(shown(text(R.string.record_left_size, 17)))
+        assertEquals("the warning appears", listOf(text(R.string.record_little_left)), announcements.heard())
+        announcements.reset()
+        ui = left(16)
+        ui = ui.copy(paused = true)
+        assertTrue(shown(text(R.string.record_paused_left, 16)))
+        assertEquals("the same warning with another number", emptyList<String>(), announcements.heard())
+        ui = left(0)
+        assertEquals("the end is near", listOf(text(R.string.record_ending_size)), announcements.heard())
+        announcements.reset()
+        ui = RecordUi(room = RecordingRoom(107, RoomLimit.SIZE, short = false), failed = true)
+        assertEquals("the camera stopped", listOf(text(R.string.record_error)), announcements.heard())
     }
 
     // ----- Slice B3: a match the server does not show to this account, and the server's limits -----

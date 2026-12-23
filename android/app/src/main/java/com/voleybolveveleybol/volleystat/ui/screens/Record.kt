@@ -44,10 +44,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -79,14 +81,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Observer
@@ -128,9 +134,14 @@ data class RecordUi(
     val wide: Boolean = false,
 )
 
+/** The space between the controls and the edge of the screen. */
+private val EDGE = 16.dp
+private val ROUND_CONTROL = 56.dp
+private val RECORD_BUTTON = 80.dp
+
 @Composable
 private fun RoundControl(icon: Int, description: String, onClick: () -> Unit, enabled: Boolean = true) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape)) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(ROUND_CONTROL).background(Color.Black.copy(alpha = 0.55f), CircleShape)) {
         Icon(painterResource(icon), contentDescription = description, tint = Color.White, modifier = Modifier.size(28.dp))
     }
 }
@@ -157,18 +168,29 @@ private fun LensSwitch(wideRatio: Float, wide: Boolean, onWide: (Boolean) -> Uni
     if (vertical) Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) { choices() } else Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { choices() }
 }
 
+/** Where the brackets stand, for the tests. They have no meaning for a screen reader. */
+internal const val FRAMING_TAG = "framing"
+private val FRAMING_ARM = 28.dp
+/** From the brackets to the controls and to the edge of the picture. */
+private val FRAMING_GAP = 12.dp
+
 /** Corner brackets that only help the user line the court up. Nothing here claims a detected court. */
 @Composable
 private fun FramingGuides(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val arm = 28.dp.toPx()
-        val stroke = 3.dp.toPx()
-        val tint = Color.White.copy(alpha = 0.85f)
-        listOf(Offset(0f, 0f) to Offset(1f, 1f), Offset(size.width, 0f) to Offset(-1f, 1f), Offset(0f, size.height) to Offset(1f, -1f), Offset(size.width, size.height) to Offset(-1f, -1f))
-            .forEach { (corner, direction) ->
-                drawLine(tint, corner, corner.copy(x = corner.x + arm * direction.x), stroke)
-                drawLine(tint, corner, corner.copy(y = corner.y + arm * direction.y), stroke)
-            }
+    BoxWithConstraints(modifier) {
+        // Arms that touch or cross draw another figure than a frame, so a small area gets none.
+        val room = FRAMING_ARM * 2 + 16.dp
+        if (maxWidth < room || maxHeight < room) return@BoxWithConstraints
+        Canvas(Modifier.fillMaxSize().testTag(FRAMING_TAG)) {
+            val arm = FRAMING_ARM.toPx()
+            val stroke = 3.dp.toPx()
+            val tint = Color.White.copy(alpha = 0.85f)
+            listOf(Offset(0f, 0f) to Offset(1f, 1f), Offset(size.width, 0f) to Offset(-1f, 1f), Offset(0f, size.height) to Offset(1f, -1f), Offset(size.width, size.height) to Offset(-1f, -1f))
+                .forEach { (corner, direction) ->
+                    drawLine(tint, corner, corner.copy(x = corner.x + arm * direction.x), stroke)
+                    drawLine(tint, corner, corner.copy(y = corner.y + arm * direction.y), stroke)
+                }
+        }
     }
 }
 
@@ -190,45 +212,80 @@ private fun TimerChip(ui: RecordUi) {
 /** Before a recording only the space on the phone is worth a warning. The person can do something about it then. */
 private fun RecordingRoom.warns(recording: Boolean): Boolean = short && (recording || limit == RoomLimit.SPACE)
 
-@Composable
-private fun roomText(room: RecordingRoom, recording: Boolean): String {
+/**
+ * One text over the picture. [minutes] stands in it when it names some. A screen reader gets [spoken] by itself: a text with minutes in it
+ * changes all the time near the end of a recording, and nobody can listen to a number every minute.
+ */
+internal data class CameraWord(val text: Int, val minutes: Int? = null, val spoken: Int = text)
+
+/** What the camera screen says at one moment, at most two things at a time: the court lies under them, and the captain has to see it. */
+internal data class CameraWords(
+    val warning: CameraWord? = null,
+    /** A plain line. Before a recording it is the length of the recording, because the captain can still plan the match with it. */
+    val line: CameraWord? = null,
+    /** The app found no wide lens. This stands until the person closes it. */
+    val noWide: Boolean = false,
+)
+
+private fun roomWord(room: RecordingRoom, recording: Boolean, paused: Boolean): CameraWord {
     val space = room.limit == RoomLimit.SPACE
     val gone = room.minutes < 1
     val text = when {
         !recording && !space -> R.string.record_room_size
         !recording && gone -> R.string.record_room_none
         !recording -> if (room.short) R.string.record_room_short else R.string.record_room_space
+        // Nothing is written in a pause, so no end comes closer before the person goes on.
+        paused -> if (gone) R.string.record_paused_ending else R.string.record_paused_left
         gone -> if (space) R.string.record_ending_space else R.string.record_ending_size
         !room.short -> R.string.record_left
         else -> if (space) R.string.record_left_space else R.string.record_left_size
     }
-    return stringResource(text, room.roundMinutes)
+    return CameraWord(text, room.roundMinutes, spoken = if (gone) text else R.string.record_little_left)
+}
+
+/** [upright]: the phone stands on its short edge, as far as anybody knows. [noWideClosed]: the person has read that there is no wide lens. */
+internal fun cameraWords(ui: RecordUi, upright: Boolean, noWideClosed: Boolean): CameraWords {
+    if (ui.cameraUnavailable) return CameraWords(CameraWord(R.string.record_no_camera))
+    val room = ui.room?.let { roomWord(it, ui.recording, ui.paused) }
+    // What stops the picture itself comes before the space on the phone.
+    val warning = when {
+        ui.failed -> CameraWord(R.string.record_error)
+        // The guide asks for a landscape picture; the hint appears only while it can still be followed.
+        !ui.recording && upright -> CameraWord(R.string.record_rotate)
+        else -> room.takeIf { ui.room?.warns(ui.recording) == true }
+    }
+    return CameraWords(
+        warning,
+        when {
+            warning == null || warning != room -> room ?: CameraWord(R.string.record_keep_open).takeIf { ui.recording }
+            else -> null
+        },
+        noWide = !ui.recording && (warning == null || warning == room) && !noWideClosed && ui.smallestZoom != null && wideRatio(ui.smallestZoom) == null,
+    )
 }
 
 @Composable
-private fun RecordMessages(ui: RecordUi, portrait: Boolean, modifier: Modifier = Modifier) {
+private fun CameraWord.words(): String = if (minutes == null) stringResource(text) else stringResource(text, minutes)
+
+@Composable
+private fun RecordMessages(words: CameraWords, onCloseNoWide: () -> Unit, modifier: Modifier = Modifier) {
+    val box = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
     Column(modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (ui.cameraUnavailable) Notice(stringResource(R.string.record_no_camera), Tone.NEGATIVE)
-        if (ui.failed) Notice(stringResource(R.string.record_error), Tone.CAUTION)
-        val warned = ui.room?.takeIf { it.warns(ui.recording) }
-        if (warned != null) Notice(roomText(warned, ui.recording), Tone.CAUTION)
-        if (!ui.recording) {
-            // The guide asks for a landscape picture; the hint appears only while it can still be followed. The display can
-            // lie on its side while the phone stands upright, and the other way round where rotation is locked.
-            if (ui.heldUpright ?: portrait) Notice(stringResource(R.string.record_rotate), Tone.CAUTION)
-            Text(
-                listOfNotNull(
-                    R.string.record_ready, R.string.record_no_wide.takeIf { ui.smallestZoom != null && wideRatio(ui.smallestZoom) == null }, R.string.record_keep_open, R.string.record_overlay_note,
-                ).map { stringResource(it) }.joinToString("\n"),
-                style = MaterialTheme.typography.bodySmall, color = Color.White, textAlign = TextAlign.Center,
-                modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+        words.warning?.let { warning ->
+            Box {
+                Notice(warning.words(), if (warning.text == R.string.record_no_camera) Tone.NEGATIVE else Tone.CAUTION)
+                // The words for a screen reader stand in a node of their own. Compose reports a live region again whenever its size
+                // changes, and the notice grows and shrinks with its number.
+                val spoken = stringResource(warning.spoken)
+                Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = spoken })
+            }
         }
-        if (ui.room != null && warned == null) {
-            Text(
-                roomText(ui.room, ui.recording), style = MaterialTheme.typography.bodySmall, color = Color.White,
-                modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+        words.line?.let { Text(it.words(), style = MaterialTheme.typography.bodyMedium, color = Color.White, textAlign = TextAlign.Center, modifier = box.padding(horizontal = 12.dp, vertical = 8.dp)) }
+        if (words.noWide) {
+            Row(box, verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.record_no_wide), style = MaterialTheme.typography.bodySmall, color = Color.White, modifier = Modifier.weight(1f, fill = false).padding(start = 12.dp, top = 8.dp, bottom = 8.dp))
+                IconButton(onClick = onCloseNoWide) { Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.record_no_wide_close), tint = Color.White) }
+            }
         }
     }
 }
@@ -240,7 +297,7 @@ private fun RecordButton(ui: RecordUi, onStart: () -> Unit, onStop: () -> Unit) 
     val label = stringResource(if (ui.recording) R.string.record_stop else R.string.record_start)
     IconButton(
         onClick = if (ui.recording) onStop else onStart, enabled = !ui.cameraUnavailable,
-        modifier = Modifier.size(80.dp).border(4.dp, Color.White, CircleShape).semantics { role = Role.Button },
+        modifier = Modifier.size(RECORD_BUTTON).border(4.dp, Color.White, CircleShape).semantics { role = Role.Button },
     ) {
         if (ui.recording) {
             Icon(painterResource(R.drawable.ic_stop), contentDescription = label, tint = colors.recording, modifier = Modifier.size(40.dp))
@@ -276,41 +333,63 @@ fun RecordOverlay(
         } else {
             // The lens is a choice for the framing. A recording keeps the one it started with.
             val wideRatio = ui.smallestZoom?.let(::wideRatio)
-            if (wideRatio != null) LensSwitch(wideRatio, ui.wide, onWide, vertical = !portrait) else Spacer(Modifier.size(56.dp))
+            if (wideRatio != null) LensSwitch(wideRatio, ui.wide, onWide, vertical = !portrait) else Spacer(Modifier.size(ROUND_CONTROL))
         }
     }
     val switch: @Composable () -> Unit = {
         if (ui.recording) {
-            Spacer(Modifier.size(56.dp))
+            Spacer(Modifier.size(ROUND_CONTROL))
         } else {
             RoundControl(R.drawable.ic_cameraswitch, stringResource(R.string.record_switch), onSwitchCamera, enabled = !ui.cameraUnavailable)
         }
     }
-    // The brackets live in the free area between the controls so they never sit under a button.
-    val guides: @Composable (Modifier) -> Unit = { modifier ->
-        if (ui.recording) Spacer(modifier) else FramingGuides(modifier.padding(12.dp))
-    }
-    val leftInset = WindowInsets.safeDrawing.asPaddingValues().calculateLeftPadding(LocalLayoutDirection.current)
+    // The display can lie on its side while the phone stands upright, and the other way round where rotation is locked.
+    val upright = ui.heldUpright ?: portrait
+    var noWideClosed by rememberSaveable { mutableStateOf(false) }
+    val words = cameraWords(ui, upright, noWideClosed)
+    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val direction = LocalLayoutDirection.current
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         // The box has the shape of the recording, so nothing outside the file's picture can show at its edges.
         val shape = if (pictureWide) 16f / 9f else 9f / 16f
         val besidePicture = (maxWidth - minOf(maxWidth, maxHeight * shape)) / 2
+        val abovePicture = (maxHeight - minOf(maxHeight, maxWidth / shape)) / 2
         Box(Modifier.align(Alignment.Center).aspectRatio(shape).clipToBounds()) { preview() }
+        // The near half of the court lies in the lower half of the picture. The messages stand beside the back button, and before a recording
+        // they end above that half. Larger text gets more of the height, and a longer text scrolls.
+        val half = maxHeight / 2 * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val messageHeight = if (ui.recording) maxHeight else half - insets.calculateTopPadding() - EDGE
+        // The brackets stand in the part of the picture that no button covers. No message moves them: the captain fits the court into them,
+        // so they have to mean the same place of the picture whatever the screen says. [right] and [bottom] are what the controls take
+        // of the screen there.
+        val stage: @Composable (Modifier, Dp, Dp) -> Unit = { modifier, right, bottom ->
+            val pictureStart = (besidePicture - insets.calculateLeftPadding(direction) - EDGE).coerceAtLeast(0.dp)
+            val pictureEnd = (besidePicture - insets.calculateRightPadding(direction) - right).coerceAtLeast(0.dp)
+            Box(modifier) {
+                if (!ui.recording) {
+                    FramingGuides(
+                        Modifier.fillMaxSize().padding(
+                            start = pictureStart, top = (abovePicture - insets.calculateTopPadding() - EDGE).coerceAtLeast(ROUND_CONTROL),
+                            end = pictureEnd, bottom = (abovePicture - insets.calculateBottomPadding() - bottom).coerceAtLeast(0.dp),
+                        ).padding(FRAMING_GAP),
+                    )
+                }
+                // On its side the display has room to leave the brackets free. On a tall one the words need the whole width.
+                val bracket = if (portrait) 0.dp else FRAMING_GAP + FRAMING_ARM + 8.dp
+                Row(Modifier.fillMaxWidth()) {
+                    Box(Modifier.width(maxOf(ROUND_CONTROL + 8.dp, if (portrait) 0.dp else pictureStart + bracket))) { back() }
+                    Column(Modifier.weight(1f).heightIn(max = messageHeight), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ui.recording) TimerChip(ui)
+                        RecordMessages(words, onCloseNoWide = { noWideClosed = true }, Modifier.fillMaxWidth())
+                    }
+                    Spacer(Modifier.width(if (portrait) 0.dp else pictureEnd + bracket))
+                }
+            }
+        }
+        // The buttons get their room first, and the picture's messages and brackets what is left.
         if (portrait) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    back()
-                    Spacer(Modifier.weight(1f))
-                    if (ui.recording) TimerChip(ui)
-                    Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.size(56.dp))
-                }
-                // The buttons get their room first. The messages share what is left with the brackets and scroll in it. They
-                // stand above, because the near corners of the court lie at the lower edge of the picture.
-                Column(Modifier.weight(1f).fillMaxWidth()) {
-                    RecordMessages(ui, portrait = true, modifier = Modifier.fillMaxWidth())
-                    guides(Modifier.weight(1f).fillMaxWidth())
-                }
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(EDGE)) {
+                stage(Modifier.weight(1f).fillMaxWidth(), EDGE, EDGE + RECORD_BUTTON + 12.dp)
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                     pause()
@@ -319,19 +398,8 @@ fun RecordOverlay(
                 }
             }
         } else {
-            Row(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        back()
-                        Spacer(Modifier.weight(1f))
-                        if (ui.recording) TimerChip(ui)
-                        Spacer(Modifier.weight(1f))
-                        Spacer(Modifier.size(56.dp))
-                    }
-                    RecordMessages(ui, portrait = false, modifier = Modifier.fillMaxWidth())
-                    // The buttons keep the brackets off the right edge of the picture. On the left they start where it starts.
-                    guides(Modifier.weight(1f).fillMaxWidth().padding(start = (besidePicture - leftInset - 16.dp).coerceAtLeast(0.dp)))
-                }
+            Row(Modifier.fillMaxSize().safeDrawingPadding().padding(EDGE), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                stage(Modifier.weight(1f).fillMaxHeight(), EDGE + RECORD_BUTTON + 16.dp, EDGE)
                 Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
                     switch()
                     RecordButton(ui, onStart, onStop)

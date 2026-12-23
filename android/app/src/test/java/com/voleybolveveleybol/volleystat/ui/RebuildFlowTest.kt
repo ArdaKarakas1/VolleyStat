@@ -288,7 +288,7 @@ class RebuildFlowTest {
         toSource()
         assertFalse(awake())
         button(R.string.action_record).performClick()
-        waitFor(R.string.record_ready)
+        until("the camera screen") { described(R.string.record_start) }
         assertTrue(awake())
         cameraMayStart()
         systemBack()
@@ -335,7 +335,11 @@ class RebuildFlowTest {
     }
 
     /** The app asks while it starts, when it does not know the stand-in's address yet. Once that round ended, the stand-in gets its first question. */
-    private fun firstQuestion() = until("the first question") { viewModel.refreshMatches(); count(question) == 1 }
+    private fun firstQuestion() = until("the first question") {
+        // A round that has asked can end before the next look here, and another call would then ask a second time.
+        if (count(question) == 0) viewModel.refreshMatches()
+        count(question) > 0
+    }
 
     @Test fun homeShowsTheNewStateOfAMatchAlsoWhenTheAnswerComesAfterARebuild() {
         val answer = CountDownLatch(1).also { standIn.hold[question] = it }
@@ -484,7 +488,7 @@ class RebuildFlowTest {
     private fun record(bytes: Int): File {
         toSource()
         button(R.string.action_record).performClick()
-        waitFor(R.string.record_ready)
+        until("the camera screen") { described(R.string.record_start) }
         compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
         compose.waitForIdle()
         cameraMayStart()
@@ -499,10 +503,10 @@ class RebuildFlowTest {
         rebuild()
         waitFor(R.string.check_title)
         assertEquals("the recording went into the draft", file.path, viewModel.state.value.draft.video?.location)
-        assertTrue("nobody ended this recording, and the screen says so", shown(R.string.check_early_camera))
+        assertTrue("nobody ended this recording, and the screen says so", shown(R.string.check_early_unknown))
         systemBack()
         waitFor(R.string.source_title)
-        assertFalse("the recorder closed", shown(R.string.record_ready))
+        assertFalse("the recorder closed", described(R.string.record_start) || described(R.string.record_stop))
     }
 
     /** A recording the person ends with [end] opens the check screen and carries no mark. */
@@ -533,7 +537,7 @@ class RebuildFlowTest {
         assertTrue(shown(R.string.record_exit_title))
         rebuild()
         waitFor(R.string.check_title)
-        assertTrue(shown(R.string.check_early_camera))
+        assertTrue(shown(R.string.check_early_unknown))
     }
 
     @Test fun aRebuildDuringARecordingThatHoldsNothingSaysSoOnTheSourceScreen() {
@@ -542,7 +546,7 @@ class RebuildFlowTest {
         record(bytes = 0)
         rebuild()
         waitFor(R.string.source_camera_cancelled)
-        assertFalse("the recorder closed", shown(R.string.record_ready))
+        assertFalse("the recorder closed", described(R.string.record_start) || described(R.string.record_stop))
     }
 
     private fun night(on: Boolean, now: Configuration) = Configuration(now).apply {
@@ -678,7 +682,7 @@ class RebuildFlowTest {
         try {
             viewModel = ViewModelProvider(controller.get())[AppViewModel::class.java]
             viewModel.baseUrlOverride = standIn.baseUrl
-            waitFor(R.string.record_ready)
+            until("the camera screen") { described(R.string.record_start) }
             assertTrue("the phone reads the old file", viewModel.state.value.readingVideo)
             compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
             compose.waitForIdle()

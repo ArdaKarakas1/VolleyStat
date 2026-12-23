@@ -46,6 +46,7 @@ import com.voleybolveveleybol.volleystat.ui.components.StageList
 import com.voleybolveveleybol.volleystat.ui.components.StageState
 import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.components.VsCard
+import com.voleybolveveleybol.volleystat.ui.components.announced
 import com.voleybolveveleybol.volleystat.ui.formatBytes
 import com.voleybolveveleybol.volleystat.ui.formatBytesInText
 import com.voleybolveveleybol.volleystat.ui.percentOf
@@ -145,7 +146,8 @@ fun StatusScreen(
         // The app does not know why it gets no answer, so it names no cause. The ring keeps what the server already has.
         check == null && connectionLost -> {
             headline = stringResource(R.string.upload_connection_lost)
-            detail = stringResource(R.string.upload_connection_lost_body)
+            // The display goes dark after a long wait, and the person then finds the app asleep.
+            detail = stringResource(R.string.upload_connection_lost_body) + if (own?.waitingLong == true) " " + stringResource(R.string.upload_connection_lost_long) else ""
             fraction = percentOf(sent, total) / 100f
             ringText = stringResource(R.string.percent, percentOf(sent, total))
             ringIcon = R.drawable.ic_wifi_off
@@ -298,7 +300,8 @@ fun StatusScreen(
                     if (ringText != null) Text(ringText, style = MaterialTheme.typography.headlineMedium)
                 }
             }
-            Text(headline, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            // The loss comes by itself while nobody touches the phone, so a screen reader says it.
+            Text(headline, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = if (check == null && connectionLost && !noAccess) Modifier.announced() else Modifier)
             if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             Text(match.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

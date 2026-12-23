@@ -403,17 +403,20 @@ fun VideoSourceScreen(
             }
             Spacer(Modifier.height(8.dp))
             // The app's own camera has no setting for the resolution or the frame rate, so these tips are for a video from elsewhere.
-            val tips = if (cameraSelected) listOf(R.string.source_tip_1, R.string.source_tip_4, R.string.source_tip_app) else listOf(R.string.source_tip_1, R.string.source_tip_2, R.string.source_tip_3, R.string.source_tip_4)
+            val tips = if (cameraSelected) listOf(R.string.source_tip_1, R.string.source_tip_4) else listOf(R.string.source_tip_1, R.string.source_tip_2, R.string.source_tip_3, R.string.source_tip_4)
             tips.forEach { tip ->
                 Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.positive, modifier = Modifier.size(18.dp))
                     Text(stringResource(tip), style = MaterialTheme.typography.bodyMedium)
                 }
             }
+            // The tips ask for a large file, and the phone's own camera stops at no limit of the server.
+            if (!cameraSelected) Text(stringResource(R.string.phone_camera_size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
             TextButton(onClick = onOpenGuide, modifier = Modifier.heightIn(min = Dimens.touchTarget)) {
                 Text(stringResource(R.string.source_guide_link), style = MaterialTheme.typography.labelLarge)
             }
         }
+        if (cameraSelected) Text(stringResource(R.string.source_app_camera), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(stringResource(R.string.source_limits), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -493,10 +496,13 @@ fun GuideScreen(onBack: () -> Unit) {
         }
         VsCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                listOf(R.string.guide_app_camera to R.string.guide_app_camera_body, R.string.guide_phone_camera to R.string.guide_phone_camera_body).forEach { (camera, body) ->
+                listOf(
+                    Triple(R.string.guide_app_camera, R.string.guide_app_camera_body, R.string.record_keep_open),
+                    Triple(R.string.guide_phone_camera, R.string.guide_phone_camera_body, R.string.phone_camera_size),
+                ).forEach { (camera, body, limit) ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(camera), style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(body), style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(body) + " " + stringResource(limit), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -528,7 +534,7 @@ private fun ValueOrUnreadable(value: String?) {
 private fun earlyEndText(end: EarlyEnd): Int = when (end) {
     EarlyEnd.SPACE -> R.string.check_early_space
     EarlyEnd.SIZE_LIMIT -> R.string.check_early_size
-    EarlyEnd.UNKNOWN -> R.string.check_early_camera
+    EarlyEnd.UNKNOWN -> R.string.check_early_unknown
 }
 
 /** Between choosing a video and uploading it: what the phone could read, what nobody checked, and the rights statement. */
