@@ -63,6 +63,7 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ServerTest
 import com.voleybolveveleybol.volleystat.UploadProgress
 import com.voleybolveveleybol.volleystat.data.UploadPhase
+import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -121,7 +122,8 @@ fun matchChips(match: MatchRecord, upload: UploadProgress?): List<Pair<String, T
         MatchStatus.ANALYZING -> stringResource(R.string.status_analyzing) to Tone.ACTIVE
         MatchStatus.NEEDS_REVIEW -> stringResource(R.string.status_needs_review) to Tone.CAUTION
         MatchStatus.REPORT_READY -> stringResource(R.string.status_report_ready) to Tone.POSITIVE
-        MatchStatus.ANALYSIS_FAILED -> stringResource(R.string.status_analysis_failed) to Tone.NEGATIVE
+        // A cancelled job did not fail, so it stopped without the colour and the icon of an error.
+        MatchStatus.ANALYSIS_FAILED -> stringResource(R.string.status_analysis_failed) to if (match.analysis?.state == AnalysisSummary.CANCELLED) Tone.NEUTRAL else Tone.NEGATIVE
     }
     // A match the server does not show has no analysis this account can read, demo or not.
     if (match.analysis?.mock == true && match.status != MatchStatus.NO_ACCESS) chips += stringResource(R.string.status_demo) to Tone.CAUTION
@@ -194,8 +196,8 @@ private fun NewMatchCard(onClick: () -> Unit) {
 }
 
 /**
- * What is not finished: unfinished uploads, rejected files, analysis in progress, open reviews and files without an analysis. The last
- * ones stand at the end: nothing runs there and the person has nothing to do, and Home shows only the first few.
+ * What is not finished: unfinished uploads, rejected files, analysis in progress, stopped analyses, open reviews and files without an
+ * analysis. The last ones stand at the end: nothing runs there and the person has nothing to do, and Home shows only the first few.
  */
 internal fun unfinished(matches: List<MatchRecord>): List<MatchRecord> =
     matches.filter { it.status != MatchStatus.REPORT_READY }.sortedBy { it.status == MatchStatus.FILE_ACCEPTED }

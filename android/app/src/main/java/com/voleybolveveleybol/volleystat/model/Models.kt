@@ -132,7 +132,9 @@ enum class MatchStatus {
     UPLOAD_PENDING, FILE_REJECTED, FILE_UNVERIFIED,
     /** The file is fine and no analysis job exists (none requested, or the server has no analyzer). */
     FILE_ACCEPTED,
-    ANALYZING, NEEDS_REVIEW, REPORT_READY, ANALYSIS_FAILED,
+    ANALYZING, NEEDS_REVIEW, REPORT_READY,
+    /** An analysis began and stopped without a result: it failed, or somebody cancelled it. */
+    ANALYSIS_FAILED,
 }
 
 val MatchRecord.status: MatchStatus
@@ -143,7 +145,7 @@ val MatchRecord.status: MatchStatus
             AnalysisSummary.QUEUED, AnalysisSummary.PROCESSING -> MatchStatus.ANALYZING
             AnalysisSummary.NEEDS_REVIEW -> MatchStatus.NEEDS_REVIEW
             AnalysisSummary.COMPLETE -> MatchStatus.REPORT_READY
-            AnalysisSummary.FAILED -> MatchStatus.ANALYSIS_FAILED
+            AnalysisSummary.FAILED, AnalysisSummary.CANCELLED -> MatchStatus.ANALYSIS_FAILED
             else -> MatchStatus.FILE_ACCEPTED
         }
         else -> MatchStatus.FILE_UNVERIFIED

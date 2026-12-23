@@ -352,14 +352,21 @@ class ApiClient(
         )
     }
 
+    /**
+     * Every version of the server names the size of the videos it takes. An answer without it comes from something else at this
+     * address, a network that says yes to everything among them.
+     */
     fun health(): Health {
-        val json = request("GET", "/health", timeoutMs = 5_000)
-        return Health(
-            maxVideoBytes = json.optLong("maxVideoBytes", 4L * 1024 * 1024 * 1024),
-            probeAvailable = json.optString("mediaProbe") == "available",
-            // Server 0.10 names the mode in accounts.signup. Anything else (no accounts, no signup, another value) is unread.
-            signup = json.optJSONObject("accounts")?.opt("signup")?.let { value -> SignupMode.entries.firstOrNull { it.name == value } },
-        )
+        val received = Received()
+        return readable(received) {
+            val json = request("GET", "/health", timeoutMs = 5_000, received = received)
+            Health(
+                maxVideoBytes = json.getLong("maxVideoBytes"),
+                probeAvailable = json.optString("mediaProbe") == "available",
+                // Server 0.10 names the mode in accounts.signup. Anything else (no accounts, no signup, another value) is unread.
+                signup = json.optJSONObject("accounts")?.opt("signup")?.let { value -> SignupMode.entries.firstOrNull { it.name == value } },
+            )
+        }
     }
 
     /**

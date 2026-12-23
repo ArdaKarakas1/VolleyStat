@@ -1663,14 +1663,16 @@ class AppViewModelTest {
 
     @Test fun aCancelledJobIsNotStartedAgainByTheLists() {
         on(latest("A")) { ok(job("jA", "video-A", "CANCELLED")) }
-        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"))))
+        on(latest("B")) { ok(job("jB", "video-B", "PROCESSING")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"), stored("B", "QUEUED"))))
         vm.refreshMatches()
-        await("the answer") { vm.stateOf("A") == MatchStatus.FILE_ACCEPTED }
+        await("the answers") { vm.stateOf("A") == MatchStatus.ANALYSIS_FAILED && latest("B") in requests }
+        settle()
         requests.clear()
         vm.refreshMatches()
         await("the next question") { requests.isNotEmpty() }
         settle()
-        assertEquals("the user starts it again on the status screen", listOf(latest("A")), requests.toList())
+        assertEquals("the user starts it again on the status screen, and nobody asks about it before", listOf(latest("B")), requests.toList())
     }
 
     @Test fun aLateAnswerDoesNotReplaceANewerState() {

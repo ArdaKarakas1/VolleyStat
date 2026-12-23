@@ -71,8 +71,9 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
         } catch (error: UploadCancelled) {
             throw error
         } catch (error: ApiException) {
-            // Whatever answers at this address, it is not the server. Nobody refused the upload.
-            if (error.answeredByAnother) throw UploadException(UploadFailure.SERVER_UNREACHABLE, error.code, error)
+            // Whatever answers at this address, it is not the server. Nobody refused the upload. The server's own answer is one the
+            // app can read in every version, so an unreadable one is another's here, in JSON too.
+            if (error.answeredByAnother || error.code == "UNEXPECTED_ANSWER") throw UploadException(UploadFailure.SERVER_UNREACHABLE, error.code, error)
             throw UploadException(UploadFailure.SERVER_REFUSED, error.code, error)
         } catch (error: IOException) {
             throw UploadException(UploadFailure.SERVER_UNREACHABLE, cause = error)

@@ -53,7 +53,9 @@ import com.voleybolveveleybol.volleystat.model.StatValue
 import com.voleybolveveleybol.volleystat.model.TeamStats
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.screens.ClipPlaceholder
+import com.voleybolveveleybol.volleystat.ui.screens.GuideScreen
 import com.voleybolveveleybol.volleystat.ui.screens.HomeScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchCreateScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchesScreen
@@ -68,6 +70,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoCheckScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
+import com.voleybolveveleybol.volleystat.ui.screens.matchChips
 import com.voleybolveveleybol.volleystat.ui.screens.unfinished
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
 import org.junit.Assert.assertEquals
@@ -712,6 +715,14 @@ class ScreenStatesTest {
         compose.waitForIdle()
         assertEquals(false, shown(text(R.string.source_app_camera)))
         elsewhere.forEach { assertTrue(text(it), shown(text(it))) }
+    }
+
+    /** Each camera has its own way to lose a match, and the guide names it in the same breath as the camera. */
+    @Test fun theGuideNamesWhatCanGoWrongWithEachCamera() {
+        show { GuideScreen {} }
+        listOf(R.string.guide_app_camera_body to R.string.record_keep_open, R.string.guide_phone_camera_body to R.string.phone_camera_size).forEach { (camera, risk) ->
+            compose.onNodeWithText(text(camera) + " " + text(risk)).performScrollTo().assertIsDisplayed()
+        }
     }
 
     /** The length of a recording that broke off looks like any other. The check screen says it, and the person can go on all the same. */
@@ -1431,9 +1442,27 @@ class ScreenStatesTest {
         val upload = match.copy(localId = "u", name = "Yarım yükleme", check = null)
         val review = match.copy(localId = "r", name = "Sorular", analysis = analysis(AnalysisSummary.NEEDS_REVIEW))
         val done = match.copy(localId = "d", name = "Bitti", analysis = analysis(AnalysisSummary.COMPLETE))
-        assertEquals(listOf("u", "r", "w1", "w2", "w3"), unfinished(waiting + done + upload + review).map { it.localId })
+        val cancelled = match.copy(localId = "c", name = "İptal", analysis = analysis(AnalysisSummary.CANCELLED))
+        assertEquals(listOf("u", "r", "c", "w1", "w2", "w3"), unfinished(waiting + done + upload + review + cancelled).map { it.localId })
         show { HomeScreen(AppUiState(matches = waiting + done + upload + review), {}, {}, {}, {}, {}) }
         listOf("Yarım yükleme", "Sorular", "Bekleyen 1").forEach { assertTrue(it, shown(it)) }
+    }
+
+    /** A job that was cancelled did start, so its match says neither that nothing began nor that something broke. */
+    @Test fun theCardSaysWhetherAnAnalysisBeganAndWhetherItBroke() {
+        val states = listOf(null, AnalysisSummary.CANCELLED, AnalysisSummary.FAILED, AnalysisSummary.COMPLETE)
+        val said = mutableMapOf<String?, Pair<String, Tone>>()
+        show {
+            states.forEach { state ->
+                val job = state?.let { AnalysisSummary("j", it, mock = false, reviewOpen = 0, reviewTotal = 0) }
+                said[state] = matchChips(match.copy(analysis = job), upload = null).single()
+            }
+        }
+        val expected = listOf(
+            text(R.string.status_no_analysis) to Tone.NEUTRAL, text(R.string.status_analysis_failed) to Tone.NEUTRAL,
+            text(R.string.status_analysis_failed) to Tone.NEGATIVE, text(R.string.status_report_ready) to Tone.POSITIVE,
+        )
+        assertEquals(states.zip(expected).toMap(), said)
     }
 
     // ----- An upload that lost the connection and tries again -----

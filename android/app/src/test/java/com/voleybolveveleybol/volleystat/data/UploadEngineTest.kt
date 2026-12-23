@@ -555,6 +555,44 @@ class UploadEngineTest {
         assertEquals(2_000L, now)
     }
 
+    /** The opening of the upload reads three fields of its answer. A stranger's answer there has none of them. */
+    @Test fun anUploadThatOnlyAPortalOpenedIsOpenedAgain() = portals.forEach { (name, answer) ->
+        now = 0
+        FakeServer().use { behind ->
+            var portal = 1
+            behind.foreignAnswer = { request -> if (request.endsWith("/uploads") && portal-- > 0) answer() else null }
+            assertEquals(name, VideoCheck.READY, run(api = ApiClient(behind.baseUrl)).status)
+            assertEquals("$name: one match and one upload", 1 to 1, behind.matchesCreated to behind.uploadsCreated)
+            assertEquals(name, 2_000L, now)
+        }
+    }
+
+    /** The login of the network runs out right after the server answered. A saved upload has nothing to save before its next question. */
+    @Test fun aPortalRightAfterTheFirstAnswerIsWaitedFor() {
+        val saved = stoppedAfterOneChunk()
+        portals.forEach { (name, answer) ->
+            now = 0
+            connection.clear()
+            server.foreignAnswer = { request -> if (request != "GET /health" && now < 600_000) answer() else null }
+            assertEquals(name, VideoCheck.READY, run(saved).status)
+            assertTrue(name, now >= 600_000 && connection.any { it.second })
+        }
+    }
+
+    /** Something at the address says yes to everything. The server names the size of the videos it takes, in every version, and this does not. */
+    @Test fun aYesThatIsNotTheServersEndsTheRunBeforeTheFileIsRead() {
+        val another = { MockResponse().setHeader("Content-Type", "application/json").setBody("{\"status\": \"ok\"}") }
+        (portals + mapOf("a 204" to { MockResponse().setResponseCode(204) }, "another API" to another)).forEach { (name, answer) ->
+            now = 0
+            server.foreignAnswer = { answer() }
+            // Whoever takes the answer for the server waits without an end.
+            val failure = assertThrows(name, UploadException::class.java) { run(cancelled = { check(now < 3_600_000) { "$name passed for the server" }; false }) }
+            assertEquals(name, UploadFailure.SERVER_UNREACHABLE, failure.failure)
+            assertEquals("$name: the file stays unread", 0, opens)
+            assertEquals("$name: three tries more", 2_000L + 5_000 + 15_000, now)
+        }
+    }
+
     /** A gateway with a size limit of its own refuses the same chunk every time. */
     @Test fun aChunkAGatewayFindsTooLargeEndsTheRun() {
         server.foreignAnswer = { request -> if (isChunk(request)) page(413) else null }

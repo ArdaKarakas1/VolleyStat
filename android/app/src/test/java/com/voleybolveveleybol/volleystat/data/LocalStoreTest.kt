@@ -144,7 +144,7 @@ class LocalStoreTest {
         assertEquals(MatchStatus.NEEDS_REVIEW, status("READY", "NEEDS_REVIEW"))
         assertEquals(MatchStatus.REPORT_READY, status("READY", "COMPLETE"))
         assertEquals(MatchStatus.ANALYSIS_FAILED, status("READY", "FAILED"))
-        assertEquals("a cancelled job leaves the match at the accepted file", MatchStatus.FILE_ACCEPTED, status("READY", "CANCELLED"))
+        assertEquals("a cancelled job started and stopped", MatchStatus.ANALYSIS_FAILED, status("READY", "CANCELLED"))
         assertEquals("a job never upgrades a rejected file", MatchStatus.FILE_REJECTED, status("QUARANTINED", "COMPLETE"))
     }
 
