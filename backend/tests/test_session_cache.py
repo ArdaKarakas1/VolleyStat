@@ -11,9 +11,12 @@ from app import accounts
 from app.db import connector
 from app.joinlive import JoinQueue, SessionCache
 from app.jointypes import JoinSettings
-from tests.helpers import execute, rows, session_for, user_id_of
+from tests.helpers import (
+    NO_SESSION, As, as_account, bearer, claim, create_team, execute, invite_of, rows, serve, session_for, user_id_of,
+)
 
 DAY = 24 * 3600
+PASSWORD, NEW_PASSWORD = "uzun-ve-tuhaf-bir-sifre", "yepyeni-bir-sifre-7"
 
 
 def test_an_entry_answers_for_a_minute_and_never_past_the_end_of_its_session():
@@ -84,6 +87,93 @@ def test_old_entries_leave_the_memory():
     cache.put("new", "u3", ends_at=DAY, now=50)
     cache.prune(100)
     assert list(cache._entries) == ["new"]
+
+
+# --- the ends of a session, as the polls see them ----------------------------------------------------------------
+
+@pytest.fixture
+def served(storage, fake_clock, monkeypatch):
+    # The production cost of a password hash takes about 170 ms. No test here is about it.
+    monkeypatch.setattr(accounts, "SCRYPT_N", 2 ** 10)
+    with serve(storage, "none", clock=fake_clock) as client:
+        yield client
+
+
+class Joining:
+    """Two people who decide on a seat of one team: one with two phones, and another one. Every phone polled once, so
+    the server has the three sessions in its memory."""
+
+    def __init__(self, client, storage):
+        self.client, self.sessions = client, client.app.state.queue.sessions
+        token = invite_of(client, create_team(client)["id"])["token"]
+        session_for(storage, "test.bir", password=PASSWORD)
+        self.phones = [self.login(PASSWORD) for _ in range(2)]
+        self.other = as_account(client, storage, "test.iki")
+        self.urls = {}
+        for person in (self.phones[0], self.other):
+            claimed = claim(person, token)
+            assert claimed.status_code == 201, claimed.text
+            self.urls[person] = f"/v1/join-attempts/{claimed.json()['id']}"
+        self.urls[self.phones[1]] = self.urls[self.phones[0]]
+        assert self.polls() == [200, 200, 200] and len(self.sessions._entries) == 3
+
+    def login(self, password) -> As:
+        opened = As(self.client, NO_SESSION).post("/v1/auth/login", json={"username": "test.bir", "password": password})
+        assert opened.status_code == 200, opened.text
+        return As(self.client, bearer(opened.json()["session"]["token"]))
+
+    def polls(self) -> list[int]:
+        """What the first phone, the second phone and the other person get now."""
+        return [phone.get(self.urls[phone]).status_code for phone in (*self.phones, self.other)]
+
+
+@pytest.fixture
+def joining(served, storage):
+    return Joining(served, storage)
+
+
+def test_a_logout_ends_the_polls_of_that_phone_at_once(joining):
+    assert joining.phones[0].post("/v1/auth/logout").status_code == 204
+    assert joining.polls() == [401, 200, 200]
+
+
+def test_a_password_change_ends_the_polls_of_the_other_phones_at_once(joining):
+    refused = joining.phones[1].put("/v1/me/password", json={"currentPassword": "x" * 12, "newPassword": NEW_PASSWORD})
+    assert refused.status_code == 403 and joining.polls() == [200, 200, 200]
+    changed = joining.phones[1].put("/v1/me/password", json={"currentPassword": PASSWORD, "newPassword": NEW_PASSWORD})
+    assert changed.status_code == 200, changed.text
+    assert joining.polls() == [401, 200, 200]
+
+
+def test_the_deletion_of_an_account_ends_its_polls_at_once(joining):
+    """The phones learn that they are logged out. That the attempt is gone too would be the wrong news."""
+    # The memory forgets the sessions before it shows the pool without the attempt: a waiting poll that wakes for the
+    # new state looks for its session first.
+    queue, remembered = joining.client.app.state.queue, []
+    publish, hashes = queue.publish, [accounts.digest(phone.headers["Authorization"][7:]) for phone in joining.phones]
+    queue.publish = lambda snapshot: remembered.append(set(hashes) & set(queue.sessions._entries)) or publish(snapshot)
+    assert joining.phones[0].post("/v1/me/delete", json={"password": PASSWORD}).status_code == 204
+    assert remembered == [set()]
+    assert joining.polls() == [401, 401, 200]
+
+
+def test_a_session_that_an_operator_ends_stops_its_polls_within_a_minute(joining, storage, fake_clock):
+    """The commands of the operator run in a process of their own, which cannot reach the memory of the server."""
+    fake_clock.advance(20)
+    accounts.reset_password(storage / "volleystat.sqlite3", "test.bir")
+    fake_clock.advance(39.9)
+    assert joining.polls() == [200, 200, 200]
+    fake_clock.advance(0.1)
+    assert joining.polls() == [401, 401, 200]
+
+
+def test_only_the_polls_use_the_remembered_sessions(joining, storage):
+    execute(storage, "DELETE FROM sessions WHERE user_id=?", user_id_of(storage, "test.bir"))
+    assert [phone.get("/v1/me").status_code for phone in joining.phones] == [401, 401]
+    assert joining.polls() == [200, 200, 200]
+    # They do not add to them either: a session that never polled is not in the memory.
+    assert joining.client.get("/v1/me").status_code == 200
+    assert len(joining.sessions._entries) == 3
 
 
 # --- the session of a route that writes in the order of its arrival -------------------------------------------
