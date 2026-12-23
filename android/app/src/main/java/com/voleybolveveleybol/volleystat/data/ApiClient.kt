@@ -411,12 +411,12 @@ class ApiClient(
     fun videoContentUrl(videoId: String): String = baseUrl.trimEnd('/') + "/videos/$videoId/content"
 
     /** Asks for an analysis. Throws ApiException with code MODEL_NOT_CONFIGURED when the server has no analyzer. */
-    fun startAnalysis(videoId: String, idempotencyKey: String): AnalysisJob =
-        parseJob(request("POST", "/videos/$videoId/analyses", ByteArray(0), headers = mapOf("Idempotency-Key" to idempotencyKey)))
+    fun startAnalysis(videoId: String, idempotencyKey: String, timeoutMs: Int = 60_000): AnalysisJob =
+        parseJob(request("POST", "/videos/$videoId/analyses", ByteArray(0), timeoutMs = timeoutMs, headers = mapOf("Idempotency-Key" to idempotencyKey)))
 
     /** The latest job of a video, or null when it never had one. A video the server does not know is an error, not "no job". */
-    fun latestAnalysis(videoId: String): AnalysisJob? = try {
-        parseJob(request("GET", "/videos/$videoId/analyses/latest"))
+    fun latestAnalysis(videoId: String, timeoutMs: Int = 60_000): AnalysisJob? = try {
+        parseJob(request("GET", "/videos/$videoId/analyses/latest", timeoutMs = timeoutMs))
     } catch (error: ApiException) {
         if (error.code != "ANALYSIS_NOT_FOUND") throw error
         null

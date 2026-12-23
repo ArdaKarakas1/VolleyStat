@@ -64,6 +64,8 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
     /** A request waits here before the server reads it, as on a slow line. It holds no other request up. */
     @Volatile var before: (String) -> Unit = {}
 
+    /** What the check of the whole file says about it. */
+    var videoStatus = "READY"
     /** The server has an analyzer. Without one it answers a start with 503 MODEL_NOT_CONFIGURED. */
     var analyzer = true
     /** The jobs of the video: the key each was asked for with. A key that comes again gets its first job back. */
@@ -192,7 +194,7 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
         .put("analyzer", JSONObject().put("id", "demo").put("kind", "MOCK"))
         .put("counts", JSONObject().put("rallies", 0).put("reviewOpen", 0).put("reviewTotal", 0))
 
-    private fun video() = JSONObject().put("id", "video-1").put("videoId", "video-1").put("status", "READY")
+    private fun video() = JSONObject().put("id", "video-1").put("videoId", "video-1").put("status", videoStatus)
         .put("quality", JSONObject().put("rejectCode", JSONObject.NULL).put("warnings", org.json.JSONArray(listOf("LOW_RESOLUTION")))
             .put("media", JSONObject().put("width", 640).put("height", 360).put("fpsAverage", 30.0)
                 .put("durationMs", 2000).put("codec", "h264")))

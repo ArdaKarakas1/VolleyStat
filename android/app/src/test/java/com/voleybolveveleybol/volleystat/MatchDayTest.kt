@@ -9,8 +9,10 @@ import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.WaitClock
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.model.status
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -23,6 +25,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The way of a match from the phone to a started analysis: the view model against the stand-in of the upload API, over a
@@ -168,5 +172,139 @@ class MatchDayTest {
         assertTrue("nothing follows the deletion", server.requests.last().startsWith("DELETE /matches/"))
         assertTrue(vm.state.value.matches.isEmpty())
         assertNull(vm.upload)
+    }
+
+    // ----- The analysis starts by itself -----
+
+    private val start = "POST /videos/video-1/analyses"
+    private val latest = "GET /videos/video-1/analyses/latest"
+    private fun asked(request: String) = server.requests.count { it == request }
+
+    /** An upload whose request for the analysis stands still until the latch this returns opens. */
+    private fun AppViewModel.uploadedUpToTheStart(): CountDownLatch {
+        val arrived = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        server.before = { if (it == start) { arrived.countDown(); go.await(15, TimeUnit.SECONDS) } }
+        resumeUpload("U")
+        await("the request for the analysis") { arrived.count == 0L }
+        return go
+    }
+
+    @Test fun theAnalysisStartsWithTheEndOfTheUploadWhateverScreenIsOpen() {
+        val vm = phone()
+        val go = vm.uploadedUpToTheStart()
+        settle()
+        assertNull("the check comes out together with the job", vm.match!!.check)
+        assertTrue(vm.upload!!.running)
+        go.countDown()
+        await("the check") { vm.match!!.check != null }
+        assertEquals(MatchStatus.ANALYZING, vm.match!!.status)
+        assertNull(vm.upload)
+
+        // The status screen opens its watch the moment it sees the check. It finds the job.
+        vm.watchAnalysis("U")
+        await("the job on the status screen") { vm.analysis.value.job != null }
+        assertEquals(1 to 1, asked(start) to server.jobKeys.size)
+        vm.stopWatchingAnalysis()
+    }
+
+    @Test fun aStartWhoseAnswerIsLostLeavesTheUploadDoneAndTheStatusScreenFindsItsJob() {
+        server.loseAnswer = { it == start }
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("the check") { vm.match!!.check != null }
+        assertEquals(MatchStatus.FILE_ACCEPTED, vm.match!!.status)
+        assertNull("the upload is done and did not fail", vm.upload)
+        server.loseAnswer = { false }
+        vm.watchAnalysis("U")
+        await("the job on the status screen") { vm.analysis.value.job != null }
+        assertEquals(1, server.jobKeys.size)
+        vm.stopWatchingAnalysis()
+    }
+
+    /** The first job has one key on this phone, so two screens that miss it at the same moment get the same one. */
+    @Test fun aStartThatNeverArrivedIsMadeByTheStatusScreenWithTheSameKey() {
+        val vm = phone()
+        server.offline = { it == latest }
+        vm.resumeUpload("U")
+        await("the check") { vm.match!!.check != null }
+        assertEquals(0, server.jobKeys.size)
+        server.offline = { false }
+        vm.watchAnalysis("U")
+        await("the job on the status screen") { vm.analysis.value.job != null }
+        vm.stopWatchingAnalysis()
+
+        // A second phone state that does not know the job asks as the upload does.
+        val other = phone()
+        other.resumeUpload("U")
+        await("the check of the same video") { other.match!!.check != null }
+        assertEquals(1, server.jobKeys.toSet().size)
+    }
+
+    @Test fun aServerWithoutAnAnalyzerKeepsTheVideoAsBefore() {
+        server.analyzer = false
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("the check") { vm.match!!.check != null }
+        assertEquals(MatchStatus.FILE_ACCEPTED, vm.match!!.status)
+        assertNull(vm.upload)
+        vm.watchAnalysis("U")
+        await("the reason on the status screen") { vm.analysis.value.jobLoad == JobLoad.NO_ANALYZER }
+    }
+
+    @Test fun aFileTheServerRejectsGetsNoAnalysis() {
+        server.videoStatus = VideoCheck.QUARANTINED
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("the check") { vm.match!!.check != null }
+        assertEquals(MatchStatus.FILE_REJECTED, vm.match!!.status)
+        assertEquals(0 to 0, asked(latest) to asked(start))
+    }
+
+    @Test fun aRemovalWhileTheAnalysisStartsTakesTheMatchAwayForGood() {
+        val vm = phone()
+        val go = vm.uploadedUpToTheStart()
+        var done = false
+        vm.removeMatch("U") { done = true }
+        settle()
+        assertFalse("the server deletes only what no request of the upload still touches", server.requests.any { it.startsWith("DELETE") })
+        go.countDown()
+        await("the removal") { done }
+        settle()
+        assertTrue("the start came before the deletion", server.requests.last().startsWith("DELETE /matches/"))
+        assertTrue(vm.state.value.matches.isEmpty())
+        assertTrue(TestAccounts.space(context).store.load().matches.isEmpty())
+        assertNull(vm.upload)
+    }
+
+    @Test fun aPauseWhileTheAnalysisStartsTakesNothingBack() {
+        val vm = phone()
+        val go = vm.uploadedUpToTheStart()
+        vm.pauseUpload()
+        go.countDown()
+        await("the check") { vm.match!!.check != null }
+        assertEquals(MatchStatus.ANALYZING, vm.match!!.status)
+        assertNull(vm.upload)
+    }
+
+    @Test fun aLogoutWhileTheAnalysisStartsLeavesTheNextStartOfTheAppWithOneJob() {
+        val vm = phone()
+        val go = vm.uploadedUpToTheStart()
+        vm.logout()
+        await("the logout") { vm.state.value.account.user == null && !vm.state.value.account.busy }
+        go.countDown()
+        await("the start of the account that left") { server.jobKeys.size == 1 }
+        settle()
+        assertTrue("its late answer reaches no screen", vm.state.value.matches.isEmpty())
+        val kept = TestAccounts.space(context).store.load()
+        assertEquals("the folder knows that every byte went out", film.size.toLong(), kept.matches.single().session.sentBytes)
+
+        // The same account signs in again, and the upload goes on from where the phone left it.
+        TestAccounts.seed(context, kept)
+        val next = AppViewModel(context).also { it.baseUrlOverride = server.baseUrl; it.uploadClock = clock }
+        next.resumeUpload("U")
+        await("the check") { next.match!!.check != null }
+        assertEquals(MatchStatus.ANALYZING, next.match!!.status)
+        assertEquals("no byte went twice, and there is one job", 2 to 1, server.chunksReceived to server.jobKeys.size)
     }
 }

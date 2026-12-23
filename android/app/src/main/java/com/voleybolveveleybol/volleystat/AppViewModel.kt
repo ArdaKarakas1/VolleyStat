@@ -59,6 +59,7 @@ import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.TeamDraft
 import com.voleybolveveleybol.volleystat.model.TeamInfo
 import com.voleybolveveleybol.volleystat.model.BlockedMember
+import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.data.LogoCodec
 import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
@@ -88,6 +89,9 @@ import org.json.JSONException
  * connection returns, and a phone that waits on its battery through the night should have some of it left in the morning.
  */
 const val LONG_WAIT_MS = 10 * 60_000L
+
+/** The Idempotency-Key of the first analysis of a video. The server keeps the keys of every video apart. */
+private const val FIRST_JOB_KEY = "app-first-analysis"
 
 /** Live progress of the one upload the app runs at a time. */
 data class UploadProgress(
@@ -734,12 +738,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val format = uploadFormat(match.video.mimeType, match.video.fileName)
         val total = match.video.sizeBytes
         _state.update { it.copy(upload = UploadProgress(matchId, UploadPhase.CONNECTING, match.session.sentBytes, total, running = true)) }
+        // Every request of this upload carries the session it began with, whoever is signed in when it leaves.
+        val api = api()
         uploadJob = viewModelScope.launch {
             val job = coroutineContext[Job]!!
             val outcome = withContext(Dispatchers.IO) {
                 try {
                     if (format == null) throw UploadException(UploadFailure.SOURCE_UNREADABLE)
-                    val check = UploadEngine(api(), uploadClock).run(
+                    val check = UploadEngine(api, uploadClock).run(
                         initial = match.session,
                         match = MatchInfo(match.homeTeam, match.awayTeam, match.name, match.playedOn, match.venue, match.kind.name, match.rules),
                         fileName = "video.${format.extension}", mimeType = format.mimeType,
@@ -754,17 +760,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         cancelled = { !job.isActive || stopRequested },
                         onConnection = { lost, sinceMs -> changeUpload(matchId) { it.copy(connectionLost = lost, waitingLong = sinceMs >= LONG_WAIT_MS) } },
                     )
-                    Result.success(check)
+                    // The analysis starts here, whatever screen is open. The check comes out together with the job, so a
+                    // status screen that waits for the check finds the job and asks for no second one.
+                    Result.success(check to if (job.isActive && !stopRequested) firstJob(api, check) else null)
                 } catch (error: IOException) {
                     Result.failure(error)
                 }
             }
-            outcome.onSuccess { check ->
+            outcome.onSuccess { (check, analysis) ->
                 change { state ->
                     state.copy(
                         upload = null,
                         // The server took the video of the match for this account, so it shows the match to it.
-                        matches = state.matches.map { m -> if (m.localId == matchId) m.copy(check = check, checkedAtMs = System.currentTimeMillis(), noAccess = false) else m },
+                        matches = state.matches.map { m ->
+                            if (m.localId == matchId) m.copy(check = check, checkedAtMs = System.currentTimeMillis(), noAccess = false, analysis = analysis?.summary ?: m.analysis) else m
+                        },
                     )
                 }
             }.onFailure { error ->
@@ -965,7 +975,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var watchJob: Job? = null
 
     private fun videoIdOf(matchId: String) = _state.value.matches.firstOrNull { it.localId == matchId }?.check
-        ?.takeIf { it.status == com.voleybolveveleybol.volleystat.model.VideoCheck.READY }?.videoId
+        ?.takeIf { it.status == VideoCheck.READY }?.videoId
+
+    /**
+     * The one way to a job: the job the video has, or a new one with [startIfMissing]. The upload, the status screen and
+     * the lists can ask at the same moment, so all of them name the first job of a video with the same key: the server
+     * keeps the keys per video and answers every one of them with one job. [restartKey] asks for a new job after one that
+     * ended without a result.
+     */
+    private fun jobOf(api: ApiClient, videoId: String, startIfMissing: Boolean, restartKey: String? = null, timeoutMs: Int = 60_000): AnalysisJob? =
+        if (restartKey != null) api.startAnalysis(videoId, restartKey)
+        else api.latestAnalysis(videoId, timeoutMs) ?: if (startIfMissing) api.startAnalysis(videoId, FIRST_JOB_KEY, timeoutMs) else null
+
+    /**
+     * The job of a video the server has just accepted, or null when there is none: the server has no analyzer, or the
+     * request failed. The upload is done all the same, and the status screen or the next look at the lists asks again.
+     */
+    private fun firstJob(api: ApiClient, check: VideoCheck): AnalysisJob? {
+        val videoId = check.videoId.takeIf { check.status == VideoCheck.READY } ?: return null
+        return try {
+            jobOf(api, videoId, startIfMissing = true)
+        } catch (error: IOException) {
+            null
+        } catch (error: JSONException) {
+            null
+        }
+    }
 
     /** The server answered about the match's job, so it shows the match to this account. */
     private fun publish(matchId: String, job: AnalysisJob?) {
@@ -1000,14 +1035,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         watchJob = viewModelScope.launch {
             // One key for the whole watch: when the answer to a start request is lost, the retry
             // gets the same job back instead of a second analysis.
-            val startKey = UUID.randomUUID().toString()
-            var mustStart = startNow
+            var restartKey = if (startNow) UUID.randomUUID().toString() else null
             while (isActive) {
                 val outcome = withContext(Dispatchers.IO) {
                     try {
-                        val job = if (mustStart) api().startAnalysis(videoId, startKey)
-                        else api().latestAnalysis(videoId) ?: if (startIfMissing) api().startAnalysis(videoId, startKey) else null
-                        Result.success(job)
+                        Result.success(jobOf(api(), videoId, startIfMissing, restartKey))
                     } catch (error: IOException) {
                         Result.failure(error)
                     }
@@ -1030,7 +1062,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     error != null -> _analysis.update { if (it.matchId == matchId) it.copy(jobLoad = JobLoad.UNREACHABLE) else it }
                     else -> {
-                        mustStart = false
+                        restartKey = null
                         publish(matchId, job)
                     }
                 }
