@@ -118,6 +118,20 @@ class RallyFixE2eTest {
 
     private fun text(id: Int, vararg args: Any) = app.activity.getString(id, *args)
     private fun waitFor(text: String) = app.waitUntil(30_000) { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+
+    /**
+     * Opens the match from the list. Nobody asked for its analysis yet: Home and the match list see a file without a job and
+     * ask the server for one. They ask once when they open, so the test goes back and forth until the demo job has ended.
+     * A match that waits for its review opens on the report.
+     */
+    private fun openTheAnalysedMatch() {
+        app.waitUntil(30_000) {
+            app.onAllNodesWithText(text(R.string.nav_home)).onFirst().performClick()
+            app.onAllNodesWithText(text(R.string.nav_matches)).onFirst().performClick()
+            app.onAllNodesWithText(text(R.string.status_needs_review)).fetchSemanticsNodes().isNotEmpty()
+        }
+        app.onNodeWithText("$HOME_TEAM - $AWAY_TEAM").performClick()
+    }
     private fun tap(id: Int) = app.onNodeWithText(text(id)).performClick()
 
     /** Puts the picture where a user would have stopped it. */
@@ -139,15 +153,14 @@ class RallyFixE2eTest {
             VolleyStatTheme { VolleyStatApp(editorVideo = { _, startMs, _ -> remember { control.positionMs = startMs; control.video } }) }
         }
         val api = ApiClient(url!!, token = account!!.token)
-        app.onAllNodesWithText(text(R.string.nav_matches)).onFirst().performClick()
-        app.onNodeWithText("$HOME_TEAM - $AWAY_TEAM").performClick()
-        waitFor(text(R.string.action_start_review))
+        openTheAnalysedMatch()
         val job = api.latestAnalysis(videoId!!)!!
         val proposed = api.rallies(job.id).rallies
         val count = proposed.size
+        waitFor(text(R.string.report_open_review, count))
         assumeTrue("the clip is long enough for two demo rallies", count >= 2)
         val (first, second) = proposed
-        tap(R.string.action_start_review)
+        app.onNodeWithText(text(R.string.report_open_review, count)).performClick()
 
         // Move: the clip of the first rally ends before the ball is down.
         waitFor(text(R.string.review_position, 1, count))
@@ -231,10 +244,7 @@ class RallyFixE2eTest {
     @Test fun theRuleChangesFromTheListAndAChangeMadeMeanwhileIsCaught() {
         app.setContent { VolleyStatTheme { VolleyStatApp(editorVideo = { _, startMs, _ -> remember { control.positionMs = startMs; control.video } }) } }
         val api = ApiClient(url!!, token = account!!.token)
-        app.onAllNodesWithText(text(R.string.nav_matches)).onFirst().performClick()
-        app.onNodeWithText("$HOME_TEAM - $AWAY_TEAM").performClick()
-        waitFor(text(R.string.action_open_report))
-        tap(R.string.action_open_report)
+        openTheAnalysedMatch()
         // The app created the match with the FIVB rule, the one a new match starts with, and the report says so.
         waitFor(text(R.string.report_rules, text(R.string.rule_counting, 25, 5, 15)))
         val job = api.latestAnalysis(videoId!!)!!
