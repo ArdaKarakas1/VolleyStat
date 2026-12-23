@@ -54,6 +54,16 @@ CONTRACT_ROUTES = [
     ("/v1/teams/{team_id}/logo", "put"),
     ("/v1/teams/{team_id}/logo", "delete"),
     ("/v1/teams/{team_id}/logo", "get"),
+    ("/v1/links/resolve", "post"),
+    ("/v1/teams/{team_id}/invite", "get"),
+    ("/v1/teams/{team_id}/invite", "post"),
+    ("/v1/teams/{team_id}/invite", "delete"),
+    ("/v1/teams/{team_id}/live", "get"),
+    ("/v1/join-attempts", "post"),
+    ("/v1/join-attempts/{attempt_id}", "get"),
+    ("/v1/join-attempts/{attempt_id}/ack", "post"),
+    ("/v1/join-attempts/{attempt_id}/decision", "post"),
+    ("/v1/join-attempts/{attempt_id}", "delete"),
 ]
 
 
@@ -66,9 +76,9 @@ def test_the_openapi_document_does_not_depend_on_the_analyzer(storage):
     assert create_app(storage, analyzer="demo").openapi() == create_app(storage, analyzer="none").openapi()
 
 
-def test_the_app_is_version_0_10_0_and_serves_every_route_of_the_contract(storage):
+def test_the_app_is_version_0_11_0_and_serves_every_route_of_the_contract(storage):
     spec = create_app(storage, analyzer="none").openapi()
-    assert spec["info"]["version"] == "0.10.0"
+    assert spec["info"]["version"] == "0.11.0"
     missing = [(path, method) for path, method in CONTRACT_ROUTES if method not in spec["paths"].get(path, {})]
     assert missing == []
 
@@ -90,8 +100,38 @@ def test_a_rule_change_names_the_rule_its_user_saw(storage):
 
 def test_the_routes_that_need_a_session_say_so_and_the_others_do_not(storage):
     spec = create_app(storage, analyzer="none").openapi()
-    public = {("/v1/health", "get"), ("/v1/auth/register", "post"), ("/v1/auth/login", "post")}
+    public = {("/v1/health", "get"), ("/v1/auth/register", "post"), ("/v1/auth/login", "post"),
+              ("/v1/links/resolve", "post")}
     operations = {(path, method): operation for path, methods in spec["paths"].items() for method, operation in methods.items()}
     assert {key for key, operation in operations.items() if "security" not in operation} == public
     assert all(operation["security"] == [{"HTTPBearer": []}] for key, operation in operations.items() if key not in public)
     assert spec["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
+
+
+def test_the_join_routes_show_the_bodies_that_they_check_after_the_session(storage):
+    """These routes read the session before the fields, so FastAPI does not check the body and knows its form only
+    from what the route says."""
+    spec = create_app(storage, analyzer="none").openapi()
+
+    def body_of(path):
+        operation = spec["paths"][path]["post"]
+        assert "422" in operation["responses"]
+        return operation["requestBody"].get("required", False), operation["requestBody"]["content"]["application/json"]["schema"]
+
+    required, claim = body_of("/v1/join-attempts")
+    assert required and claim["required"] == ["link"] and claim["additionalProperties"] is False
+    # Written out where it stands: a reference into a list of definitions would lead nowhere in this document.
+    assert set(claim["properties"]["link"]["properties"]) == {"token", "code"}
+    required, decision = body_of("/v1/join-attempts/{attempt_id}/decision")
+    assert required and decision["required"] == ["decision"]
+    assert decision["properties"]["decision"]["enum"] == ["ACCEPT", "REJECT", "TIMEOUT"]
+    required, ack = body_of("/v1/join-attempts/{attempt_id}/ack")
+    assert not required and ack["properties"] == {} and ack["additionalProperties"] is False
+    assert not body_of("/v1/teams/{team_id}/invite")[0]
+    assert "$defs" not in json.dumps(spec)
+    # The two answers of a claim: a new attempt, and the one that is open already.
+    assert {"200", "201"} <= set(spec["paths"]["/v1/join-attempts"]["post"]["responses"])
+    for path in ("/v1/join-attempts/{attempt_id}", "/v1/teams/{team_id}/live"):
+        query = {each["name"]: each["schema"] for each in spec["paths"][path]["get"]["parameters"] if each["in"] == "query"}
+        assert query["view"]["maxLength"] == 200
+        assert (query["wait"]["minimum"], query["wait"]["maximum"], query["wait"]["default"]) == (0, 15, 15)

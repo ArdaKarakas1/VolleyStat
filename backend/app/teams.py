@@ -21,7 +21,6 @@ from __future__ import annotations
 import base64
 import secrets
 import sqlite3
-import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -29,10 +28,10 @@ from typing import Any, Callable, Literal
 from fastapi import APIRouter, Depends, Header, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
-from . import access, accounts, deletion, logo, seats
+from . import access, accounts, deletion, links, logo, seats
 from .db import empty_write_ahead_log, is_canonical_id, new_id
 from .errors import fail
-from .jointypes import JoinSettings, Moment
+from .joinlive import JoinQueue
 from .seats import TEAM_HOLDER_LIMIT as MEMBER_LIMIT
 
 # The owner's numbers. A change is a change of these constants: the schema fixes only the 6 starter seats. How many
@@ -299,9 +298,10 @@ def jersey_taken(jersey: int) -> None:
 # --- the routes ----------------------------------------------------------------------------------------------
 
 def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
-           limiter: accounts.Limiter) -> APIRouter:
+           limiter: accounts.Limiter, queue: JoinQueue, link_key: links.LinkKey) -> APIRouter:
     """The team routes. `limiter` is the app's one limiter, which also counts the logins. `db_path` is for the
-    deletions of the members part, which empty the write-ahead log after they commit."""
+    deletions of the members part, which empty the write-ahead log after they commit. `queue` is the live side of
+    joining, and `link_key` the key of the invites' codes."""
     routes = APIRouter()
 
     @routes.get("/v1/teams")
@@ -414,9 +414,10 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
             access.session_user(db, caller)
             access.require_captain(db, caller, team_id)
             pool = db.execute("SELECT * FROM seat_pools WHERE team_id=?", (team_id,)).fetchone()
-            # No route opens an attempt yet, so no request on one can be on its way.
-            seats.change_seats(db, pool, payload.substituteSeats, payload.moves, SUBSTITUTES_MAX,
-                               Moment(time.time(), JoinSettings()))
+            moment = queue.moment()
+            changed = seats.change_seats(db, pool, payload.substituteSeats, payload.moves, SUBSTITUTES_MAX, moment)
+            # A new seat goes to the head of the queue in this transaction.
+            queue.finish(db, pool["id"], moment, changed)
             return team_payload(db, team_id, caller.id)
 
     @routes.put("/v1/teams/{team_id}/members/{user_id}/jersey")

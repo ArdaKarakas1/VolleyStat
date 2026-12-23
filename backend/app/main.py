@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -19,7 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (
-    access, accounts, content, corrections, deletion, jobs, media, quotas, report, review, storagelock, sweep, teams,
+    access, accounts, content, corrections, deletion, jobs, joins, links, media, quotas, report, review, storagelock,
+    sweep, teams,
 )
 from .access import READ, REVIEW
 from .analyzers import load_analyzer, require_known_kind
@@ -27,12 +29,16 @@ from .analyzers.base import MODEL, Analyzer
 from .bodylimit import BodyLimit
 from .db import connector, empty_write_ahead_log, find_video, is_canonical_id, migrate, new_id
 from .errors import fail
+from .joinlive import ArrivalStamp, JoinQueue
+from .jointypes import JoinSettings
+
+log = logging.getLogger(__name__)
 
 CHUNK_SIZE = 4 * 1024 * 1024
 CHUNK_ROUTE = re.compile(r"/v1/uploads/[^/]+/chunks")
 MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024
 ALLOWED_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska"}
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 
 class MatchRulesInput(BaseModel):
@@ -147,12 +153,13 @@ def match_payload(match) -> dict[str, Any]:
 
 
 def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str | None = None,
-               start_worker: bool = True) -> FastAPI:
+               start_worker: bool = True, clock=time, join: JoinSettings | None = None) -> FastAPI:
     """Build the API over one storage folder.
 
     `analyzer` is an analyzer object or a registry name ("none" for no analyzer); None reads
     VOLLEYSTAT_ANALYZER. `start_worker=False` keeps the background thread off so that a test can
-    step the job queue itself through `app.state.worker.run_pending()`.
+    step the job queue itself through `app.state.worker.run_pending()`. The clock of the join queue
+    stays off with it. `clock` has time() and monotonic(), and `join` holds the times and limits of joining.
     """
     # Resolved before storage is touched: an unknown analyzer name must stop the start-up.
     if analyzer is None or isinstance(analyzer, str):
@@ -163,15 +170,21 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     signup_mode = accounts.settings()
     floor = quotas.settings()
     storage = Path(storage_root or os.environ.get("VOLLEYSTAT_STORAGE") or (Path(__file__).parent.parent / "storage")).resolve()
+    # A key inside the storage folder would be copied with it, so the folder is not even made then.
+    link_key = links.LinkKey(links.key_path(), storage)
     storage.mkdir(parents=True, exist_ok=True, mode=0o700)
     (storage / "media").mkdir(exist_ok=True, mode=0o700)
     db_path = storage / "volleystat.sqlite3"
 
     migrate(db_path)
-    connect = connector(db_path)
+    join = join or JoinSettings()
+    connect = connector(db_path, join.ticket_wait)
+    # The live side of joining. Every write goes through `connect`, which lets it recover first when it has to.
+    queue = JoinQueue(connect, join, clock)
+    connect.recovery = queue
     files = deletion.MediaFiles(storage)
     upload_path, video_path = files.upload, files.video
-    # Every route but health, register and login declares it (docs/API_V1.md, section 10).
+    # Every route but health, register, login and resolve declares it (docs/API_V1.md, section 10).
     current_user = accounts.current_user_dependency(connect)
 
     def video_payload(record) -> dict[str, Any]:
@@ -202,10 +215,10 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
         return record
 
     worker = jobs.JobWorker(connect, analyzer, video_path)
-    sweeper = sweep.Sweeper(connect, files)
+    sweeper = sweep.Sweeper(connect, files, db_path=db_path, clock=clock)
     storage_lock = storagelock.StorageLock(storage)
     hash_pool = accounts.HashPool()
-    # One limiter for the whole app: the login and password counts, and the daily count of team creations.
+    # One limiter for the whole app: the login and password counts, the wrong codes, and the new teams and invites.
     limiter = accounts.Limiter()
 
     def uptime(db) -> float:
@@ -213,17 +226,44 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
         of a verification carry, and what the 15-minute staleness of a verification compares."""
         return app.state.sweeper.uptime_now(db)
 
+    def open_link_key() -> None:
+        """Read the key of the invites' codes, or make it. A new key beside live links means that the old file is
+        gone, and with it every code that a captain sent around."""
+        link_key.load()
+        if link_key.made:
+            with connect() as db:
+                live = db.execute("SELECT COUNT(*) FROM share_links WHERE closed_at IS NULL AND expires_at > ?",
+                                  (clock.time(),)).fetchone()[0]
+            if live:
+                log.warning("The link key %s was missing and the server made a new one. The codes of %d live links no"
+                            " longer work, until their captains renew the invites. The links themselves still work.",
+                            link_key.path, live)
+
+    def recover() -> None:
+        """Give the open attempts back the time that the server was off. The connector does it before it hands out the
+        first write transaction, which can be an earlier one than this."""
+        with connect(write=True):
+            pass
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             if start_worker:
                 # One server per storage folder (storagelock.py): a second one stops here, before its threads start.
                 storage_lock.acquire()
-                # In a worker thread: the sweep writes when it starts, and the event loop never waits for the writer lock.
+            # In worker threads: these steps read or write the database, and the event loop never waits for the writer lock.
+            await run_in_threadpool(open_link_key)
+            if start_worker:
                 await run_in_threadpool(worker.start)
                 await run_in_threadpool(sweeper.start)
+            await run_in_threadpool(recover)
+            if start_worker:
+                await queue.start()
             yield
         finally:
+            if start_worker:
+                # First, because it answers the waiting polls.
+                await queue.stop()
             hash_pool.close()
             if start_worker:
                 # Joining the thread can wait for a running analyzer to notice the stop signal.
@@ -235,14 +275,18 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     # scripts from a CDN. app.openapi() still builds the committed document (docs/openapi-local-dev.json).
     app = FastAPI(title="VolleyStat Local Development API", version=VERSION, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None,
-                  description="LOCAL TEST DATA ONLY. Every route except health, register and login needs a session."
-                              " No trained AI. Never expose to the internet.")
+                  description="LOCAL TEST DATA ONLY. Every route except health, register, login and resolve needs a"
+                              " session. No trained AI. Never expose to the internet.")
     app.state.worker = worker
     app.state.sweeper = sweeper
     app.state.storage_lock = storage_lock
     app.state.hash_pool = hash_pool
     app.state.limiter = limiter
-    app.add_middleware(BodyLimit, exempt=is_chunk_upload)
+    app.state.queue = queue
+    app.state.link_key = link_key
+    # The last one stands outermost: a request is stamped before its body is read.
+    app.add_middleware(BodyLimit, exempt=is_chunk_upload, seconds_left=queue.body_seconds_left)
+    app.add_middleware(ArrivalStamp, queue=queue)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_request: Request, exc: StarletteHTTPException):
@@ -266,7 +310,9 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                 "analyzer": {"id": info.id, "version": info.version, "kind": info.kind} if info is not None else None,
                 "mediaProbe": "available" if media.probe_available() else "unavailable",
                 "maxVideoBytes": MAX_VIDEO_BYTES, "chunkSizeBytes": CHUNK_SIZE,
-                "accounts": {"signup": signup_mode}}
+                "accounts": {"signup": signup_mode},
+                # No public address leads here yet: the app shows the code of an invite and builds no web link.
+                "links": {"publicUrl": False, "codeLength": links.CODE_LENGTH}}
 
     def insert_match(db, match_id: str, payload: MatchInput, caller: accounts.Caller):
         """A personal match of the caller (design 5.6): only that account sees it."""
@@ -666,6 +712,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     app.include_router(review.router(connect, current_user))
     app.include_router(corrections.router(connect, current_user))
     app.include_router(accounts.router(connect, db_path, signup_mode, limiter, hash_pool,
-                                       current_user, files, worker.release, uptime))
-    app.include_router(teams.router(connect, db_path, current_user, limiter))
+                                       current_user, files, worker.release, uptime, queue=queue, link_key=link_key))
+    app.include_router(teams.router(connect, db_path, current_user, limiter, queue, link_key))
+    app.include_router(joins.router(connect, current_user, limiter, queue, link_key))
     return app

@@ -66,6 +66,7 @@ import logging
 import secrets
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 from .deletion import MediaFiles
@@ -114,13 +115,17 @@ def stored_uptime(db) -> float:
 class Sweeper:
     """Reads the stored uptime and frees the verifications of earlier processes when it starts, then runs
     run_once() at once and every SWEEP_SECONDS, on a daemon thread. `monotonic` is the clock it counts uptime
-    with; a test hands in one it moves. One sweeper stands for one run of the server: a test that plays a new
-    process makes a new sweeper."""
+    with; a test hands in one it moves. `clock` tells the time of day, and `db_path` names the file whose log a
+    pass may empty. One sweeper stands for one run of the server: a test that plays a new process makes a new
+    sweeper."""
 
-    def __init__(self, connect, files: MediaFiles, monotonic: Callable[[], float] = time.monotonic):
+    def __init__(self, connect, files: MediaFiles, monotonic: Callable[[], float] = time.monotonic,
+                 db_path: Path | None = None, clock=time):
         self._connect = connect
         self._files = files
         self._monotonic = monotonic
+        self._db_path = db_path
+        self._clock = clock
         # The uptime this process wrote last and the monotonic reading at that write, under the lock. None
         # until the start read the stored uptime, and again after the stop: the routes then use the stored one.
         self._lock = threading.Lock()

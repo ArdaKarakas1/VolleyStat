@@ -1,0 +1,185 @@
+"""How the server starts: the limit on open files, the key of the invites' codes, and what health says of links."""
+import logging
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import __main__ as command
+from app import links
+from app.jointypes import JoinSettings
+from app.main import create_app
+from tests.helpers import OWNER, create_team, rows, seed_link, serve, user_id_of
+
+BACKEND = Path(__file__).parent.parent
+
+
+# --- open files ---------------------------------------------------------------------------------------------
+
+UNLIMITED = -1
+
+
+class Limits:
+    """Stands for the module `resource`: the limits of this process, and what the system does with a change."""
+
+    RLIMIT_NOFILE, RLIM_INFINITY = 7, UNLIMITED
+
+    def __init__(self, soft, hard, refusal=None):
+        self.now, self.refusal = (soft, hard), refusal
+
+    def getrlimit(self, which):
+        assert which == self.RLIMIT_NOFILE
+        return self.now
+
+    def setrlimit(self, which, limits):
+        assert which == self.RLIMIT_NOFILE
+        if self.refusal is not None:
+            raise self.refusal
+        self.now = limits
+
+
+@pytest.mark.parametrize("soft, hard, becomes", [
+    (1024, 524_288, 4096),
+    (256, UNLIMITED, 4096),          # macOS starts a program with 256 of any number.
+    (1024, 2048, 2048),
+    (8192, 524_288, 8192),           # More than the server needs stays: the operator chose it.
+    (UNLIMITED, UNLIMITED, UNLIMITED),
+])
+def test_the_start_raises_the_limit_on_open_files(monkeypatch, soft, hard, becomes):
+    limits = Limits(soft, hard)
+    monkeypatch.setitem(sys.modules, "resource", limits)
+    assert command.raise_open_file_limit() == (None if becomes == UNLIMITED else becomes)
+    assert limits.now == (becomes, hard)
+
+
+@pytest.mark.parametrize("refusal", [ValueError("not allowed to raise maximum limit"), OSError("invalid argument")])
+def test_a_system_that_refuses_the_new_limit_keeps_the_old_one(monkeypatch, refusal):
+    limits = Limits(300, 524_288, refusal)
+    monkeypatch.setitem(sys.modules, "resource", limits)
+    assert command.raise_open_file_limit() == 300
+    assert limits.now == (300, 524_288)
+
+
+def test_a_platform_without_such_limits_changes_nothing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "resource", None)
+    assert command.raise_open_file_limit() is None
+
+
+@pytest.fixture
+def started(monkeypatch, tmp_path):
+    """Runs `python -m app` in this process on an empty storage folder, up to the moment the server would listen."""
+    storage = tmp_path / "storage"
+    monkeypatch.setenv("VOLLEYSTAT_STORAGE", str(storage))
+    monkeypatch.setattr(sys, "argv", ["app", "--port", "8155", "--analyzer", "none"])
+    run = types.SimpleNamespace(storage=storage, app=None, options=None)
+
+    def listen(app, **options):
+        run.app, run.options = app, options
+
+    monkeypatch.setattr(command.uvicorn, "run", listen)
+
+    def start():
+        try:
+            command.main()
+        finally:
+            if run.app is not None:
+                run.app.state.storage_lock.release()
+        return run
+
+    run.start = start
+    return run
+
+
+def test_few_open_files_leave_a_quarter_of_them_to_the_polls(monkeypatch, started, caplog):
+    monkeypatch.setitem(sys.modules, "resource", Limits(256, 800))
+    with caplog.at_level(logging.INFO):
+        run = started.start()
+    assert run.app.state.queue.settings == JoinSettings(polls_per_server=200)
+    said = [record.getMessage() for record in caplog.records]
+    assert len(said) == 1 and "800" in said[0] and "200" in said[0], said
+
+
+def test_enough_open_files_leave_the_polls_as_they_are(monkeypatch, started, caplog):
+    monkeypatch.setitem(sys.modules, "resource", Limits(256, 524_288))
+    run = started.start()
+    assert run.app.state.queue.settings == JoinSettings()
+    assert caplog.records == []
+    # Loopback only, no line for a request, and a stop that does not wait for the end of every poll.
+    assert run.options == {"host": "127.0.0.1", "port": 8155, "access_log": False, "forwarded_allow_ips": "",
+                           "timeout_graceful_shutdown": 2}
+
+
+# --- the link key -------------------------------------------------------------------------------------------
+
+def refused_start(started, capsys) -> str:
+    """The one line of a start that the link key ends with exit code 1."""
+    with pytest.raises(SystemExit) as stopped:
+        started.start()
+    assert stopped.value.code == 1
+    assert started.app is None
+    said = capsys.readouterr()
+    assert said.out == "" and said.err.endswith("\n") and said.err.count("\n") == 1, said
+    return said.err
+
+
+def test_a_link_key_inside_the_storage_folder_ends_the_start(monkeypatch, started, capsys):
+    key = started.storage / "link.key"
+    monkeypatch.setenv(links.KEY_VARIABLE, str(key))
+    assert str(key) in refused_start(started, capsys)
+    # The refusal came before the folder was made.
+    assert not started.storage.exists()
+
+
+def test_a_link_key_without_a_folder_ends_the_start(monkeypatch, started, capsys, tmp_path):
+    # The parent is a file. A folder without the right to write would stop nobody here: the tests may run as root.
+    (tmp_path / "file").write_text("no folder")
+    key = tmp_path / "file" / "link.key"
+    monkeypatch.setenv(links.KEY_VARIABLE, str(key))
+    assert str(key) in refused_start(started, capsys)
+
+
+def test_a_link_key_of_the_wrong_length_ends_the_command_with_one_line(tmp_path):
+    key = tmp_path / "link.key"
+    key.write_bytes(b"k" * 31)
+    environment = {**os.environ, links.KEY_VARIABLE: str(key), "VOLLEYSTAT_STORAGE": str(tmp_path / "storage")}
+    ended = subprocess.run([sys.executable, "-m", "app", "--port", "8156", "--analyzer", "none"], cwd=BACKEND,
+                           env=environment, capture_output=True, text=True, timeout=30)
+    assert ended.returncode == 1, ended
+    assert ended.stdout == "" and ended.stderr.count("\n") == 1, ended.stderr
+    assert str(key) in ended.stderr and "31 bytes" in ended.stderr and "kkk" not in ended.stderr
+    assert key.read_bytes() == b"k" * 31
+
+
+def key_warnings(caplog, key) -> list[str]:
+    return [record.getMessage() for record in caplog.records if str(key) in record.getMessage()]
+
+
+def test_a_key_made_beside_live_links_is_a_warning(monkeypatch, tmp_path, caplog):
+    storage, key = tmp_path / "storage", tmp_path / "keys" / "link.key"
+    storage.mkdir()
+    monkeypatch.setenv(links.KEY_VARIABLE, str(key))
+    with serve(storage, "none") as client:
+        # The first start of a new server made the key too. No link is live, so nobody lost a code.
+        assert key.is_file() and key_warnings(caplog, key) == []
+        team = create_team(client)
+        pool_id = rows(storage, "SELECT id FROM seat_pools WHERE team_id=?", team["id"])[0]["id"]
+        invite = seed_link(storage, pool_id, created_by=user_id_of(storage, OWNER))
+    with TestClient(create_app(storage, analyzer="none", start_worker=False)):
+        assert key_warnings(caplog, key) == []
+    key.unlink()
+    with TestClient(create_app(storage, analyzer="none", start_worker=False)):
+        said = key_warnings(caplog, key)
+    assert len(said) == 1 and "codes" in said[0], said
+    assert invite["code"] not in said[0] and invite["token"] not in said[0]
+
+
+# --- health -------------------------------------------------------------------------------------------------
+
+def test_health_says_how_links_look_here(client):
+    body = client.get("/v1/health").json()
+    # No address of the server stands in a link yet, so the app shows the code.
+    assert body["links"] == {"publicUrl": False, "codeLength": links.CODE_LENGTH} == {"publicUrl": False, "codeLength": 8}

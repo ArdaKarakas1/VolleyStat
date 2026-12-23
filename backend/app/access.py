@@ -1,6 +1,6 @@
 """Who may see and change what (docs/API_V1.md, section 10; ADR-0119, B3).
 
-Every route except the three public ones runs `accounts.current_user` before it reads anything.
+Every route except the four public ones runs `accounts.current_user` before it reads anything.
 A route then finds its object, resolves it to its match with `match_of` and calls `require` before
 any check that names a version, a state, an offset, a key or a quota. An object that does not exist
 answers 404 with its own code; an object the caller may not see answers 403 NOT_A_MEMBER with no
@@ -27,7 +27,8 @@ if TYPE_CHECKING:
 
 READ, REVIEW = "READ", "REVIEW"
 ROLES = (READ, REVIEW)
-PUBLIC = frozenset({("GET", "/v1/health"), ("POST", "/v1/auth/register"), ("POST", "/v1/auth/login")})
+PUBLIC = frozenset({("GET", "/v1/health"), ("POST", "/v1/auth/register"), ("POST", "/v1/auth/login"),
+                    ("POST", "/v1/links/resolve")})
 
 # kind -> (the query that returns the match row of the object, the 404 code, its message). The
 # messages repeat the ones the routes sent before access existed (find_upload, find_video, ...).

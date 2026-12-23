@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import APIRouter, Depends, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -36,6 +36,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import deletion
 from .db import connector, empty_write_ahead_log, migrate, new_id
 from .errors import fail, fail_with_headers
+
+if TYPE_CHECKING:
+    # Both modules import this one.
+    from .joinlive import JoinQueue
+    from .links import LinkKey
 
 log = logging.getLogger(__name__)
 
@@ -670,7 +675,7 @@ def current_user_dependency(connect) -> Callable[..., Caller]:
 
 def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: HashPool,
            current_user: Callable[..., Caller], files: deletion.MediaFiles, release: Callable[[str], None],
-           uptime: Callable[[Any], float]) -> APIRouter:
+           uptime: Callable[[Any], float], queue: JoinQueue, link_key: LinkKey) -> APIRouter:
     routes = APIRouter()
 
     def open_session(db, user_id: str, moment: datetime) -> dict[str, str]:

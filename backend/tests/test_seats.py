@@ -344,7 +344,9 @@ def test_a_seat_change_writes_only_the_seats_and_the_count(client, storage):
     # The other team keeps its seats and its count: the move and the count write this team's rows only.
     assert holders(storage, other["id"]) == {other["members"][0]["userId"]: "STARTER", starting[0]: "STARTER",
                                              waiting[0]: "SUBSTITUTE"}
-    assert after["seat_pools"] == [{**row, "substitute_seats": 5 if row["team_id"] == team["id"] else 2}
+    # A change moves the version of its pool by one: with it the server publishes the new numbers.
+    changed = {"substitute_seats": 5, "queue_version": 1}
+    assert after["seat_pools"] == [{**row, **(changed if row["team_id"] == team["id"] else {})}
                                    for row in before["seat_pools"]]
     for table in ("teams", "users", "matches"):
         assert after[table] == before[table], table

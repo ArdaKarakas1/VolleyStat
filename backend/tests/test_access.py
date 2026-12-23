@@ -16,9 +16,11 @@ from starlette.routing import Route as StarletteRoute
 from app import access, accounts, media
 from app.access import READ, REVIEW
 from app.bodylimit import MAX_JSON_BODY_BYTES
+from app.jointypes import JoinSettings
+from app.writerlock import WriterLock
 from tests.helpers import (
-    NO_SESSION, OWNER, STRANGER, As, ScriptedAnalyzer, as_account, bearer, card_of, create_team, decide, execute,
-    ready_video, request_job, rows, run_pending, seed_member, serve, session_for, user_id_of,
+    NO_SESSION, OWNER, STRANGER, As, ScriptedAnalyzer, as_account, bearer, card_of, claim, create_team, decide, execute,
+    invite_of, ready_video, request_job, rows, run_pending, seed_member, serve, session_for, user_id_of,
 )
 from tests.test_api import create_match, create_upload
 from tests.test_media import store
@@ -32,8 +34,8 @@ OTHER_RULE = {"setsToWin": 2, "setTarget": 21, "decidingSetTarget": 15}
 UPLOAD_BODY = {"fileName": "mac.mp4", "sizeBytes": 10, "mimeType": "video/mp4", "rightsAttested": True,
                "allowTraining": False}
 TEAM_BODY = {"name": "Erişim Takımı"}
-# The access roles of the team routes: any member, or the captain only.
-MEMBER, CAPTAIN = "MEMBER", "CAPTAIN"
+# The access roles of the team routes: any member, or the captain only. An attempt belongs to one person.
+MEMBER, CAPTAIN, PERSON = "MEMBER", "CAPTAIN", "PERSON"
 # The seeded member of the world's team (a substitute), whose session the captain-only walk uses.
 TEAM_MEMBER = "test.takim.uyesi"
 # The jersey of the world's captain, and an account id that is no member of the world's team.
@@ -45,7 +47,7 @@ NO_MEMBER = str(uuid.UUID(int=7))
 class Route:
     """How the walk calls a route. `kind` is the object the path names (None: the caller's own account,
     or a new match) and `role` the access role the route checks (READ or REVIEW on a match; MEMBER or
-    CAPTAIN on a team). The valid request is stale where the route checks a version, an offset or a bound,
+    CAPTAIN on a team; PERSON on an attempt). The valid request is stale where the route checks a version, an offset or a bound,
     so only the access check stands between a stranger and an answer that names something. `bad` is a
     request whose body, query or header has the wrong form."""
     kind: str | None
@@ -137,10 +139,27 @@ WALK: dict[tuple[str, str], Any] = {
     ("DELETE", "/v1/teams/{team_id}/logo"): Route("team", CAPTAIN),
     ("GET", "/v1/teams/{team_id}/logo"): Route("team", MEMBER, params={"size": "large"},
                                                 bad={"params": {"size": "huge"}}),
+    ("POST", "/v1/links/resolve"): PUBLIC,
+    ("GET", "/v1/teams/{team_id}/invite"): Route("team", CAPTAIN),
+    ("POST", "/v1/teams/{team_id}/invite"): Route("team", CAPTAIN, json={}, bad=WRONG_SHAPE),
+    ("DELETE", "/v1/teams/{team_id}/invite"): Route("team", CAPTAIN),
+    ("GET", "/v1/teams/{team_id}/live"): Route("team", CAPTAIN, params={"wait": 0}, bad={"params": {"wait": 99}}),
+    # The link names what the caller joins, so any account may ask, and the path names no object.
+    ("POST", "/v1/join-attempts"): Route(None, None, json={"link": {"token": "no-link-has-this"}}, bad=WRONG_SHAPE),
+    ("GET", "/v1/join-attempts/{attempt_id}"): Route("attempt", PERSON, params={"wait": 0}, bad={"params": {"wait": 99}}),
+    ("POST", "/v1/join-attempts/{attempt_id}/ack"): Route("attempt", PERSON, json={}, bad=WRONG_SHAPE),
+    ("POST", "/v1/join-attempts/{attempt_id}/decision"): Route("attempt", PERSON, json={"decision": "ACCEPT"},
+                                                               bad=WRONG_SHAPE),
+    ("DELETE", "/v1/join-attempts/{attempt_id}"): Route("attempt", PERSON),
 }
+# These four take their place in the line of writers when they arrive, and read the session in that transaction.
+IN_ORDER = {("POST", "/v1/join-attempts"), ("POST", "/v1/join-attempts/{attempt_id}/ack"),
+            ("POST", "/v1/join-attempts/{attempt_id}/decision"), ("DELETE", "/v1/join-attempts/{attempt_id}")}
 NOT_FOUND = {"match": "MATCH_NOT_FOUND", "upload": "UPLOAD_NOT_FOUND", "video": "VIDEO_NOT_FOUND",
              "job": "ANALYSIS_NOT_FOUND", "card": "CARD_NOT_FOUND", "rally": "RALLY_NOT_FOUND",
-             "team": "TEAM_NOT_FOUND"}
+             "team": "TEAM_NOT_FOUND", "attempt": "ATTEMPT_NOT_FOUND"}
+# What an account reads that has nothing to do with the object.
+NOT_YOURS = {"attempt": "NOT_YOUR_ATTEMPT"}
 SESSION_ROUTES = {operation: route for operation, route in WALK.items() if route is not PUBLIC}
 OBJECT_ROUTES = {operation: route for operation, route in SESSION_ROUTES.items() if route.kind is not None}
 
@@ -195,9 +214,11 @@ class World:
 @pytest.fixture
 def world(storage, make_clip):
     """The owner's personal match with a READY video, a NEEDS_REVIEW job, its cards and rallies, and an
-    unfinished upload. The owner also captains a team with a logo, a member on a substitute seat and a removed
-    account in its blocks. The stranger owns a personal match and a team of its own."""
-    with serve(storage, ScriptedAnalyzer()) as owner:
+    unfinished upload. The owner also captains a team with a logo, an invite, a member on a substitute seat and a
+    removed account in its blocks. The stranger owns a personal match and a team of its own, in which the owner
+    decides on a seat."""
+    # The walk asks for one attempt more often in a second than a phone may, and wants the answer behind that limit.
+    with serve(storage, ScriptedAnalyzer(), join=JoinSettings(per_second=1000)) as owner:
         video = ready_video(owner, make_clip)
         job = request_job(owner, video["id"])
         assert run_pending(owner) == 1
@@ -212,9 +233,13 @@ def world(storage, make_clip):
         removed = seed_member(storage, team["id"], "test.cikarilan")
         assert owner.delete(f"/v1/teams/{team['id']}/members/{removed}").status_code == 204
         assert owner.put(f"/v1/teams/{team['id']}/logo", json=logo_body()).status_code == 200
+        invite_of(owner, team["id"])
         stranger = as_account(owner, storage, STRANGER)
         assert stranger.post("/v1/matches", json=MATCH_BODY).status_code == 201
-        create_team(stranger, name="Yabancının Takımı")
+        theirs = create_team(stranger, name="Yabancının Takımı")
+        attempt = claim(owner, invite_of(stranger, theirs["id"])["token"])
+        assert attempt.status_code == 201, attempt.text
+        ids["attempt_id"] = attempt.json()["id"]
         yield World(owner, stranger, ids, storage, as_account(owner, storage, TEAM_MEMBER))
 
 
@@ -249,7 +274,7 @@ def test_the_walk_lists_every_route_of_the_app(storage):
         assert {operation for operation, route in WALK.items() if route is PUBLIC} == access.PUBLIC
         assert {(method.upper(), path) for path, operations in app.openapi()["paths"].items()
                 for method in operations} == set(WALK)
-    assert len(WALK) == 52
+    assert len(WALK) == 62
 
 
 @pytest.mark.parametrize("extra", ["mount", "websocket", "sub-app"])
@@ -294,7 +319,8 @@ def test_every_route_answers_a_stranger_403_not_a_member_and_changes_nothing(wor
     for (method, path), route in OBJECT_ROUTES.items():
         if (method, path) == ("PUT", "/v1/teams/{team_id}"):
             continue  # another account's team id answers 409 (test_put_of_another_accounts_team_id_...)
-        error = refused_as(world.stranger.request(method, world.url(path), **route.valid()), 403, "NOT_A_MEMBER")
+        code = NOT_YOURS.get(route.kind, "NOT_A_MEMBER")
+        error = refused_as(world.stranger.request(method, world.url(path), **route.valid()), 403, code)
         assert error["details"] == {}
     assert snapshot(world.storage) == before
 
@@ -304,8 +330,8 @@ def test_every_route_of_a_legacy_match_answers_403_even_to_its_former_owner(worl
         db.execute("UPDATE matches SET status='LEGACY', owner_user_id=NULL WHERE id=?", (world.ids["match_id"],))
     before = snapshot(world.storage)
     for (method, path), route in OBJECT_ROUTES.items():
-        if route.kind == "team":
-            continue  # a team has no LEGACY state, and the owner still captains the world's team
+        if route.kind in ("team", "attempt"):
+            continue  # neither has a LEGACY state: the owner still captains the world's team and decides on a seat
         error = refused_as(world.owner.request(method, world.url(path), **route.valid()), 403, "NOT_A_MEMBER")
         assert error["details"] == {}
     # A repeated PUT of the id and the deletion of the match are refused too.
@@ -333,7 +359,9 @@ def test_every_captain_route_answers_a_member_403_captain_only_and_changes_nothi
         ("PUT", "/v1/teams/{team_id}/settings"), ("PUT", "/v1/teams/{team_id}/seats"),
         ("GET", "/v1/teams/{team_id}/blocks"), ("DELETE", "/v1/teams/{team_id}/blocks/{user_id}"),
         ("POST", "/v1/teams/{team_id}/joins-seen"), ("POST", "/v1/teams/{team_id}/captain"),
-        ("DELETE", "/v1/teams/{team_id}"), ("PUT", "/v1/teams/{team_id}/logo"), ("DELETE", "/v1/teams/{team_id}/logo")}
+        ("DELETE", "/v1/teams/{team_id}"), ("PUT", "/v1/teams/{team_id}/logo"), ("DELETE", "/v1/teams/{team_id}/logo"),
+        ("GET", "/v1/teams/{team_id}/invite"), ("POST", "/v1/teams/{team_id}/invite"),
+        ("DELETE", "/v1/teams/{team_id}/invite"), ("GET", "/v1/teams/{team_id}/live")}
     before = snapshot(world.storage)
     for (method, path), route in captain_routes.items():
         error = refused_as(world.member.request(method, world.url(path), **route.valid()), 403, "CAPTAIN_ONLY")
@@ -468,22 +496,35 @@ def test_a_write_whose_session_ended_in_between_writes_nothing(client, storage, 
 
 
 def test_every_write_route_reads_the_session_again_in_its_write_transaction(world, monkeypatch):
-    original = accounts.live_session
+    original, held = accounts.live_session, WriterLock.held
     ended = []
+
+    def end(hashed):
+        ended.append(hashed)
+        with closing(sqlite3.connect(world.storage / "volleystat.sqlite3")) as other, other:
+            other.execute("DELETE FROM sessions WHERE token_hash=?", (hashed,))
 
     def read_then_end(db, hashed, moment):
         row = original(db, hashed, moment)
         if not ended:
-            ended.append(hashed)
-            with closing(sqlite3.connect(world.storage / "volleystat.sqlite3")) as other, other:
-                other.execute("DELETE FROM sessions WHERE token_hash=?", (hashed,))
+            end(hashed)
         return row
 
-    monkeypatch.setattr(accounts, "live_session", read_then_end)
+    def end_while_in_line(lock, *place):
+        # A route in the order of arrival reads the session in its transaction only. This is the moment before it
+        # begins: the request has its place in the line, and the session ends.
+        if not ended and any(ticket is not None for ticket in place):
+            end(accounts.digest(session_for(world.storage)))
+        return held(lock, *place)
+
     writes = {**{key: route for key, route in OBJECT_ROUTES.items() if key[0] != "GET"},
-              ("POST", "/v1/matches"): SESSION_ROUTES[("POST", "/v1/matches")]}
+              **{key: SESSION_ROUTES[key] for key in (("POST", "/v1/matches"), ("POST", "/v1/join-attempts"))}}
+    assert IN_ORDER <= set(writes)
     for (method, path), route in writes.items():
         ended.clear()
+        in_order = (method, path) in IN_ORDER
+        monkeypatch.setattr(accounts, "live_session", original if in_order else read_then_end)
+        monkeypatch.setattr(WriterLock, "held", end_while_in_line if in_order else held)
         world.owner.headers.update(bearer(session_for(world.storage)))
         before = snapshot(world.storage)
         response = world.owner.request(method, world.url(path), **route.valid())
@@ -601,7 +642,7 @@ def test_the_api_docs_routes_are_off(client, anonymous):
             assert response.status_code == 404, path
             assert response.json()["error"]["code"] == "NOT_FOUND"
     # The committed document is still built from the app (tests/test_openapi.py).
-    assert client.app.openapi()["info"]["version"] == "0.10.0"
+    assert client.app.openapi()["info"]["version"] == "0.11.0"
 
 
 # --- the decision replay ----------------------------------------------------------------------------
