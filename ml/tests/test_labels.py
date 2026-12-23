@@ -109,6 +109,16 @@ def test_schema_with_an_unknown_keyword_is_refused():
         labels._reject_unsupported({"type": "object", "properties": {"x": {"maximum": 3}}}, "#")
     with pytest.raises(ValueError, match="unsupported type"):
         labels._reject_unsupported({"type": "date"}, "#")
+    with pytest.raises(ValueError, match="#/properties/x: additionalProperties is supported as false only"):
+        labels._reject_unsupported({"properties": {"x": {"additionalProperties": {"type": "string"}}}}, "#")
+
+
+def test_fields_that_a_schema_does_not_name_are_refused_only_where_it_says_so():
+    closed = {"type": "object", "properties": {"a": {"type": "object"}}, "additionalProperties": False}
+    assert labels.structure_problems({"a": {"b": 1}, "c": 2, "d\n": 3}, closed) == [
+        "$: unknown field 'c'", r"$: unknown field 'd\n'"]
+    # The annotation schema allows fields of its own user.
+    assert validate_annotation({**document(), "note": "x"}) == []
 
 
 # --- domain rules ----------------------------------------------------------------------

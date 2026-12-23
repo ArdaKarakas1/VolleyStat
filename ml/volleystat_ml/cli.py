@@ -1,4 +1,5 @@
-"""Command line: python -m volleystat_ml <segment|evaluate|evaluate-winner|agreement|validate-labels|make-splits|check-leakage>.
+"""Command line: python -m volleystat_ml <segment|evaluate|evaluate-winner|agreement|check-result|
+validate-labels|make-splits|check-leakage>.
 
 Exit codes: 0 success, 1 the check found problems, 2 the input could not be used.
 Input that can not be used is reported on standard error as "error: ..." without a
@@ -21,7 +22,7 @@ from typing import Any, Callable, NoReturn, Sequence
 
 import numpy as np
 
-from . import agreement, labels, metrics, segmenter, splits, winner
+from . import agreement, labels, metrics, official, segmenter, splits, winner
 
 EXIT_OK, EXIT_FOUND, EXIT_UNUSABLE = 0, 1, 2
 
@@ -181,6 +182,17 @@ def _parser() -> argparse.ArgumentParser:
     agree.add_argument("--json", action="store_true",
                        help="print JSON instead of text; below 30 compared pairs its agreement rate and kappa are null")
     agree.set_defaults(run=_agreement)
+
+    result = commands.add_parser(
+        "check-result",
+        help="compare the rallies found in the video of a match with the official score of that match")
+    result.add_argument("--result", type=Path, required=True,
+                        help="official result JSON (schemas/OFFICIAL_RESULT_V1.json), written by a person from a public score")
+    result.add_argument("--pred", type=Path, required=True,
+                        help="JSON written by 'segment', or the saved answer of GET /v1/analyses/{jobId}/rallies")
+    result.add_argument("--json", action="store_true",
+                        help="print JSON instead of text; what was not compared is null, with the reason")
+    result.set_defaults(run=_check_result)
 
     validate = commands.add_parser("validate-labels", help="check an annotation JSON file against schema V3 and the domain rules")
     validate.add_argument("file", type=Path)
@@ -702,7 +714,10 @@ def _whole(value: Any) -> bool:
 
 def _proposals_from_json(path: Path) -> tuple[str, list[winner.Proposal], tuple[str, str] | None]:
     """Read the proposals of one analyzer output. Returns (video id, proposals, analyzer id and version)."""
-    document = _read_json(path)
+    return _proposals_from_document(path, _read_json(path))
+
+
+def _proposals_from_document(path: Path, document: Any) -> tuple[str, list[winner.Proposal], tuple[str, str] | None]:
     if not isinstance(document, dict):
         raise InputError(f"{path}: expected an object with videoId and rallies[]")
     mock, analyzer = document.get("mock", False), document.get("analyzer")
@@ -1184,3 +1199,192 @@ def _print_g3(gate: winner.G3, evaluation: winner.Evaluation, videos: int, match
     print("  the intervals treat the rallies as independent draws; an interval that lies above a target does so "
           "only under that assumption")
     print("  video ids were compared by name; file hashes were not verified")
+
+
+# --- check-result -------------------------------------------------------------------------
+
+# The keys of a rally in the server's list whose values this command reads, and what each may hold.
+_LIST_VALUES = {
+    "status": ("PROPOSED", "VERIFIED", "UNRESOLVED", "REJECTED"),
+    "origin": ("ANALYZER", "USER"),
+    "proposedWinner": _PROPOSED_VALUES,
+    "winner": (*winner.SIDES, None),
+}
+# The uncertainty reason of every interval the demo analyzer invents (backend/app/analyzers/demo.py).
+_MOCK_REASON = "MOCK_DATA"
+
+
+def _is_server_list(document: Any) -> bool:
+    if not isinstance(document, dict):
+        return False
+    rallies = document.get("rallies")
+    return (any(key in document for key in _REVIEWED_LIST_KEYS)
+            or isinstance(rallies, list) and any(isinstance(rally, dict) and "status" in rally for rally in rallies))
+
+
+def _duration(path: Path, document: dict[str, Any], key: str) -> int | None:
+    value = document.get(key)
+    if value is not None and not (_whole(value) and value > 0):
+        raise InputError(f"{path}: {key} must be whole milliseconds, found {value!r}")
+    return value
+
+
+def _rallies_to_check(path: Path) -> tuple[list[official.Rally], int | None, dict[str, Any]]:
+    """Read the output of an analyzer or the rally list of the server. Returns the rallies that
+    count, the duration of the video, and what the file says about where they come from."""
+    document = _read_json(path)
+    if not _is_server_list(document):
+        video_id, proposals, analyzer = _proposals_from_document(path, document)
+        status = document.get("status")
+        return ([official.Rally(proposal.start_ms, proposal.end_ms, proposal.proposed_winner if proposal.automatic else None)
+                 for proposal in proposals], _duration(path, document, "durationMs"),
+                {"kind": "ANALYZER_OUTPUT", "videoId": video_id,
+                 "analyzer": None if analyzer is None else {"id": analyzer[0], "version": analyzer[1]},
+                 "analyzerStatus": status if isinstance(status, str) else None, "rallyListVersion": None,
+                 "ralliesInFile": len(proposals), "rejectedByPerson": 0, "madeByPerson": 0})
+
+    version, listed, video_id = document.get("rallyListVersion"), document.get("rallies"), document.get("videoId")
+    if not (_whole(version) and isinstance(listed, list)):
+        raise InputError(f"{path}: expected an object with rallyListVersion and rallies[]; "
+                         "save the whole answer of GET /v1/analyses/{jobId}/rallies")
+    rallies, rejected, made = [], 0, 0
+    for index, rally in enumerate(listed):
+        where = f"{path}: rallies[{index}]"
+        if not isinstance(rally, dict):
+            raise InputError(f"{where}: expected an object")
+        start, end = rally.get("startMs"), rally.get("endMs")
+        if not (_whole(start) and _whole(end)):
+            raise InputError(f"{where}: startMs and endMs must be whole milliseconds")
+        for key, allowed in _LIST_VALUES.items():
+            if key not in rally or rally[key] not in allowed:
+                found = repr(rally[key]) if key in rally else "no such key"
+                raise InputError(f"{where}: {key} must be {' or '.join('null' if value is None else value for value in allowed)}, "
+                                 f"found {found}")
+        if (rally["status"] == "VERIFIED") != (rally["winner"] is not None):
+            raise InputError(f"{where}: a rally has a winner exactly when its status is VERIFIED, "
+                             f"found {rally['status']} and {rally['winner'] or 'null'}")
+        reasons = rally.get("uncertaintyReasons")
+        if isinstance(reasons, list) and _MOCK_REASON in reasons:
+            raise InputError(f"{where} carries {_MOCK_REASON}, so the list comes from a mock analyzer; a mock result is not a measurement")
+        if rally["status"] == "REJECTED":
+            rejected += 1
+            continue
+        made += rally["origin"] == "USER"
+        proposed = rally["proposedWinner"] if rally["proposedWinner"] in winner.SIDES else None
+        rallies.append(official.Rally(start, end, rally["winner"] or proposed, winner_from_person=rally["winner"] is not None))
+    _checked([(rally.start_ms, rally.end_ms) for rally in rallies], str(path))
+    return rallies, _duration(path, document, "videoDurationMs"), {
+        "kind": "SERVER_RALLY_LIST", "videoId": None if video_id is None else str(video_id), "analyzer": None,
+        "analyzerStatus": None, "rallyListVersion": version,
+        "ralliesInFile": len(listed), "rejectedByPerson": rejected, "madeByPerson": made}
+
+
+def _check_result(args: argparse.Namespace) -> int:
+    def refuse(problems: Sequence[str]) -> NoReturn:
+        raise InputError("\n".join(f"{args.result}: {problem}" for problem in problems))
+
+    try:
+        result = official.read_result(_read_json(args.result))
+    except official.ResultError as error:
+        refuse(error.problems)
+    rallies, duration_ms, prediction = _rallies_to_check(args.pred)
+    if prediction["videoId"] is not None and prediction["videoId"] != result.video_id:
+        raise InputError(f"{args.pred}: is about video '{prediction['videoId']}', but {args.result} describes video '{result.video_id}'")
+    if duration_ms is not None:
+        late = official.after_the_video(result, duration_ms)
+        if late:
+            refuse(late)
+    check = official.compare(result, rallies)
+    from_person = sum(rally.winner_from_person for rally in rallies)
+    unknown = sum(rally.winner is None for rally in rallies)
+    prediction.update(ralliesCounted=len(rallies), winners={
+        "fromPerson": from_person, "fromAnalyzer": len(rallies) - from_person - unknown, "unknown": unknown})
+    rules = result.rules
+
+    if args.json:
+        print(json.dumps({
+            "videoId": result.video_id,
+            "videoIdCompared": prediction.pop("videoId") is not None,
+            "videoHoldsWholeMatch": result.video_holds_whole_match,
+            "source": {"url": result.source_url, "retrievedOn": result.retrieved_on},
+            "rules": {"setsToWin": rules.sets_to_win, "setTarget": rules.set_target, "decidingSetTarget": rules.deciding_set_target},
+            "prediction": prediction,
+            **check.to_dict(),
+            "inputs": {"result": _file_digests([args.result])[0], "pred": _file_digests([args.pred])[0]},
+        }, indent=2))
+        return EXIT_OK if check.agrees else EXIT_FOUND
+
+    home, away = result.sets_won
+    print(f"Check against the official result, video {result.video_id}")
+    print(f"official result: {home}-{away} in sets ({', '.join(f'{entry.home}-{entry.away}' for entry in result.sets)}), "
+          f"HOME first, read on {result.retrieved_on} at {result.source_url}")
+    print(f"rules: {rules.sets_to_win} set(s) win the match; a set ends at {rules.set_target}, set {rules.deciding_set_number} "
+          f"at {rules.deciding_set_target}, with a lead of {official.WIN_BY}")
+    if prediction["kind"] == "ANALYZER_OUTPUT":
+        analyzer, status = prediction["analyzer"], prediction["analyzerStatus"]
+        print("rallies: proposed by the analyzer " + (f"{analyzer['id']} {analyzer['version']}" if analyzer else "(not named)")
+              + (f", status {status}" if status is not None else ""))
+        print(f"rallies counted: {len(rallies)}")
+    else:
+        print(f"rallies: rally list of the server, version {prediction['rallyListVersion']}")
+        if prediction["videoId"] is None:
+            print("  the list names no video, so this command can not tell whether it belongs to this match")
+        print(f"rallies counted: {len(rallies)} of the {prediction['ralliesInFile']} in the list; "
+              f"{prediction['rejectedByPerson']} rejected by a person and left out, {prediction['madeByPerson']} made by a person")
+        # Every winner decision and every correction moves the version on.
+        if prediction["rallyListVersion"] or from_person or prediction["rejectedByPerson"] or prediction["madeByPerson"]:
+            print("  a person worked on this list, and it does not say which rallies were moved or merged: "
+                  "its counts describe the list, not the analyzer alone")
+    print(f"winners: {from_person} from a person, {len(rallies) - from_person - unknown} from the analyzer, {unknown} unknown")
+    if from_person:
+        print("  where the winners of a person agree, that says nothing about the analyzer")
+
+    if check.outside is None:
+        print(f"single sets: not compared, {check.sets[0].not_compared}")
+    for entry in check.sets if check.outside is not None else ():
+        title = f"set {entry.official.number}, {entry.official.home}-{entry.official.away}"
+        if entry.comparison is None:
+            print(f"{title}: not compared, {entry.not_compared}")
+        else:
+            _print_comparison(title, entry.comparison)
+    if check.outside is not None:
+        compared = "every set" if check.whole is not None else "the compared sets"
+        print(f"rallies outside {compared}: {check.outside}")
+    if check.whole is None:
+        print(f"whole match: not compared, {check.whole_not_compared}")
+    else:
+        _print_comparison("whole match", check.whole)
+
+    checks = check.checks()
+    differing = [name for name, agrees in checks.items() if not agrees]
+    print(f"result: {len(differing)} of the {len(checks)} comparisons that could be made differ: {', '.join(differing)}"
+          if differing else f"result: no difference in the {len(checks)} comparison(s) that could be made")
+    never = [what for what in ("winners per side", "order") if not any(name.endswith(what) for name in checks)]
+    if never:
+        print(f"never compared: {', '.join(never)}")
+    print("No agreement here proves that a rally starts and ends in the right place. "
+          "'evaluate' checks that against gold labels.")
+    return EXIT_OK if check.agrees else EXIT_FOUND
+
+
+def _print_comparison(title: str, comparison: official.Comparison) -> None:
+    difference = f"{comparison.difference:+d}" if comparison.difference else "0"
+    print(f"{title}: official points {comparison.points}, rallies {comparison.rallies}, difference {difference}")
+    print(f"  {comparison.meaning}")
+    if comparison.winners is None:
+        print(f"  winners per side: not compared, {comparison.winners_not_compared}")
+    else:
+        same = comparison.winners == (comparison.home, comparison.away)
+        print(f"  winners per side: HOME {comparison.winners[0]}, AWAY {comparison.winners[1]}; "
+              + ("the same as the official points" if same else f"official HOME {comparison.home}, AWAY {comparison.away}"))
+    order = comparison.order
+    if order is None:
+        print(f"  order: not compared, {comparison.order_not_compared}")
+        return
+    sources = [f"{agree}/{compared} from {name}" for name, counts in (("a person", order.person), ("the analyzer", order.analyzer))
+               if counts is not None for agree, compared in [counts]]
+    print(f"  order: {order.agree}/{order.compared} winners are the official ones ({', '.join(sources)})")
+    if order.first_difference is not None:
+        number, side, rally = order.first_difference
+        print(f"    first difference at point {number}: officially {side}, but {rally.winner} in the rally from "
+              f"{rally.start_ms} to {rally.end_ms} ms")
