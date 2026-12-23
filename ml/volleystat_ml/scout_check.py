@@ -4,7 +4,7 @@ A scout rally is known from its serve to its last contact. It ended some time af
 the scout wrote the point (see scout.py), so no line gives its end. From this follow the rules here:
 
 - A prediction touches a rally when it covers at least TOUCH_MS of the time from the serve to the last
-  contact, or starts within START_LIMITS_MS[-1] of the serve and reaches over it. Between the last
+  contact, or starts within START_LIMITS_MS[-1] of the serve and ends after it. Between the last
   contact and the point the teams already celebrate. A prediction that lies only there has not found
   the rally: an analyzer that reported the pauses instead of the rallies would find every one.
 - Predictions and rallies are paired one to one, in the order of play, so that the paired ones share as
@@ -52,6 +52,8 @@ START_LIMITS_MS = (1_000, 2_000)
 # analyzer that reports what follows a rally would get the offset that hides it.
 MIN_FITS = 10
 FAR_MS = 10_000
+# No recording is a day apart from its scout file. Larger offsets are neither accepted nor looked at.
+MAX_OFFSET_MS = 86_400_000
 # A smaller set can miss half of its starts by chance.
 MIN_SET = 5
 
@@ -375,11 +377,13 @@ def look_for_shift(scout: Scout, predictions: Sequence[Prediction], offset_ms: i
     serves = [rally.start_s * SECOND_MS for rally in rallies]
     starts = sorted(prediction.start_ms for prediction in predictions)
     here = sum(error is not None for error in _fits(serves, starts, offset_ms))
-    if not starts:
+    reach = START_LIMITS_MS[-1] // SECOND_MS
+    # Filtered before numpy sees them: a broken list can hold a time that fits no integer type.
+    gaps = [start - serve for start in starts for serve in serves if abs(start - serve) <= MAX_OFFSET_MS]
+    if not gaps:
         return Shift(offset_ms, len(serves), here, 0)
 
-    seconds = np.rint((np.array(starts)[None, :] - np.array(serves)[:, None]) / SECOND_MS).astype(np.int64).ravel()
-    reach = START_LIMITS_MS[-1] // SECOND_MS
+    seconds = np.rint(np.array(gaps) / SECOND_MS).astype(np.int64)
     lowest = int(seconds.min()) - reach
     offsets = np.arange(lowest, int(seconds.max()) + reach + 1)
     # How many pairs of a serve and a start lie within the reach of each offset. A start can be near two

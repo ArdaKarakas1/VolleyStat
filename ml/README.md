@@ -13,9 +13,11 @@ Bu algoritmanın gerçek voleybol videosundaki doğruluğunu kimse ölçmedi. "D
 | `volleystat_ml/winner.py` | Bu modül bir kazanan bileşeninin önerilerini gold kazananlarla karşılaştırır: seçici precision, otomatik kapsama, kalibrasyon ve G3 hedefleriyle karşılaştırma. Depoda kazanan öneren bir bileşen yoktur. |
 | `volleystat_ml/agreement.py` | Bu modül iki anotatörün aynı videolara verdiği etiketleri karşılaştırır: ralli sınırı, kazanan taraf ve servis tarafı. |
 | `volleystat_ml/official.py` | Bu modül bir videodaki rallileri maçın yayımlanmış resmi sonucuyla karşılaştırır: set başına ralli adedi, takım başına kazanılan ralli ve kazananların sırası. |
+| `volleystat_ml/scout.py` | Bu modül bir Data Volley maç dosyasını (`.dvw`) okur ve oyunun kurallarına göre denetler: ralliler, videodaki zamanları, kazananlar ve servis atan taraflar. Modül hiçbir adı tutmaz. |
+| `volleystat_ml/scout_check.py` | Bu modül bir videodaki rallileri o maçın Data Volley dosyasıyla ralli ralli karşılaştırır. |
 | `volleystat_ml/labels.py` | Bu modül etiket dosyasını V3 şemasına ve alan kurallarına göre denetler. |
 | `volleystat_ml/splits.py` | Bu modül videoları maç grubuna göre train, validation ve test kümelerine ayırır, sızıntı arar ve kilit manifestini yazar. |
-| `volleystat_ml/cli.py` | Bu modül sekiz alt komutu çalıştırır. |
+| `volleystat_ml/cli.py` | Bu modül dokuz alt komutu çalıştırır. |
 | `schemas/` | Bu klasör devir paketindeki şemanın ve üç CSV şablonunun değişmemiş kopyalarını tutar. Klasördeki `OFFICIAL_RESULT_V1.json` şeması bu depoya aittir ve devir paketinde yer almaz. |
 | `tests/` | Bu klasör sentetik kliplerle çalışan testleri tutar. |
 
@@ -66,7 +68,7 @@ Sentetik testler yalnızca tesisatın çalıştığını kanıtlar. Testler şun
 - Segmenter zaman damgası boşluğunu durgun düzey saymaz ve aralıkları videonun ilk karesinden sayar.
 - Segmenter tamamen durağan bir dinlenme görüntüsünü durgun düzey sayar ve tek tek gelen kopya kareleri ikinci bir düzey saymaz.
 - Segmenter ilerlemeyi gerçek kare sayısıyla bildirir, `ffmpeg` sürecini her durumda kapatır ve videoyu belleğe yığmaz.
-- Metrik, uyum, resmi sonuç, etiket ve küme araçları kendi kurallarını uygular.
+- Metrik, uyum, resmi sonuç, Data Volley, etiket ve küme araçları kendi kurallarını uygular.
 
 Testler algoritmanın gerçek bir voleybol maçında ralli bulduğunu göstermez. Gerçek voleybol videosundaki doğruluğu kimse ölçmedi: Kimse bu algoritmayı gerçek maç videosunda çalıştırıp sonucu gold etiketlerle karşılaştırmadı. Bu yüzden bu belge gerçek maç için doğruluk, isabet ya da hata oranı vermez. Sentetik kliplerden çıkan sayılar gerçek maç hakkında bilgi taşımaz.
 
@@ -98,6 +100,7 @@ Algoritma yalnızca görüntünün ne kadar değiştiğini ölçer ve hareketi k
 3. `make-splits` komutu test kümesini maç grubuna göre ayırır ve kilitler. Ekip komutun yazdığı `content_sha256` değerini dosyanın dışında bir yere, örneğin deney kaydına yazar. Envantere video eklenince ekip yeni kilidi `--previous` seçeneğiyle üretir ve iki kilidi `check-leakage` komutuyla karşılaştırır.
 4. `segment` komutu test videolarını işler. `evaluate` komutu tahminleri gold etiketlerle karşılaştırır.
 5. Bir kazanan bileşeni geldiğinde `evaluate-winner` komutu o bileşenin önerilerini gold kazananlarla karşılaştırır. Depoda bugün kazanan öneren bir bileşen yoktur.
+6. Ekip bir maçın videosunu ve video zamanı taşıyan Data Volley dosyasını kullanma izni alırsa `check-scout` komutu o maçta elle etiket olmadan ralli ralli karşılaştırma yapar.
 
 `evaluate` komutu 30'dan az gold rallide oran yazmaz. Komut bu durumda ham sayıları ve güven aralığını verir. Bu kural metin çıktısında da `--json` çıktısında da geçerlidir.
 
@@ -114,7 +117,7 @@ pip install -e ml
 
 Her komut `python -m volleystat_ml <alt komut>` biçiminde çalışır. Komutlar üç çıkış kodu kullanır: `0` başarıyı, `1` denetimin sorun bulduğunu, `2` komutun girdiyi kullanamadığını bildirir. Her alt komut `--help` seçeneğiyle kendi seçeneklerini listeler.
 
-Komut kullanamadığı girdiyi standart hataya `error: ...` biçiminde tek satırla yazar ve hata izi (traceback) basmaz. Komutun okuyamadığı dosya, UTF-8 olmayan dosya, dosya yerine gelen klasör ve aralığının dışında kalan seçenek değeri bu gruba girer. Argüman ayrıştırıcı seçenek aralıklarını komut çalışmadan önce denetler. Bir dosyanın birden çok satırı kural bozuyorsa komut her satırı ayrı bir satırda yazar. Komutlar CSV ve JSON dosyalarını UTF-8 olarak okur ve başka kodlamayla gelen dosyayı tahminle çözmez.
+Komut kullanamadığı girdiyi standart hataya `error: ...` biçiminde tek satırla yazar ve hata izi (traceback) basmaz. Komutun okuyamadığı dosya, UTF-8 olmayan dosya, dosya yerine gelen klasör ve aralığının dışında kalan seçenek değeri bu gruba girer. Argüman ayrıştırıcı seçenek aralıklarını komut çalışmadan önce denetler. Bir dosyanın birden çok satırı kural bozuyorsa komut her satırı ayrı bir satırda yazar. Komutlar CSV ve JSON dosyalarını UTF-8 olarak okur ve başka kodlamayla gelen dosyayı tahminle çözmez. Yalnız `check-scout` komutu `.dvw` dosyasını her kod sayfasında okur, çünkü komutun kullandığı alanlar her kod sayfasında aynı baytlardır.
 
 CSV okuyan her komut kapanmamış bir tırnağı, kapanan tırnaktan sonra gelen bir yazıyı ya da CSV sınırını aşan bir hücreyi bozuk kaydın başladığı satırın numarasıyla bildirir ve `2` koduyla çıkar. Başlık satırı da bu kurala girer. Kapanmamış bir tırnak sonraki bütün satırları tek bir hücreye çekerdi ve dosya o satırları sessizce kaybederdi. Bir hücrenin içinde tırnak isteyen kullanıcı tırnağı iki kez yazar ve hücreyi tırnak içine alır: `"""Final"" maci"`. Paketin 0.1 sürümü kapanmamış tırnağı ve kapanan tırnaktan sonra gelen yazıyı uyarı vermeden okuyordu. Sınırı aşan bir hücrede ise o sürüm hata iziyle ve `1` koduyla duruyordu. O sürümün kabul ettiği bir envanter ya da etiket dosyası bu yüzden şimdi bu satırda durabilir.
 
@@ -330,6 +333,63 @@ Komut şu kuralları uygular:
 - Komut karşılaştırmadığı değerin nedenini yazar. `--json` çıktısı bu değere `null` yazar ve hiçbir zaman 0 yazmaz.
 - Karşılaştırılan her değer tutuyorsa komut `0`, bir değer tutmuyorsa `1`, bir girdi kullanılamıyorsa `2` koduyla çıkar.
 
+### check-scout
+
+```bash
+python -m volleystat_ml check-scout --scout mac.dvw --pred V001.pred.json
+python -m volleystat_ml check-scout --scout mac.dvw --pred V001.rallies.json --offset-ms 4000 --out V001.rallies.csv
+```
+
+Profesyonel takımların istatistikçileri maçı Data Volley programıyla kodlar. Program kodları `.dvw` uzantılı bir dosyaya yazar. İstatistikçi dosyayı maçın videosuna bağladıysa dosya her servisin videonun kaçıncı saniyesinde atıldığını, her sayıyı kimin aldığını ve skoru taşır. Komut bu dosyayı bir videonun ralli listesiyle ralli ralli karşılaştırır. Bu karşılaştırmada kimse elle etiket yazmaz. Kullanıcı hem dosyayı hem o maçın videosunu kullanma iznine sahip olmalıdır. Komut bu izni denetleyemez.
+
+Kimse bu komutla gerçek bir analizi bir maç dosyasıyla karşılaştırmadı. Geliştirici yalnız okuyucuyu açık lisanslı (MIT) iki örnek dosyada denedi. Okuyucu bu dosyalarda 213 ve 193 ralli buldu, bu sayılar set skorlarının toplamına eşittir. Aynı kaynaktaki dört dosya video zamanı taşımaz ve komut onları reddeder. Depo hiçbir `.dvw` dosyası içermez. Testler kendi dosyalarını uydurma bir maçtan üretir.
+
+**Dosyanın söylediği ve söylemediği.** Video zamanları tam saniyedir. Servis satırı rallinin başlangıcını iyi gösterir. İstatistikçi sayı satırını top yere düştükten saniyeler sonra yazar, bu yüzden dosya rallinin bittiği anı hiçbir yerde taşımaz. Komut bitiş için hata vermez. Komut yalnız dosyanın kanıtladığı iki yanlışı sayar: son temastan önce biten tahmin ve sayı yazıldıktan sonra biten tahmin. Bu iki sayı çıkış kodunu değiştirmez.
+
+**Sayılar.** Komut şu sayıları set set ve dosyanın bütünü için verir:
+
+| Ad | Anlam |
+|---|---|
+| found | Ralliyi tek bir tahmin buldu ve o tahmin başka bir ralliyi bulmadı. |
+| missed | Ralliye hiçbir tahmin dokunmaz. |
+| joined | Bir tahmin birden çok ralliyi kaplar. Komut o rallilerin hepsini burada sayar. |
+| split | Bir rallinin içinde birden çok tahmin vardır. |
+| extra | Tahmin hiçbir ralliye dokunmaz. |
+| unclear | Tahmin, dosyanın ne oynandığını söylemediği bir zamandadır. Komut bu tahmini yanlış saymaz. |
+
+- Bir tahmin, servis ile son temas arasındaki zamanın en az 1 saniyesini kaplarsa ralliye dokunur. Tahmin servise en çok 2 saniye uzakta başlar ve servisten sonra biterse yine dokunur. Son temas ile sayı satırı arasındaki zaman sayılmaz, çünkü takımlar o sırada sevinir. Komut o zamanı saysaydı ralliler yerine sevinçleri bildiren bir analiz bütün rallileri bulmuş görünürdü.
+- Komut ralliler ile tahminleri oyun sırasını bozmadan bire bir eşler ve ortak süresi en uzun olan eşlemeyi seçer. Komut hiçbir ralliyi ve hiçbir tahmini iki kez saymaz.
+- Komut başlangıç hatasını yalnız bulunan rallilerde verir: medyan, 90. yüzdelik, 1 ve 2 saniye içinde kalan ralli sayısı. Dosya saniyeye yuvarlandığı için bu hatanın 1000 ms kadarı dosyadan gelebilir.
+- Komut kazananı ve servis atan tarafı yalnız tahminin söylediği rallilerde karşılaştırır. Komut kişinin seçtiği kazananı analizörün önerisinden ayrı sayar. Servis tarafı isteğe bağlı `servingSide` alanından gelir. Bugün hiçbir bileşen bu alanı yazmaz.
+- Komut hiçbir örneklem büyüklüğünde oran yazmaz. Komut karşılaştırmadığı değerin nedenini söyler ve `--json` çıktısında bu değere `null` yazar.
+
+`HOME` dosyanın `*` ile, `AWAY` dosyanın `a` ile yazdığı takımdır. Tahmin dosyasındaki `HOME` aynı takım olmalıdır. Komut takım adı okumaz ve bunu denetleyemez.
+
+**Kaymış zamanlar.** Kulüp videoyu başka bir kesimle yüklemiş olabilir. O durumda dosyanın bütün zamanları sabit bir süre kayar. Komut `--offset-ms` verilmedikçe zamanları olduğu gibi kullanır. Kullanıcı kaymayı şöyle ölçer: Kullanıcı maçın başından bir servisi videoda bulur ve videodaki zamandan dosyadaki zamanı çıkarır. Kullanıcı aynı işi maçın sonuna yakın bir serviste yineler ve iki fark tutuyorsa değeri komuta verir. Kaymasız koşunun yazdığı `--out` dosyası dosyadaki zamanı `start_ms` sütununda taşır. Komut kaymasız koşuyu reddediyorsa kullanıcı zamanı saniye olarak dosyanın servis satırında, 13. alanda bulur.
+
+Yanlış bir kayma kötü bir analizi iyi gösterebilir, çünkü çok sayıda değer deneyen kişi tesadüfen uyan bir değer bulur. Komut buna karşı şu kuralları uygular:
+
+- Komut hiçbir kaymayı kendiliğinden uygulamaz. Başlangıçlar sabit bir kaymayı gösteriyorsa komut değeri önerir ve sayıları o değerle de yazar.
+- Komut bir değeri yalnız bütün servislerin en az yarısı ona uyuyorsa ve 10 saniyeden uzaktaki en iyi değer bunun en çok yarısı kadar servise uyuyorsa önerir. Ayrıca değer en az 10 servise ve kullanılan kaymanın uyduğu servislerin en az bir buçuk katına uymalı, kullanılan kaymadan da en az 2 saniye uzakta olmalıdır.
+- Her ralliye geç başlayan bir analiz de kaymış bir dosya gibi görünür. Komut bu iki durumu ayıramaz ve önerisinin yanına bunu yazar. Yalnız videoyu izleyen kişi ayırabilir.
+- Kullanıcı `--offset-ms` verdiyse komut kaymasız sayıları da yazar.
+- Servislerinin yarısından azı öneriye uyan bir set varsa komut o seti söyler, çünkü video maçın içinde kesilmiş olabilir.
+- Kullanılan kaymayla bir ralli videonun dışına düşüyorsa komut `2` koduyla çıkar. Komut o ralliyi kaçmış saymaz.
+
+**Dosyanın denetimi.** Okuyucu dosyayı oyunun kurallarına göre denetler: Skor her sayıda bir artar, sayıyı alan takım sonraki servisi atar, setler mümkün bir skorla biter, zamanlar geri gitmez. Okuyucu setin 25 ya da 15 sayıya gittiğini varsaymaz, hedefi dosyadaki setlerden çıkarır. Okuyucu maçın bittiğini de varsaymaz.
+
+Bir bozukluk bir ralliyi yanlış yere ya da iki kez koyabiliyorsa komut dosyayı reddeder ve `2` koduyla çıkar, çünkü o zaman kaçan bir ralli analizi değil dosyayı anlatır. Bu bozukluklar şunlardır: Data Volley bölümleri olmayan dosya, iki kez başlayan bölüm, yarıda kesilmiş satır, okunamayan set numarası ya da saniye, geri giden set numarası, zamanı ilerlemeyen servisler, ikinci bir video dosyası, hiç ralli taşımayan dosya, hiç video zamanı taşımayan dosya ve hiçbir servisinin zamanı olmayan dosya.
+
+Öbür bozukluklar uyarıdır, çünkü kalan ralliler yerinde durur. Komut her uyarıyı satır numarasıyla yazar. Düzeltilmiş skor, sayı satırı eksik bir ralli, serviste sırası tutmayan takım, servis satırı olmayan bir sayı (ceza da olabilir), yinelenen servis ve beklenmeyen bir set skoru bu gruba girer. Okuyucu şüpheli kazananı ve servis tarafını kullanmaz. Komut servisinin saniyesi olmayan ralliyi karşılaştırmaz ve onu kaçmış saymaz. Dosyayı bir insan yazar, bu yüzden kurala uyan bir satır da yanlış olabilir. Kullanıcı bir farkı analizörün hatası saymadan önce videoya bakar.
+
+**Adlar.** Dosya oyuncu, antrenör, hakem ve salon adlarıyla doludur. Okuyucu yalnız sayıları ve tarafları tutar. Komut hiçbir çıktıda ve hiçbir hatada ad, dosyadan alınmış bir yazı ya da `.dvw` dosyasının yolunu göstermez, çünkü dosya adı çoğu zaman takım adlarını taşır. Komut `--json` çıktısında dosyayı yalnız SHA-256 değeriyle tanıtır. Depo herkese açıktır, bu yüzden `.gitignore` her `.dvw` dosyasını dışarıda tutar.
+
+`--pred` seçeneği `check-result` komutunun okuduğu iki dosyadan birini alır ve komut o dosyaya aynı kuralları uygular. Dosya video kimliği taşımaz, bu yüzden komut iki girdinin aynı maça ait olup olmadığını denetleyemez. Hiçbir kayma öne çıkmıyorsa komut bunu yazar.
+
+`--out` seçeneği her ralli için bir satır taşıyan bir CSV dosyası yazar. Kullanıcı bu dosyayla kaçan rallilere videoda atlar. Sütunlar şunlardır: `set`, `order` (setin kaçıncı sayısı), `start`, `start_ms`, `status`, `predicted_start_ms`, `predicted_end_ms`, `start_error_ms`, `winner`. Zamanlar videonundur, yani komut kaymayı eklemiştir. `status` sütunu `FOUND`, `MISSED`, `JOINED`, `SPLIT` ya da `NOT_COMPARED` değerini taşır. Komut var olan bir dosyanın üstüne yazmaz.
+
+Her ralli bulunduysa, fazla tahmin yoksa, bulunan her ralli servise en çok 2 saniye uzakta başlıyorsa ve karşılaştırılan her kazanan ve servis tarafı tutuyorsa komut `0` koduyla çıkar. Bunlardan biri tutmuyorsa komut `1`, bir girdi kullanılamıyorsa `2` koduyla çıkar. `0` kodu rallilerin doğru yerde bittiğini kanıtlamaz. Bu ölçümü `evaluate` komutu gold etiketlerle yapar.
+
 ### validate-labels
 
 ```bash
@@ -411,6 +471,6 @@ python -m pytest -q
 
 Testler bir oturum fixture'ında `ffmpeg` ile sentetik klipler üretir. Klipler 320x180 boyutunu ve 45 saniyeyi aşmaz. `ffmpeg` kurulu değilse pytest klip isteyen testleri atlar. `VOLLEYSTAT_REQUIRE_FFMPEG=1` değişkeni bu atlamayı hataya çevirir.
 
-Adaptörün testi de bu klasörde durur (`tests/test_backend_adapter.py`), çünkü arka uç testleri `volleystat_ml` paketini kurmaz. `tests/test_official.py` set ve maç kuralını sunucunun kuralıyla (`backend/app/report.py`) karşılaştırır.
+Adaptörün testi de bu klasörde durur (`tests/test_backend_adapter.py`), çünkü arka uç testleri `volleystat_ml` paketini kurmaz. `tests/test_official.py` set ve maç kuralını sunucunun kuralıyla (`backend/app/report.py`) karşılaştırır. `tests/scout_files.py` uydurma maçlardan `.dvw` dosyaları üretir ve hiçbir satırını gerçek bir dosyadan almaz.
 
 GitHub Actions bu testleri `.github/workflows/ml-tests.yml` iş akışıyla çalıştırır. İş akışı `ml/` klasörüne, adaptör dosyasına, adaptörün dayandığı arayüz dosyalarına ya da `backend/app/report.py` dosyasına dokunan her PR'da başlar. Aynı dosyalara dokunan ve `main` dalına gelen her push da iş akışını başlatır.

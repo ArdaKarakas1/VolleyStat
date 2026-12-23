@@ -30,5 +30,7 @@ storage/
 *.pt
 *.onnx
 *.tflite
+# A scout file of a match holds the names of its players, coaches and referees.
+*.dvw
 .DS_Store
 .kotlin/

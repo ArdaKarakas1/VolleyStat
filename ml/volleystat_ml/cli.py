@@ -1,5 +1,5 @@
-"""Command line: python -m volleystat_ml <segment|evaluate|evaluate-winner|agreement|check-result|
-check-scout|validate-labels|make-splits|check-leakage>.
+"""Command line: python -m volleystat_ml
+<segment|evaluate|evaluate-winner|agreement|check-result|check-scout|validate-labels|make-splits|check-leakage>.
 
 Exit codes: 0 success, 1 the check found problems, 2 the input could not be used.
 Input that can not be used is reported on standard error as "error: ..." without a
@@ -50,8 +50,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_UNUSABLE
 
 
-# A day. Two uploads of one match differ by less.
-MAX_OFFSET_MS = 86_400_000
 # More resamples than this change no printed digit and would only make a run look hung.
 MAX_RESAMPLES = 1_000_000
 
@@ -203,7 +201,7 @@ def _parser() -> argparse.ArgumentParser:
                          help="scout file whose codes are linked to the video; no name in it is kept, printed or written")
     scouted.add_argument("--pred", type=Path, required=True,
                          help="JSON written by 'segment', or the saved answer of GET /v1/analyses/{jobId}/rallies")
-    scouted.add_argument("--offset-ms", type=_in_range(int, minimum=-MAX_OFFSET_MS, maximum=MAX_OFFSET_MS), default=0,
+    scouted.add_argument("--offset-ms", type=_in_range(int, minimum=-scout_check.MAX_OFFSET_MS, maximum=scout_check.MAX_OFFSET_MS), default=0,
                          help="added to every time of the scout file; measure it at a serve in the video, never by trying "
                               "which value agrees best (default 0)")
     scouted.add_argument("--out", type=Path,

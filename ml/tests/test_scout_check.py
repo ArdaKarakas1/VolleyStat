@@ -50,7 +50,7 @@ def test_the_order_of_the_predictions_in_the_file_does_not_matter():
 @pytest.mark.parametrize("prediction, status", [
     # One second of the time from the serve to the last contact is enough, less is not.
     ((110_000, 130_000), FOUND), ((110_001, 130_000), MISSED), ((90_000, 101_000), FOUND), ((90_000, 100_999), MISSED),
-    # So is a start within two seconds of the serve, if the prediction reaches over the serve.
+    # So is a start within two seconds of the serve, if the prediction ends after the serve.
     ((98_000, 100_001), FOUND), ((97_999, 100_001), MISSED), ((98_000, 100_000), MISSED), ((102_000, 102_300), FOUND),
     ((102_001, 102_300), MISSED),
 ])
@@ -332,6 +332,14 @@ def test_an_offset_that_puts_a_rally_outside_the_video_is_not_looked_at():
 def test_no_prediction_gives_no_shift():
     shift = look_for_shift(FULL, [], 0)
     assert (shift.fits, shift.fits_elsewhere, shift.suggested_offset_ms, shift.stands_out) == (0, 0, None, False)
+
+
+def test_a_time_that_no_video_has_does_not_stop_the_search():
+    """The rally list is only checked for its order, so a broken one can hold any whole number."""
+    for far in (10**12, 10**30):
+        shift = look_for_shift(FULL, [*noisy(FULL, 5_000), Prediction(far, far + 5_000)], 0)
+        assert (shift.suggested_offset_ms, shift.suggested_fits) == (5_000, 206)
+        assert look_for_shift(FULL, spans((far, far + 5_000)), 0).fits_elsewhere == 0
 
 
 def test_a_start_fits_one_serve_only():
