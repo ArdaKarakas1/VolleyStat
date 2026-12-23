@@ -15,14 +15,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -128,13 +126,6 @@ fun StatusScreen(
     // The server answered NOT_A_MEMBER: it does not show this match to this account, and every call about it gets the same answer.
     val noAccess = own?.refusal == UploadRefusal.NoAccess || jobLoad == JobLoad.NO_ACCESS || removalFailure == RemovalFailure.NO_ACCESS
     var confirmPhoneRemoval by rememberSaveable { mutableStateOf(false) }
-
-    // The upload runs inside the app's process, so the screen stays awake while it runs.
-    val view = LocalView.current
-    DisposableEffect(uploading) {
-        view.keepScreenOn = uploading
-        onDispose { view.keepScreenOn = false }
-    }
 
     // ----- What the ring and the headline say -----
     val headline: String

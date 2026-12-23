@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -186,6 +187,13 @@ private val tabs = listOf(
     Tab(Routes.PROFILE, R.string.nav_profile, R.drawable.ic_person, R.drawable.ic_person_filled),
 )
 
+/**
+ * Whether the display has to stay on. The camera records only while it is on, and the upload runs inside the app's process,
+ * which the phone may stop soon after the display went dark. An upload that has waited for its connection for a long time
+ * ([LONG_WAIT_MS]) lets the display go, and it takes the display back when a step goes through. [filming] is the camera screen.
+ */
+internal fun screenNeeded(filming: Boolean, upload: UploadProgress?): Boolean = filming || (upload?.running == true && !upload.waitingLong)
+
 @Composable
 fun VolleyStatApp(
     viewModel: AppViewModel = viewModel(),
@@ -202,6 +210,13 @@ fun VolleyStatApp(
     val nav = rememberNavController()
     val route = nav.currentBackStackEntryAsState().value?.destination?.route
     val scheme = MaterialTheme.colorScheme
+    // The one place that keeps the display on, for every screen of the app.
+    val view = LocalView.current
+    val awake = screenNeeded(filming = route == Routes.NEW_RECORD, state.upload)
+    DisposableEffect(view, awake) {
+        view.keepScreenOn = awake
+        onDispose { view.keepScreenOn = false }
+    }
     // The screen the app opens on, fixed for this launch (design 10.1).
     val start = remember { routeOf(state.entry) }
     // A login, a registration, the answer about the old data, a logout, a deletion or a session the server

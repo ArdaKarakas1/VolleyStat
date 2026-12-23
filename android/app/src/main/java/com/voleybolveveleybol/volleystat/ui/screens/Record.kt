@@ -470,10 +470,6 @@ fun RecordRoute(
         }
     }
     val view = LocalView.current
-    DisposableEffect(Unit) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
     // The activity is not recreated on rotation (a restart would end the recording), so nothing
     // tells the recorder that the phone was turned. Without this a match filmed after turning
     // the phone is stored sideways. A recording that already runs keeps the rotation it started with.

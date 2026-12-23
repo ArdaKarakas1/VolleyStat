@@ -247,6 +247,55 @@ class RebuildFlowTest {
         compose.waitForIdle()
     }
 
+    // ----- The display stays on while an upload or the camera needs it, on every screen -----
+
+    /** Whether the window on screen now keeps the display on: Android asks its visible views for that. */
+    private fun awake(): Boolean {
+        fun android.view.View.asks(): Boolean = keepScreenOn || (this is android.view.ViewGroup && (0 until childCount).any { getChildAt(it).asks() })
+        var asks = false
+        compose.waitForIdle()
+        scenario!!.onActivity { asks = it.window.decorView.asks() }
+        return asks
+    }
+
+    @Test fun anUploadKeepsTheDisplayOnOnEveryScreenUntilItEnds() {
+        val answer = CountDownLatch(1).also { standIn.hold["GET /health"] = it }
+        val film = File(TestAccounts.space(context).recordings.apply { mkdirs() }, "kayit-7.mp4").apply { writeBytes(ByteArray(10)) }
+        val video = LocalVideo(film.path, VideoSource.CAMERA, film.name, 10, "video/mp4", null, null, null, null)
+        launch(StoredState(matches = listOf(MatchRecord("U", "Ev", "Misafir", 1L, video))))
+        assertFalse("nothing runs yet", awake())
+
+        viewModel.resumeUpload("U")
+        assertTrue("on Home", awake())
+        compose.onNodeWithText(text(R.string.nav_profile)).performClick()
+        assertTrue("on another tab", awake())
+        compose.onNodeWithText(text(R.string.nav_matches)).performClick()
+        compose.onNodeWithText("Ev - Misafir").performClick()
+        waitFor(R.string.status_title)
+        assertTrue("on the match's own screen", awake())
+        rebuild()
+        assertTrue("in the window Android built again", awake())
+
+        button(R.string.action_pause).performClick()
+        answer.countDown()
+        until("the pause") { viewModel.state.value.upload?.running == false }
+        assertFalse("a paused upload needs no display", awake())
+    }
+
+    @Test fun theCameraScreenKeepsTheDisplayOnAndLetsItGoWhenItCloses() {
+        slowCamera()
+        launch(StoredState(draft = draft))
+        toSource()
+        assertFalse(awake())
+        button(R.string.action_record).performClick()
+        waitFor(R.string.record_ready)
+        assertTrue(awake())
+        cameraMayStart()
+        systemBack()
+        waitFor(R.string.source_title)
+        assertFalse(awake())
+    }
+
     // ----- A picked or a recorded video (A-RB-1, A-RB-2 and A-RB-5) -----
 
     private val draft = Draft(homeTeam = "Liste Ev", awayTeam = "Liste Misafir")

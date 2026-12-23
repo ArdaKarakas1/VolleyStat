@@ -76,6 +76,19 @@ class MatchDayTest {
         return vm
     }
 
+    // ----- The display -----
+
+    @Test fun theDisplayStaysOnForTheCameraAndForAnUploadThatMayGoOnInAMoment() {
+        val running = UploadProgress("U", UploadPhase.SENDING, running = true)
+        assertTrue("the camera", screenNeeded(filming = true, upload = null))
+        assertTrue("an upload", screenNeeded(filming = false, running))
+        assertTrue("an upload that just lost its connection", screenNeeded(filming = false, running.copy(connectionLost = true)))
+        assertFalse("an upload that has waited for long", screenNeeded(filming = false, running.copy(connectionLost = true, waitingLong = true)))
+        assertTrue("the camera needs it whatever the upload does", screenNeeded(filming = true, running.copy(connectionLost = true, waitingLong = true)))
+        assertFalse("nothing runs", screenNeeded(filming = false, upload = null))
+        assertFalse("a paused or failed upload", screenNeeded(filming = false, running.copy(running = false)))
+    }
+
     // ----- A lost connection -----
 
     @Test fun aLostConnectionKeepsTheUploadAndItsProgressAndTheUploadGoesOnByItself() {
@@ -106,6 +119,7 @@ class MatchDayTest {
         await("the check of the file") { vm.upload!!.phase == UploadPhase.VERIFYING }
         assertFalse(vm.upload!!.waitingLong)
         assertFalse(vm.upload!!.connectionLost)
+        assertTrue("the upload takes the display back", screenNeeded(filming = false, vm.upload))
         vm.pauseUpload()
         await("the pause") { vm.upload!!.running.not() }
     }
