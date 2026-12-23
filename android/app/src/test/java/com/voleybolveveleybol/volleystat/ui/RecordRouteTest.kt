@@ -198,9 +198,13 @@ class RecordRouteTest {
         screens = listOf(1)
         compose.waitForIdle()
         assertTrue("the next screen still films", provider.isBound(videos[1]))
+        val back = provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA)
+        until("the open camera") { back.cameraState.value?.type == CameraState.Type.OPEN }
         screens = emptyList()
         compose.waitForIdle()
         assertFalse("the last screen gives the camera back", provider.isBound(videos[1]))
+        // The preview alone keeps the camera of the phone open, and no screen would be there to close it.
+        until("the end of the camera") { back.cameraState.value?.type == CameraState.Type.CLOSED }
     }
 
     /** CameraX can answer after the person has gone back. A camera that opens then would stay open with no screen to close it. */

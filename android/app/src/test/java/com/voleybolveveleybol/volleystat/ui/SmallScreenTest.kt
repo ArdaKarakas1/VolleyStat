@@ -383,15 +383,20 @@ class SmallScreenTest {
         val states = mapOf(
             "ready" to RecordUi(room = size), "low space" to low, "held upright" to RecordUi(room = size, heldUpright = true), "held upright and low space" to low.copy(heldUpright = true),
             "no wide lens" to RecordUi(room = size, smallestZoom = 1f), "no wide lens and low space" to low.copy(smallestZoom = 1f),
+            "camera error" to RecordUi(room = size, failed = true), "camera error and low space" to low.copy(failed = true),
         )
         listOf(568 to 320, 640 to 360, 731 to 411, 780 to 360, 891 to 411).forEach { (width, height) ->
             Bar.entries.forEach { bar ->
                 states.forEach { (name, ui) ->
                     on(Phone(width, height, 1f), bar = bar, content = { Overlay(ui) }) {
                         val close = compose.onAllNodesWithContentDescription(text(R.string.record_no_wide_close)).fetchSemanticsNodes()
-                        (everyWord() + close).forEach { box ->
+                        // An error keeps the line about the space below it on purpose, and the lowest screen has no room for both. So the error shows
+                        // whole, and the person scrolls to the line.
+                        val words = if (ui.failed) listOf(word(text(R.string.record_error)).fetchSemanticsNode()) else everyWord()
+                        (words + close).forEach { box ->
                             assertEquals("$name on $width x $height, $bar: ${box.config.getOrNull(SemanticsProperties.Text) ?: "the close button"}", box.size.height / density, box.boundsInRoot.height / density, 0.6f)
                         }
+                        if (ui.failed) reach("the line below the error, $name on $width x $height, $bar", compose.onNode(hasText("yaklaşık", substring = true), useUnmergedTree = true))
                     }
                 }
             }
