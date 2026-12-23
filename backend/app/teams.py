@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import secrets
 import sqlite3
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -31,10 +32,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, m
 from . import access, accounts, deletion, logo, seats
 from .db import empty_write_ahead_log, is_canonical_id, new_id
 from .errors import fail
+from .jointypes import JoinSettings, Moment
+from .seats import TEAM_HOLDER_LIMIT as MEMBER_LIMIT
 
-# The owner's numbers (design 16.1 items 11, 15, 22 and 33). A change is a change of these constants: the schema
-# fixes only the 6 starter seats.
-MEMBER_LIMIT = 20
+# The owner's numbers. A change is a change of these constants: the schema fixes only the 6 starter seats. How many
+# teams a person may be a member of (MEMBER_LIMIT) stands in seats.py, because a join asks it too.
 CAPTAIN_LIMIT = 3
 CREATIONS_PER_DAY = 3
 STARTERS = 6
@@ -245,7 +247,7 @@ def team_payload(db, team_id: str, caller_id: str) -> dict[str, Any]:
         (team_id,)).fetchall()
     mine = next(member for member in members if member["user_id"] == caller_id)
     captain = mine["role"] == "CAPTAIN"
-    taken = seats.holders_by_type(db, team)
+    taken = seats.holders_by_type(db, team["pool_id"])
     return {
         "id": team["id"], "poolId": team["pool_id"], "name": team["name"], "tag": team["tag"],
         "schedule": ({"weekday": team["match_weekday"], "time": team["match_time"]}
@@ -412,7 +414,9 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
             access.session_user(db, caller)
             access.require_captain(db, caller, team_id)
             pool = db.execute("SELECT * FROM seat_pools WHERE team_id=?", (team_id,)).fetchone()
-            seats.change_seats(db, pool, payload.substituteSeats, payload.moves, SUBSTITUTES_MAX)
+            # No route opens an attempt yet, so no request on one can be on its way.
+            seats.change_seats(db, pool, payload.substituteSeats, payload.moves, SUBSTITUTES_MAX,
+                               Moment(time.time(), JoinSettings()))
             return team_payload(db, team_id, caller.id)
 
     @routes.put("/v1/teams/{team_id}/members/{user_id}/jersey")

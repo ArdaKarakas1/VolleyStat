@@ -1,18 +1,22 @@
 """The seats of a team: 6 starter seats always, 0 to 6 substitute seats, and the captain's moves (docs/API_V1.md,
-section 10, Takımlar; design v5.1 sections 2.3, 4.1, 4.3 and 8.2).
+section 10, Takımlar).
 
-B4 has no join and no queue, so the engine checks the holders only (plan U33). Members are seeded straight into
-SQLite (tests.helpers.seed_member). Every name below is made up by the tests.
+The captain's route also asks the join engine who decides on a seat right now. The rules of the queue have tests of
+their own (test_join_state_machine.py). Members are seeded straight into SQLite (tests.helpers.seed_member). Every
+name below is made up by the tests.
 """
 import sqlite3
+import time
 import uuid
 from contextlib import closing
 
 import pytest
 
-from app import accounts
-from app.db import new_id
-from tests.helpers import as_account, create_team, rows, seed_member, user_id_of
+from app import accounts, links
+from app.db import connector, new_id
+from app.jointypes import JoinSettings, Moment
+from app.seats import claim
+from tests.helpers import as_account, create_team, join_rows, rows, seed_link, seed_member, session_for, user_id_of
 from tests.test_access import refused_as, snapshot
 from tests.test_api import create_match
 
@@ -39,6 +43,16 @@ def insert(storage, statement, *parameters):
     with closing(sqlite3.connect(storage / "volleystat.sqlite3")) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute(statement, parameters)
+
+
+def claim_seat(storage, pool_id, username, ago=0.0):
+    """The account claimed a seat of the pool through its live link `ago` seconds ago, and has not decided yet."""
+    session_for(storage, username)
+    with connector(storage / "volleystat.sqlite3")(write=True) as db:
+        pool = db.execute("SELECT * FROM seat_pools WHERE id=?", (pool_id,)).fetchone()
+        moment = Moment(time.time() - ago, JoinSettings())
+        claim(db, pool, links.live_of_pool(db, pool_id), user_id_of(storage, username), "telefon", moment.now, moment)
+    return join_rows(storage, pool_id)[-1]
 
 
 def insert_pool(storage, kind, starters, substitutes, team_id=None, match_id=None):
@@ -238,6 +252,36 @@ def test_lowering_the_substitute_count_below_its_holders_answers_seats_below_hol
     lowered = seats_of(client, team["id"], 2)
     assert lowered.status_code == 200 and lowered.json()["seats"]["substitute"] == {
         "seats": 2, "taken": 2, "left": 0, "deciding": 0}
+
+
+def test_a_seat_somebody_decides_on_can_not_be_taken_away(client, storage):
+    team, _starting, waiting = team_with(client, storage, starters=5, substitutes=1, substitute_seats=3)
+    seed_link(storage, team["poolId"])
+    assert claim_seat(storage, team["poolId"], "test.karar")["seat"] == "SUBSTITUTE"
+    before = snapshot(storage)
+    error = refused_as(seats_of(client, team["id"], 1), 409, "SEATS_IN_USE")
+    assert error["details"] == {"seat": "SUBSTITUTE", "holders": 1, "deciding": 1, "seats": 1}
+    # Fewer seats than holders stays the other refusal.
+    error = refused_as(seats_of(client, team["id"], 0), 409, "SEATS_BELOW_HOLDERS")
+    assert error["details"] == {"seat": "SUBSTITUTE", "holders": 1, "seats": 0}
+    assert snapshot(storage) == before
+    assert seats_of(client, team["id"], 2).json()["seats"]["substitute"]["seats"] == 2
+    assert [row["state"] for row in join_rows(storage, team["poolId"])] == ["HOLDING"]
+
+
+def test_a_decision_whose_time_is_over_no_longer_keeps_the_seat(client, storage):
+    team, _starting, _waiting = team_with(client, storage, starters=5, substitutes=1)
+    seed_link(storage, team["poolId"])
+    claim_seat(storage, team["poolId"], "test.karar", ago=60.0)
+    assert seats_of(client, team["id"], 1).status_code == 200
+    [attempt] = join_rows(storage, team["poolId"])
+    assert (attempt["state"], attempt["reason"]) == ("EXPIRED", "NO_DECISION")
+    # The people of another team's queue are not this captain's business.
+    other = create_team(client, name="Güney Spor", substituteSeats=2)
+    seed_link(storage, other["poolId"])
+    claim_seat(storage, other["poolId"], "test.karar", ago=60.0)
+    assert seats_of(client, team["id"], 2).status_code == 200
+    assert [row["state"] for row in join_rows(storage, other["poolId"])] == ["HOLDING"]
 
 
 def test_a_move_of_someone_who_is_not_a_member_answers_not_a_team_member(client, storage, stranger):
