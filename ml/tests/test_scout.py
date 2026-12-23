@@ -429,6 +429,93 @@ def test_points_without_rally_are_counted_from_the_score():
     assert (len(found.rallies), found.points_without_rally) == (6, 1)
 
 
+@pytest.mark.parametrize("typed", ["*p01:01", "ap01:00", "*p00:01", "ap02:02"])
+def test_a_wrong_score_that_the_next_rally_puts_right_leaves_no_point_without_a_rally(typed):
+    """After 1-1 comes a wrong score instead of 2-1, and then 3-1. Every point has its rally."""
+    match = small()
+    match.change(match.rallies[2]["point"], code=typed)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 0)
+    assert "a correction" in " ".join(finding.text for finding in found.findings)
+
+
+def test_a_rally_whose_point_was_not_counted_stands_for_one_point_only():
+    """The second point is written as 1-0 again, and the next line says 3-1: one more point than there are rallies."""
+    match = small()
+    match.change(match.rallies[1]["point"], code="ap01:00")
+    match.change(match.rallies[2]["point"], code="*p03:01")
+    match.change(match.rallies[3]["point"], code="*p04:01")
+    match.table[0] = (4, 1)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 1)
+    # A rally without a serve line is not in the list, so the point that the line gives has none, and the one before it has.
+    match = small()
+    match.change(match.rallies[1]["point"], code="ap01:00")
+    del match.lines[match.rallies[2]["serve"]]
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (6, 1)
+    # Once a rally has given its point to a jump of the score, it can not give it to a sanction as well.
+    match = small()
+    match.change(match.rallies[1]["point"], code="ap01:00")
+    index = match.rallies[2]["serve"]
+    match.lines.insert(index, line("*p02:01", 1, match.rallies[1]["written"] + 1))
+    match.lines.insert(index + 1, line("*p03:01", 1, match.rallies[1]["written"] + 2))
+    match.change(match.rallies[2]["point"] + 2, code="*p04:01")
+    match.change(match.rallies[3]["point"] + 2, code="*p05:01")
+    match.table[0] = (5, 1)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 2)
+
+
+def test_points_that_are_taken_back_and_given_again_at_once_have_their_rallies():
+    """Two lines take the last two points back, and one line gives both again: 2-1, 1-1, 1-0 and 2-1."""
+    match = small()
+    rally, after = match.rallies[2], match.rallies[3]
+    again = [line(code, 1, rally["written"] + 1 + number) for number, code in enumerate(("ap01:01", "*p01:00", "*p02:01"))]
+    match.lines[rally["point"] + 1:rally["point"] + 1] = again
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 0)
+    # A point that is taken back in a line of its own and comes back with the next rally: 2-1, 1-1 and 3-1.
+    match = small()
+    match.lines.insert(rally["point"] + 1, again[0])
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 0)
+    # The rally that took its place is a replay when the score rises by one again, and a later jump is another point.
+    match.change(after["point"] + 1, code="*p02:01")
+    match.lines.insert(after["point"] + 2, line("*p04:01", 1, after["written"] + 1))
+    match.table[0] = (4, 1)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 2)
+
+
+def test_a_rally_gives_its_point_to_one_jump_of_the_score():
+    """Each time the set has one or two points more than it has rallies."""
+    # 2-1 is taken back to 1-1, and a line without a rally says 3-1.
+    match = small()
+    rally, after = match.rallies[2], match.rallies[3]
+    match.lines[rally["point"] + 1:rally["point"] + 1] = [line("ap01:01", 1, rally["written"] + 1), line("*p03:01", 1, rally["written"] + 2)]
+    match.change(after["point"] + 2, code="*p04:01")
+    match.table[0] = (4, 1)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 1)
+    # The second rally adds no point. The score jumps in a line without a rally and again with the third rally.
+    match = small()
+    match.change(match.rallies[1]["point"], code="ap01:00")
+    match.change(rally["point"], code="*p04:01")
+    match.change(after["point"], code="*p05:01")
+    match.lines.insert(rally["serve"], line("*p02:01", 1, match.rallies[1]["written"] + 1))
+    match.table[0] = (5, 1)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 2)
+    # The second line says 2-2 instead of 1-1 and the third one is right. So no rally lost its point, and 4-1 is one too many.
+    match = small()
+    match.change(match.rallies[1]["point"], code="ap02:02")
+    match.change(after["point"], code="*p04:01")
+    match.table[0] = (4, 1)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 1)
+
+
 def test_a_doubtful_first_point_of_a_set_leaves_the_set_before_alone():
     match = small()
     match.change(match.rallies[4]["point"], code="ap01:00")
@@ -670,6 +757,20 @@ def test_a_wrong_side_serve_in_front_of_the_right_one_does_not_begin_the_rally()
                                        "it is not compared")]
     assert (found.rallies[2].start_s, found.rallies[2].last_contact_s, found.rallies[2].server) == (rally["start"], rally["last"], AWAY)
     assert found.rallies[1].winner == AWAY and found.stretches == (Stretch(rally["start"] - 6, rally["start"]),)
+
+
+def test_the_last_serve_of_the_side_that_must_serve_counts_when_the_other_side_serves_in_between():
+    """AWAY must serve and serves twice, because the rally was replayed. A wrong letter stands between the two."""
+    match = small()
+    rally = match.rallies[2]
+    match.lines[rally["serve"]:rally["serve"]] = [line("a05SM-", 1, rally["start"] - 8), line("*05SM-", 1, rally["start"] - 6)]
+    found = read(match.data())
+    first, last = match.number(rally["serve"]), match.number(rally["serve"] + 2)
+    assert [tuple(finding) for finding in found.findings] == [
+        (first, f"a serve without a point before the serve of line {last}: the rally was replayed, or the line was written twice; it is not compared"),
+        (first + 1, f"a serve of HOME before the serve of line {last}, in the rally that AWAY served; it is not compared")]
+    assert (found.rallies[2].start_s, found.rallies[2].last_contact_s, found.rallies[2].server) == (rally["start"], rally["last"], AWAY)
+    assert found.stretches == (Stretch(rally["start"] - 8, rally["start"]),) and len(found.rallies) == 7
 
 
 @pytest.mark.parametrize("before", [6, 10])

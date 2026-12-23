@@ -201,6 +201,8 @@ class _Set:
         self.closed = False
         # Points of the score that no rally stands for, and rallies whose point was taken back.
         self.without_rally = self.taken_back = 0
+        # Points by which the last line fell short, when it had a rally and added none.
+        self.short = 0
 
 
 class _Match:
@@ -332,10 +334,13 @@ class _Match:
         # Taken back is first what no rally stands for: a key that was hit by mistake.
         back = max((1 if serves else 0) - added, 0)
         bare = min(back, current.without_rally)
-        current.without_rally += missing - bare
-        current.taken_back += back - bare
+        # A score that jumps first gives back what a rally before it lost: that score was typed wrong.
+        given = min(missing, current.taken_back + current.short)
+        current.without_rally += missing - given - bare
+        current.taken_back = max(current.taken_back - given, 0) + back - bare
+        current.short = 0
         if serves:
-            current.taken_back = 0
+            current.taken_back, current.short = 0, back - bare
         elif added > 0 and current.taken_back and not contacts:
             # The point of that rally goes to the other side.
             current.taken_back -= 1
