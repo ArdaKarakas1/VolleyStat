@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.MediaMetadataRetriever
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -31,6 +32,9 @@ import java.io.File
 /**
  * The recording screen on a device with a camera: the recorder starts, its own clock runs on
  * the screen, and stopping leaves a video file that the platform can read back.
+ *
+ * The device has to lie on its side, as a phone on the tripod does. No test can turn it: a person lays the phone down, and CI
+ * gives its emulator the pull of the earth on that side before the tests start.
  */
 @RunWith(AndroidJUnit4::class)
 class RecordingDeviceTest {
@@ -55,13 +59,28 @@ class RecordingDeviceTest {
             VolleyStatTheme { RecordRoute(prepareFile = { file }, onRecorded = { early = it; finished = true }, onUseGallery = {}, onBack = {}, maxBytes = maxBytes) }
         }
         val start = context.getString(R.string.record_start)
-        screen.waitUntil(30_000) { screen.onAllNodesWithContentDescription(start).fetchSemanticsNodes().isNotEmpty() }
-        // The camera has told the screen whether it has a wide lens: the switch is there, or the sentence that says why not.
-        screen.waitUntil(30_000) {
-            screen.onAllNodesWithContentDescription(context.getString(R.string.record_zoom_normal)).fetchSemanticsNodes().isNotEmpty() ||
-                screen.onAllNodesWithText(context.getString(R.string.record_no_wide), substring = true).fetchSemanticsNodes().isNotEmpty()
+        waitFor("The record button") { screen.onAllNodesWithContentDescription(start).fetchSemanticsNodes().isNotEmpty() }
+        // An upright phone gets the hint to turn it, no word about a missing wide lens, and an upright picture in the file.
+        waitFor("The end of the hint to turn the phone") { !saysTurn() }
+        // The camera has told the screen whether it has a wide lens: the switch is there, or the sentence that says why not. The sensor
+        // can speak after the camera, so the hint is asked for again.
+        waitFor("The word of the camera about its wide lens") {
+            !saysTurn() && (screen.onAllNodesWithContentDescription(context.getString(R.string.record_zoom_normal)).fetchSemanticsNodes().isNotEmpty() ||
+                screen.onAllNodesWithText(context.getString(R.string.record_no_wide), substring = true).fetchSemanticsNodes().isNotEmpty())
         }
         screen.onNodeWithContentDescription(start).performClick()
+    }
+
+    private fun saysTurn() = screen.onAllNodesWithText(screen.activity.getString(R.string.record_rotate)).fetchSemanticsNodes().isNotEmpty()
+
+    /** Without a picture of the screen a log has only these words, so they name the one thing a person has to do. */
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        try {
+            screen.waitUntil(30_000, condition)
+        } catch (timeout: ComposeTimeoutException) {
+            val reason = if (saysTurn()) " The device feels that it stands upright. Lay it on its side, or give an emulator 'adb emu sensor set acceleration 9.81:0:0'." else ""
+            throw AssertionError("$what did not come within 30 s.$reason", timeout)
+        }
     }
 
     private var finished = false

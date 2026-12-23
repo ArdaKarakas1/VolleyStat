@@ -1,7 +1,9 @@
 package com.voleybolveveleybol.volleystat
 
 import android.Manifest
+import android.app.UiAutomation
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -36,6 +38,7 @@ import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.rallyTarget
 import com.voleybolveveleybol.volleystat.ui.formatClock
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -71,7 +74,26 @@ class DeviceFlowE2eTest {
     private fun storedMatch() = accountFolder()?.let { LocalStore(File(it, "volleystat.json")).load().matches.singleOrNull() }
 
     @get:Rule(order = 0) val camera: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.CAMERA)
-    @get:Rule(order = 1) val firstLaunchWithServer = object : ExternalResource() {
+    /**
+     * The journey taps what a tall display shows without scrolling, and the device lies on its side for the tests of the recording. So the
+     * display stays upright whatever the device feels. The camera screen turns it all the same.
+     */
+    @get:Rule(order = 1) val tallDisplay = object : ExternalResource() {
+        private val automation get() = InstrumentationRegistry.getInstrumentation().uiAutomation
+        private var usual = UiAutomation.ROTATION_UNFREEZE
+
+        override fun before() {
+            val settings = target.contentResolver
+            // A display that is locked already has its rotation in the settings, as the number UiAutomation takes.
+            if (Settings.System.getInt(settings, Settings.System.ACCELEROMETER_ROTATION, 1) == 0) usual = Settings.System.getInt(settings, Settings.System.USER_ROTATION, UiAutomation.ROTATION_FREEZE_0)
+            assertTrue("the display could not be locked upright", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
+        }
+
+        override fun after() {
+            automation.setRotation(usual)
+        }
+    }
+    @get:Rule(order = 2) val firstLaunchWithServer = object : ExternalResource() {
         override fun before() {
             assumeTrue("this device has no camera", target.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
             assumeTrue("needs the backend on ${BuildConfig.API_URL_EMULATOR}", runCatching { api.health() }.isSuccess)
@@ -86,7 +108,7 @@ class DeviceFlowE2eTest {
             runCatching { client.deleteAccount(password) }
         }
     }
-    @get:Rule(order = 2) val app = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 3) val app = createAndroidComposeRule<MainActivity>()
 
     private fun text(id: Int, vararg args: Any) = target.getString(id, *args)
 
