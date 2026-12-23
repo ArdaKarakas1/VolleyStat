@@ -95,7 +95,7 @@ Analizör seçilmeyen sunucu analiz isteğine `503 MODEL_NOT_CONFIGURED` döner.
 
 ## Sürüm kapıları
 
-- Eğitilmiş model yok. G0–G8 kapılarının hepsi `NOT_MEASURED` durumundadır. Ralli baseline'ının tek ölçümü iki eski televizyon maçından ve hiçbir insanın doğrulamadığı etiketlerden gelir (`ml/README.md`).
+- Eğitilmiş model yok. G0–G8 kapılarının hepsi `NOT_MEASURED` durumundadır. Ralli baseline'ının tek ölçümü iki eski televizyon videosundan ve yapay zekânın yazdığı etiketlerden gelir. Hiçbir insan o etiketleri doğrulamadı (`ml/README.md`).
 - Video yükleme hakkı beyanı eğitim izninden ayrıdır. Eğitim izni varsayılan olarak kapalıdır ve sunucu bugün `allowTraining: true` isteğini reddeder.
 - Sunucu üretim hizmeti değildir: TLS, nesne depolama, iş kuyruğu ve GPU işçisi yok.
 - Ekip videoları maç bazında ayırır. Aynı maçın kareleri eğitim ve test kümelerine birlikte girmez.

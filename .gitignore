@@ -27,6 +27,7 @@ storage/
 *.mov
 *.mkv
 *.webm
+*.wmv
 *.pt
 *.onnx
 *.tflite

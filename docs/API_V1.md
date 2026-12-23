@@ -69,7 +69,7 @@ Sunucu `VOLLEYSTAT_ANALYZER` ortam değişkenini (ya da `python -m app --analyze
 |---|---|---|
 | (boş) ya da `none` | | Analiz yok. `POST …/analyses` `503 MODEL_NOT_CONFIGURED` döner. |
 | `demo` | `MOCK` | Videonun süresinden sabit aralıklı uydurma ralli aralıkları üretir. Kazanan önermez. Her çıktı `mock: true` taşır. Yalnız arayüz denemesi içindir. |
-| `motion-baseline` | `BASELINE` | Videodaki hareket enerjisinden ralli aralığı önerir. Kazanan önermez. İki eski televizyon maçındaki ilk ölçümde 141 rallinin 6'sını buldu. Hiçbir insan o ölçümün etiketlerini doğrulamadı ve kimse sabit telefonla çekilen bir maçta ölçüm yapmadı (`ml/README.md`). Bu değer deponun `ml` paketini ister. Paket kurulu değilse sunucu açık bir hata mesajıyla başlamayı reddeder. |
+| `motion-baseline` | `BASELINE` | Videodaki hareket enerjisinden ralli aralığı önerir. Kazanan önermez. İlk ölçümde iki eski televizyon videosundaki 141 rallinin 6'sını buldu. O videolarda dönen bir yan kamera, kesmeler ve tekrarlar var. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Kimse sabit telefonla çekilen bir maçta ölçüm yapmadı (`ml/README.md`). Bu değer deponun `ml` paketini ister. Paket kurulu değilse sunucu açık bir hata mesajıyla başlamayı reddeder. |
 
 Analizörün `kind` değeri tam olarak `MOCK`, `BASELINE` ya da `MODEL` olur. Sunucu başka bir değerle başlamaz. Analizörün ne öne sürebileceği türüne bağlıdır:
 

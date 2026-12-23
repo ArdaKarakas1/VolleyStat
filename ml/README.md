@@ -2,7 +2,7 @@
 
 Bu paket VolleyStat'ın mock olmayan ilk analiz bileşenini ve o bileşeni ölçecek araçları içerir. Paket, hareket enerjisine dayanan bir sezgisel algoritma (baseline) sunar. Kimse bu algoritmayı veriyle eğitmedi, yani algoritma bir model değildir.
 
-Geliştirici algoritmayı ilk kez iki eski televizyon maçında ölçtü. Algoritma 141 rallinin 6'sını buldu. Etiketleri yapay zekâ yazdı ve hiçbir insan onları doğrulamadı. Kimse algoritmayı ürünün çekim biçiminde, yani arka çizginin arkasında sabit duran bir telefonla ölçmedi. "Doğruluk durumu: iki televizyon maçında ilk ölçüm" bölümü sonucu ve sınırlarını anlatır.
+Geliştirici algoritmayı ilk kez iki eski televizyon videosunda ölçtü. Algoritma 141 rallinin 6'sını buldu. O videolarda dönen bir yan kamera, kesmeler ve tekrarlar var. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Kimse algoritmayı ürünün çekim biçiminde, yani arka çizginin arkasında sabit duran bir telefonla ölçmedi. "Doğruluk durumu: iki televizyon maçında ilk ölçüm" bölümü sonucu ve sınırlarını anlatır.
 
 ## Paketin parçaları
 
@@ -20,7 +20,7 @@ Geliştirici algoritmayı ilk kez iki eski televizyon maçında ölçtü. Algori
 | `volleystat_ml/cli.py` | Bu modül dokuz alt komutu çalıştırır. |
 | `schemas/` | Bu klasör devir paketindeki şemanın ve üç CSV şablonunun değişmemiş kopyalarını tutar. Klasördeki `OFFICIAL_RESULT_V1.json` şeması bu depoya aittir ve devir paketinde yer almaz. |
 | `measurements/` | Bu klasör ilk ölçümün referans etiketlerini, resmi maç sonuçlarını ve komutlarını tutar. Klasör video içermez. |
-| `tests/` | Bu klasör sentetik kliplerle çalışan testleri tutar. |
+| `tests/` | Bu klasör testleri tutar. Testler sentetik klipleri, uydurma dosyaları ve ilk ölçümün etiket dosyalarını okur. |
 
 Arka uç bu paketi `backend/app/analyzers/motion_baseline.py` adaptörü üzerinden kullanır.
 
@@ -81,7 +81,7 @@ Geliştirici 23 Aralık 2026'da baseline'ı (sürüm 0.2, varsayılan parametrel
 - Etiketleri, ikinci okumayı ve sonucun denetimini yapay zekâ yaptı. Hiçbir insan onları doğrulamadı. Bu belge bu yüzden onlara "referans etiket" der ve "gold" sözcüğünü insan onaylı etikete saklar.
 - G0–G8 kapıları `NOT_MEASURED` kalır, çünkü plan kilitli bir test kümesi, iki anotatör ve ürünün çekim biçiminde video ister.
 
-Tablo set başına ham sayıları verir. Baseline bir ralliyi, başlangıcı ve bitişi ayrı ayrı 1 saniye içinde tutturduysa bulmuş sayılır.
+Tablo set başına ham sayıları verir. Ölçüm bir öneriyi, başlangıcı ve bitişi rallinin sınırlarından ayrı ayrı en çok 1 saniye uzaktaysa bulunan ralli sayar.
 
 | Set | Referans ralli | Öneri | Bulunan | Birden çok ralliye dokunan öneri | Hiçbir ralliye dokunmayan öneri |
 |---|---|---|---|---|---|
@@ -91,21 +91,23 @@ Tablo set başına ham sayıları verir. Baseline bir ralliyi, başlangıcı ve 
 | 2010, 3. set | 40 | 45 | 2 | 7 | 13 |
 | Toplam | 141 | 136 | 6 | 30 | 34 |
 
+Her referans ralliye en az bir öneri dokunur, ama bu temas baseline'ın ralliyi gördüğünü göstermez. Dört set 3926 saniye sürer. Öneriler bu sürenin 3384 saniyesini, referans ralliler 1242 saniyesini kaplar. Önerilerin medyan süresi 20,5 saniye, rallilerin medyan süresi 6,8 saniyedir. Baseline setlerin büyük bölümünü oyun saydı ve arayı oyundan çoğu yerde ayıramadı.
+
 Baseline üç tür hata yaptı:
 
-- **Sınır:** Her ralliye en az bir öneri dokundu, ama rallilerin neredeyse hepsinde en az bir sınır yanlış yerdeydi. 72 öneri tek bir ralliye dokundu. Bunların 46'sı ralliden 1 saniyeden çok önce başladı ve 50'si ralliden 1 saniyeden çok sonra bitti.
+- **Sınır:** Rallilerin neredeyse hepsinde en az bir sınır yanlış yerdeydi. 72 öneri tek bir ralliye dokundu. Bunların 46'sı ralliden 1 saniyeden çok önce başladı ve 50'si ralliden 1 saniyeden çok sonra bitti.
 - **Birleşme:** 30 öneri art arda gelen rallileri tek aralıkta topladı.
-- **Fazla öneri:** 34 öneri set içinde, hiçbir rallinin oynanmadığı anlarda çıktı. 2009'da 68, 2010'da 65 öneri de hiçbir sete dokunmadı.
+- **Fazla öneri:** 34 öneri set içinde, takımların ralli oynamadığı anlarda çıktı. 2009'da 68, 2010'da 65 öneri de hiçbir sete dokunmadı.
 
-Geliştirici parametreleri deneme için 2009'un 1. setine ayarladı. Baseline bu ayarla 2009'un 2. setinde 46 rallinin 14'ünü, 2010'un 3. setinde yine 40 rallinin 2'sini buldu. Ayar bu yüzden pakete girmedi.
+Geliştirici parametreleri deneme için 2009'un 1. setine ayarladı. Baseline bu ayarla 2009'un 2. setinde 102 öneriyle 46 rallinin 14'ünü, 3. setinde 36 öneriyle 18 rallinin 4'ünü ve 2010'un 3. setinde 102 öneriyle 40 rallinin 2'sini buldu. Ayar başka maçta kazanç getirmedi ve öneri sayısını ralli sayısının en az iki katına çıkardı, bu yüzden pakete girmedi.
 
-**Yakın adet iyi analiz demek değildir.** `check-result` üç sette resmi sayıya yakın adetler gösterdi: 37 sayıya karşı 32, 46'ya karşı 41, 40'a karşı 44. Baseline aynı setlerde yalnız 1, 3 ve 2 ralli buldu. `check-result` tek başına bir analizin iyi olduğunu göstermez.
+`check-result` etiketi olan üç sette resmi sayıya yakın adetler gösterdi: 37 sayıya karşı 32, 46'ya karşı 41, 40'a karşı 44. Baseline aynı setlerde yalnız 1, 3 ve 2 ralli buldu. Komut yaptığı her karşılaştırmada fark bildirdi. Farkın küçük olması analizin iyi olduğunu göstermez.
 
 Etiketler, videoların adresleri ve aynı sayıları veren komutlar `measurements/tv_2009_2010/README.md` dosyasındadır. `docs/AI_PLAN.md` geliştiricinin ses ve kamera sinyalleriyle yaptığı ayrı denemeyi anlatır (bölüm 3, "Ön deneme").
 
 ### Parametreler
 
-Parametrelerin varsayılan değerleri mühendislik tahminidir. Kimse bu değerleri gerçek maç videosuyla ayarlamadı.
+Parametrelerin varsayılan değerleri mühendislik tahminidir ve hiçbiri bir maç videosundan gelmez. Yukarıdaki ayar denemesi bu değerleri değiştirmedi.
 
 Analizör `BASELINE` türünü taşır. `MODEL` türü ölçümü kayıtlı, eğitilmiş bir model ister.
 
@@ -307,7 +309,7 @@ python -m volleystat_ml check-result --result V001.official.json --pred V001.pre
 python -m volleystat_ml check-result --result V001.official.json --pred V001.rallies.json --json
 ```
 
-Komut bir maçın videosunda bulunan rallileri o maçın yayımlanmış resmi sonucuyla karşılaştırır. Bu karşılaştırma ralli etiketi istemez: Resmi set skoru her sette kaç sayı oynandığını söyler. Kaynak sayıların sırasını da yayımladıysa her sayıyı hangi takımın aldığı da bellidir. Geliştirici komutu ilk kez 23 Aralık 2026'da iki televizyon maçında çalıştırdı. O koşu, resmi sayıya yakın bir adedin yanlış sınırları gizlediğini gösterdi ("Doğruluk durumu" bölümü).
+Komut bir maçın videosunda bulunan rallileri o maçın yayımlanmış resmi sonucuyla karşılaştırır. Bu karşılaştırma ralli etiketi istemez: Resmi set skoru her sette kaç sayı oynandığını söyler. Kaynak sayıların sırasını da yayımladıysa her sayıyı hangi takımın aldığı da bellidir. Geliştirici komutu gerçek bir maçta ilk kez 23 Aralık 2026'da çalıştırdı ve iki televizyon maçını denetledi. O koşu, resmi sayıya yakın bir adedin yanlış sınırları gizlediğini gösterdi ("Doğruluk durumu" bölümü).
 
 Komutun bulduğu sonuçlar şunları kanıtlar:
 
