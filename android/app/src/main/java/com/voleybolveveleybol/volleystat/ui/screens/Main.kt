@@ -109,6 +109,7 @@ fun matchChips(match: MatchRecord, upload: UploadProgress?): List<Pair<String, T
     chips += when (match.status) {
         MatchStatus.NO_ACCESS -> stringResource(R.string.status_no_access) to Tone.CAUTION
         MatchStatus.UPLOAD_PENDING -> when {
+            own?.running == true && own.connectionLost -> stringResource(R.string.status_no_connection) to Tone.CAUTION
             own?.running == true -> stringResource(R.string.status_uploading) to Tone.ACTIVE
             own?.failure != null -> stringResource(R.string.status_upload_stopped) to Tone.CAUTION
             own?.pausedByUser == true -> stringResource(R.string.status_paused) to Tone.NEUTRAL

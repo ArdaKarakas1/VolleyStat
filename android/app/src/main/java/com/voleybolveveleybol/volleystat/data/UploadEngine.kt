@@ -4,6 +4,7 @@ import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import java.io.IOException
 import java.io.InputStream
+import java.net.MalformedURLException
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -18,15 +19,21 @@ class UploadException(val failure: UploadFailure, val serverCode: String? = null
 
 class UploadCancelled : IOException("cancelled")
 
+/** The time the engine waits on. A test counts the waits on a clock of its own instead of waiting them out. */
+class WaitClock(val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }, val sleep: (Long) -> Unit = Thread::sleep)
+
 /**
  * Sends one video with the resumable protocol. The id of the match is chosen here and reported
  * through [onSession] before the first request; every later step is reported once the server
  * confirmed it. A later run with the saved session continues instead of creating a second
  * match or starting again from byte 0, unless the server closed the saved upload (it does so a day
  * after the last chunk): then the run opens a new upload of the same match and starts from byte 0.
- * The engine never tries again on its own after a refusal; the user does, with Yeniden Dene.
+ *
+ * A lost connection ends no run. The engine tries again until the user pauses or removes the match, and it reads
+ * the server's offset before it sends more ([Reconnect]). It never tries again on its own after a refusal; the
+ * user does, with Yeniden Dene.
  */
-class UploadEngine(private val api: ApiClient) {
+class UploadEngine(private val api: ApiClient, private val clock: WaitClock = WaitClock()) {
 
     fun run(
         initial: UploadSession,
@@ -37,26 +44,38 @@ class UploadEngine(private val api: ApiClient) {
         onSession: (UploadSession) -> Unit,
         onProgress: (UploadPhase, Long, Long) -> Unit,
         cancelled: () -> Boolean,
+        /**
+         * The connection to the server is lost, or an answer came again. The number says for how many milliseconds
+         * no step went through, and is 0 once a step goes through.
+         */
+        onConnection: (lost: Boolean, sinceMs: Long) -> Unit = { _, _ -> },
     ): VideoCheck {
-        var session = initial
-        fun save(next: UploadSession) {
-            session = next
-            onSession(next)
-        }
         fun checkCancelled() {
             if (cancelled()) throw UploadCancelled()
         }
+        val reconnect = Reconnect(::checkCancelled, onConnection)
+        var session = initial
+        fun save(next: UploadSession) {
+            // An offset the server moved back is no step forward.
+            if (next != session && next.sentBytes >= session.sentBytes) reconnect.movedOn()
+            session = next
+            onSession(next)
+        }
 
         // Ask the server first: a stopped server or an oversized file should fail in a
-        // second, not after the whole file has been read for hashing.
+        // second, not after the whole file has been read for hashing. A server that gives no answer yet is waited
+        // for here, and the file stays unread meanwhile.
         onProgress(UploadPhase.CONNECTING, 0, bytes.sizeBytes)
         val health = try {
-            api.health()
+            reconnect.untilAnswered { api.health() }
+        } catch (error: UploadCancelled) {
+            throw error
         } catch (error: ApiException) {
             throw UploadException(UploadFailure.SERVER_REFUSED, error.code, error)
         } catch (error: IOException) {
             throw UploadException(UploadFailure.SERVER_UNREACHABLE, cause = error)
         }
+        reconnect.movedOn()
         if (bytes.sizeBytes <= 0) throw UploadException(UploadFailure.SOURCE_UNREADABLE)
         if (bytes.sizeBytes > health.maxVideoBytes) throw UploadException(UploadFailure.TOO_LARGE)
 
@@ -74,9 +93,12 @@ class UploadEngine(private val api: ApiClient) {
             var closedRounds = 0
             while (true) {
                 checkCancelled()
-                var offset = openOrResume(session, match, fileName, mimeType, bytes.sizeBytes, ::save)?.let { return it.result } ?: session.sentBytes
+                // Every round starts with the server's own word on what it holds, also the round after a lost connection:
+                // the server may have stored a chunk, or finished the whole check, whose answer never came. The digest is
+                // in the session by now, so no round reads the whole file a second time.
+                reconnect.untilAnswered { openOrResume(session, match, fileName, mimeType, bytes.sizeBytes, ::save) }?.let { return it.result }
                 try {
-                    offset = send(session.uploadId!!, offset, bytes, onProgress, ::checkCancelled) { sent -> save(session.copy(sentBytes = sent)) }
+                    val offset = send(session.uploadId!!, session.sentBytes, bytes, onProgress, ::checkCancelled) { sent -> save(session.copy(sentBytes = sent)) }
                     onProgress(UploadPhase.VERIFYING, offset, bytes.sizeBytes)
                     return completeWhenReady(session.uploadId!!, ::checkCancelled)
                 } catch (error: ApiException) {
@@ -93,8 +115,10 @@ class UploadEngine(private val api: ApiClient) {
                         // its status: one more round finds it ABORTED and opens a new one from byte 0. A second
                         // closed upload in one run is a refusal, so the loop can not go on for ever.
                         "UPLOAD_CLOSED" -> if (++closedRounds > 1) throw error
-                        else -> throw error
+                        else -> reconnect.waitAfter(error)
                     }
+                } catch (error: IOException) {
+                    reconnect.waitAfter(error)
                 }
             }
         } catch (error: UploadException) {
@@ -112,6 +136,98 @@ class UploadEngine(private val api: ApiClient) {
 
     private class Finished(val result: VideoCheck)
     private class SourceException(cause: Throwable?) : IOException(cause)
+
+    /**
+     * Decides after a failed step whether the run waits and goes on, and waits.
+     *
+     * - No answer came (no connection, a reset, a timeout): the run goes on until the user ends it. A 502, 503 or 504
+     *   without the API's error envelope is the same case: something in front of the server answered in its place
+     *   because it could not reach it.
+     * - Any other 5xx without the envelope: the server got the request and broke at it, a program fault or a server
+     *   that somebody stopped by force. Every step can be repeated without harm, so the run tries a few times more.
+     *   A fault that stays is one the user should hear of, and at the last step every try makes the server read the
+     *   whole file again, so this does not go on for ever.
+     * - Everything else is a refusal, a 507 STORAGE_FULL included, or a file the phone can not read. Waiting changes neither.
+     *
+     * A server that restarts during its check of the file drops the connection. The next round finds the upload
+     * complete and asks for the check again: the new server lets go of the check the old one had begun.
+     */
+    private inner class Reconnect(private val checkCancelled: () -> Unit, private val onConnection: (Boolean, Long) -> Unit) {
+        private var tries = 0
+        private var faults = 0
+        private var lostAtMs: Long? = null
+        private var lost = false
+
+        /** Runs [step] until the server answers it. */
+        fun <T> untilAnswered(step: () -> T): T {
+            while (true) {
+                val answer = try {
+                    step()
+                } catch (error: IOException) {
+                    waitAfter(error)
+                    continue
+                }
+                if (lost) report(false)
+                return answer
+            }
+        }
+
+        /** Waits until the step that failed with [error] is worth another try, or throws [error] when no wait can help. */
+        fun waitAfter(error: IOException) {
+            when {
+                error.lostConnection -> {
+                    checkCancelled()
+                    if (lostAtMs == null) lostAtMs = clock.nowMs()
+                    report(true)
+                }
+                error is ApiException && error.status >= 500 && error.withoutEnvelope && faults < FAULT_TRIES -> {
+                    faults++
+                    // A broken answer is an answer: the connection is there again.
+                    if (lost) report(false)
+                }
+                else -> throw error
+            }
+            pause(RETRY_WAITS_MS.getOrElse(tries) { RETRY_WAITS_MS.last() }, checkCancelled)
+            tries++
+        }
+
+        /** A step went through: the next loss starts with the short waits again. */
+        fun movedOn() {
+            tries = 0
+            faults = 0
+            if (lostAtMs == null) return
+            lostAtMs = null
+            report(false)
+        }
+
+        private fun report(lost: Boolean) {
+            this.lost = lost
+            onConnection(lost, lostAtMs?.let { clock.nowMs() - it } ?: 0)
+        }
+    }
+
+    private val ApiException.withoutEnvelope get() = code == "HTTP_$status"
+
+    /** No answer of the API came, and one may come later. An address the phone can not even read never answers. */
+    private val IOException.lostConnection
+        get() = when (this) {
+            is ApiException -> status in 502..504 && withoutEnvelope
+            is UploadException, is UploadCancelled, is SourceException -> false
+            is RequestNotSent -> cause !is MalformedURLException
+            else -> true
+        }
+
+    /** Sleeps in short steps, so that a pause, a removal or a logout never waits for the end of a long one. */
+    private fun pause(ms: Long, checkCancelled: () -> Unit) {
+        var left = ms
+        while (left > 0) {
+            checkCancelled()
+            val step = minOf(left, WAIT_STEP_MS)
+            clock.sleep(step)
+            left -= step
+        }
+        checkCancelled()
+    }
 
     /** Creates the upload on the server or adopts the saved one. Returns the video if it already exists. */
     private fun openOrResume(
@@ -191,7 +307,7 @@ class UploadEngine(private val api: ApiClient) {
             } catch (error: ApiException) {
                 // Another request is still verifying this upload; its result will be the answer.
                 if (error.code != "UPLOAD_FINALIZING") throw error
-                Thread.sleep(FINALIZE_WAIT_MS)
+                pause(FINALIZE_WAIT_MS, checkCancelled)
             }
         }
         throw UploadException(UploadFailure.SERVER_REFUSED, "UPLOAD_FINALIZING")
@@ -259,7 +375,19 @@ class UploadEngine(private val api: ApiClient) {
 
     private companion object {
         const val CHUNK_BYTES = 4 * 1024 * 1024
-        const val FINALIZE_ATTEMPTS = 60
+
+        /**
+         * 20 minutes. A check whose answer the phone lost goes on in the server, and the server lets another request
+         * take it over after 15 minutes. So the check has an end within this time, whatever became of the first request.
+         */
+        const val FINALIZE_ATTEMPTS = 600
         const val FINALIZE_WAIT_MS = 2_000L
+
+        /** The waits after a lost connection. The last one repeats. A short gap costs seconds, and a long one little battery. */
+        val RETRY_WAITS_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000)
+
+        /** How often a run repeats a step at which the server broke, before it tells the user. */
+        const val FAULT_TRIES = 3
+        const val WAIT_STEP_MS = 250L
     }
 }

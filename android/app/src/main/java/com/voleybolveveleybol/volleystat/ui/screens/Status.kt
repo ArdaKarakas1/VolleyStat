@@ -113,6 +113,7 @@ fun StatusScreen(
     val own = upload?.takeIf { it.matchId == match.localId }
     val check = match.check
     val uploading = own?.running == true
+    val connectionLost = uploading && own?.connectionLost == true
     val busyElsewhere = upload?.running == true && own == null
     val total = match.video.sizeBytes
     val sent = when {
@@ -149,6 +150,14 @@ fun StatusScreen(
             detail = null
             fraction = 0f
             ringIcon = R.drawable.ic_lock
+        }
+        // The app does not know why it gets no answer, so it names no cause. The ring keeps what the server already has.
+        check == null && connectionLost -> {
+            headline = stringResource(R.string.upload_connection_lost)
+            detail = stringResource(R.string.upload_connection_lost_body)
+            fraction = percentOf(sent, total) / 100f
+            ringText = stringResource(R.string.percent, percentOf(sent, total))
+            ringIcon = R.drawable.ic_wifi_off
         }
         check == null && uploading -> {
             headline = stringResource(when (own?.phase) {
@@ -351,6 +360,7 @@ fun StatusScreen(
                         if (check != null) stringResource(R.string.stage_upload_done) else stringResource(R.string.upload_amount, formatBytes(sent), formatBytes(total)),
                         when {
                             check != null || own?.phase == UploadPhase.VERIFYING -> StageState.DONE
+                            connectionLost -> StageState.CAUTION
                             uploading -> StageState.ACTIVE
                             own?.failure != null -> StageState.CAUTION
                             else -> StageState.WAITING
@@ -359,13 +369,18 @@ fun StatusScreen(
                     Stage(
                         stringResource(R.string.stage_check),
                         when (check?.status) {
-                            null -> if (own?.phase == UploadPhase.VERIFYING) stringResource(R.string.phase_verifying) else null
+                            // Without a connection the app can not say what the server does now.
+                            null -> if (own?.phase == UploadPhase.VERIFYING && !connectionLost) stringResource(R.string.phase_verifying) else null
                             VideoCheck.READY -> stringResource(R.string.stage_check_ok)
                             VideoCheck.QUARANTINED -> stringResource(R.string.stage_check_rejected)
                             else -> stringResource(R.string.stage_check_unverified)
                         },
                         when (check?.status) {
-                            null -> if (uploading && own?.phase == UploadPhase.VERIFYING) StageState.ACTIVE else StageState.WAITING
+                            null -> when {
+                                !uploading || own?.phase != UploadPhase.VERIFYING -> StageState.WAITING
+                                connectionLost -> StageState.CAUTION
+                                else -> StageState.ACTIVE
+                            }
                             VideoCheck.READY -> StageState.DONE
                             VideoCheck.QUARANTINED -> StageState.FAILED
                             else -> StageState.CAUTION

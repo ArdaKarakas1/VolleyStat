@@ -493,6 +493,12 @@ class ScreenshotTest {
     @Test fun s07_status() {
         fun screen(match: MatchRecord, upload: UploadProgress?, analysis: AnalysisUi): @Composable () -> Unit = { StatusScreen(match, upload, analysis, null, {}, {}, {}, {}, {}, {}, {}) }
         shot("07_yukleme", content = screen(uploading, state.upload, AnalysisUi()))
+        // The connection is lost and the upload tries again on its own: on its own screen and on the cards of the match.
+        val lost = state.upload!!.copy(connectionLost = true)
+        shot("07_yukleme_baglanti_bekliyor", content = screen(uploading, lost, AnalysisUi()))
+        shot("07_yukleme_baglanti_bekliyor_koyu", dark = true, content = screen(uploading, lost, AnalysisUi()))
+        shotOn("kucuk_buyuk_yazi_07_yukleme_baglanti_bekliyor", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(uploading, lost, AnalysisUi()))
+        shot("maclar_baglanti_bekliyor") { MatchesScreen(state.copy(upload = lost), {}, {}) }
         shot("07_analiz_modeli_yok", content = screen(match("m4"), null, AnalysisUi("m4", JobLoad.NO_ANALYZER)))
         shot("07_analiz_suruyor", content = screen(match("m4"), null, AnalysisUi("m4", JobLoad.READY, job(AnalysisSummary.PROCESSING, mock = false, done = 3100, total = 5400))))
         shot("07_dogrulama_bekliyor", content = screen(reviewing, null, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW))))

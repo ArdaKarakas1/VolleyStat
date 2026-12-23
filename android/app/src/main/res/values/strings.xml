@@ -65,6 +65,7 @@
     <string name="matches_empty_body">Yüklediğin her maç bu listede durur.</string>
     <string name="status_upload_pending">Yükleme bekliyor</string>
     <string name="status_uploading">Yükleniyor</string>
+    <string name="status_no_connection">Bağlantı bekliyor</string>
     <string name="status_paused">Duraklamada</string>
     <string name="status_upload_stopped">Yükleme durdu</string>
     <string name="status_file_accepted">Dosya geçerli</string>
@@ -344,6 +345,8 @@
     <string name="upload_amount">%1$s / %2$s</string>
     <string name="percent">%%%1$d</string>
     <string name="upload_keep_open">Yükleme bitene kadar uygulamayı açık tut. Yükleme yarıda kalırsa bir gün içinde kaldığı yerden sürdürebilirsin.</string>
+    <string name="upload_connection_lost">Uygulama sunucuya ulaşamıyor</string>
+    <string name="upload_connection_lost_body">Uygulama bağlantı kurmayı yeniden deniyor. Bağlantı kurulunca uygulama yüklemeyi sürdürür. Yükleme bitene kadar uygulamayı açık tut.</string>
     <string name="upload_paused">Yüklemeyi sen duraklattın.</string>
     <string name="upload_waiting">Yükleme başlamayı bekliyor.</string>
     <string name="upload_stopped">Yükleme durdu.</string>

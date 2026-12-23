@@ -36,6 +36,7 @@ import com.voleybolveveleybol.volleystat.data.UploadException
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.VideoBytes
+import com.voleybolveveleybol.volleystat.data.WaitClock
 import com.voleybolveveleybol.volleystat.data.VideoInspector
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.EarlyEnd
@@ -81,6 +82,13 @@ import java.time.LocalDate
 import java.util.UUID
 import org.json.JSONException
 
+/**
+ * How long an upload without a connection counts as one that may go on in a moment: ten minutes. A router that starts
+ * again, a walk to the next Wi-Fi or a server that restarts is over by then. After that nobody can say when the
+ * connection returns, and a phone that waits on its battery through the night should have some of it left in the morning.
+ */
+const val LONG_WAIT_MS = 10 * 60_000L
+
 /** Live progress of the one upload the app runs at a time. */
 data class UploadProgress(
     val matchId: String,
@@ -89,6 +97,10 @@ data class UploadProgress(
     val totalBytes: Long = 0,
     val running: Boolean = false,
     val pausedByUser: Boolean = false,
+    /** The connection to the server is lost, and the running upload tries again on its own. */
+    val connectionLost: Boolean = false,
+    /** No step of the running upload went through for [LONG_WAIT_MS]. */
+    val waitingLong: Boolean = false,
     val failure: UploadFailure? = null,
     val serverCode: String? = null,
     /** The server's refusal, read from its answer, when the screen has words of its own for it. Null keeps the general text. */
@@ -727,7 +739,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val outcome = withContext(Dispatchers.IO) {
                 try {
                     if (format == null) throw UploadException(UploadFailure.SOURCE_UNREADABLE)
-                    val check = UploadEngine(api()).run(
+                    val check = UploadEngine(api(), uploadClock).run(
                         initial = match.session,
                         match = MatchInfo(match.homeTeam, match.awayTeam, match.name, match.playedOn, match.venue, match.kind.name, match.rules),
                         fileName = "video.${format.extension}", mimeType = format.mimeType,
@@ -737,9 +749,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             // The engine sends or verifies only once the server opened or resumed this match's upload
                             // for this account: the server shows the match to it again.
                             if (phase == UploadPhase.SENDING || phase == UploadPhase.VERIFYING) markAccess(matchId, noAccess = false)
-                            _state.update { it.copy(upload = it.upload?.copy(phase = phase, doneBytes = done, totalBytes = all)) }
+                            changeUpload(matchId) { it.copy(phase = phase, doneBytes = done, totalBytes = all) }
                         },
                         cancelled = { !job.isActive || stopRequested },
+                        onConnection = { lost, sinceMs -> changeUpload(matchId) { it.copy(connectionLost = lost, waitingLong = sinceMs >= LONG_WAIT_MS) } },
                     )
                     Result.success(check)
                 } catch (error: IOException) {
@@ -758,7 +771,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (UploadRefusal.of(error) == UploadRefusal.NoAccess) markAccess(matchId, noAccess = true)
                 val sent = _state.value.matches.firstOrNull { it.localId == matchId }?.session?.sentBytes ?: 0
                 _state.update { state ->
-                    val current = state.upload ?: UploadProgress(matchId)
+                    val current = (state.upload ?: UploadProgress(matchId)).copy(connectionLost = false, waitingLong = false)
                     state.copy(
                         upload = when (error) {
                             is UploadCancelled -> current.copy(running = false, phase = null, doneBytes = sent)
@@ -773,9 +786,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** The time a running upload waits on. A test puts its own clock here. */
+    @Volatile internal var uploadClock = WaitClock()
+
+    /** What a running upload says about itself. An upload whose account left can still speak once, and is then not on screen any more. */
+    private fun changeUpload(matchId: String, transform: (UploadProgress) -> UploadProgress) =
+        _state.update { state -> state.copy(upload = state.upload?.let { if (it.matchId == matchId) transform(it) else it }) }
+
     @Volatile private var stopRequested = false
 
-    /** Stops the running upload at the next chunk boundary. The server keeps what it has. */
+    /** Stops the running upload at the next chunk boundary, or in the middle of a wait for the connection. The server keeps what it has. */
     private suspend fun stopUpload() {
         stopRequested = true
         uploadJob?.join()

@@ -100,6 +100,7 @@ import com.voleybolveveleybol.volleystat.data.AccountUser
 import com.voleybolveveleybol.volleystat.data.AttemptScope
 import com.voleybolveveleybol.volleystat.data.AuthProblem
 import com.voleybolveveleybol.volleystat.data.PasswordRule
+import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.SignupClosedReason
 import com.voleybolveveleybol.volleystat.data.SignupMode
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -1402,6 +1403,32 @@ class ScreenStatesTest {
     @Test fun theProfileNamesATemporaryPassword() {
         show { ProfileScreen(signedIn.copy(account = AccountUi(user = ali.copy(passwordTemporary = true))), "0.8.0", {}, {}, {}, { true }) }
         compose.onNodeWithText(text(R.string.password_temporary)).performScrollTo().assertIsDisplayed()
+    }
+
+    // ----- An upload that lost the connection and tries again -----
+
+    @Test fun aLostConnectionIsShownWithTheProgressAndWithoutACauseOrAFailure() {
+        val whole = unfinished.copy(video = video.copy(sizeBytes = 1_000_000_000))
+        val sending = UploadProgress(whole.localId, UploadPhase.SENDING, 400_000_000, 1_000_000_000, running = true)
+        var upload by mutableStateOf(sending.copy(connectionLost = true))
+        var pauses = 0
+        show { StatusScreen(whole, upload, AnalysisUi(), null, { pauses++ }, {}, {}, {}, {}, {}, {}) }
+        compose.onNodeWithText(text(R.string.upload_connection_lost)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.upload_connection_lost_body)).assertIsDisplayed()
+        // What the server has stays on screen, and nothing says that the upload stopped or that it still sends.
+        assertTrue(shown(text(R.string.percent, 40)))
+        listOf(R.string.phase_sending, R.string.upload_stopped, R.string.upload_error_unreachable, R.string.action_resume).forEach { assertFalse(text(it), shown(text(it))) }
+        compose.onNodeWithText(text(R.string.action_pause)).performClick()
+        assertEquals(1, pauses)
+
+        // Lost while the server read the whole file: the app can not say what the server does now.
+        upload = upload.copy(phase = UploadPhase.VERIFYING)
+        compose.onNodeWithText(text(R.string.upload_connection_lost)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.phase_verifying)))
+
+        upload = sending
+        compose.onNodeWithText(text(R.string.phase_sending)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.upload_connection_lost)))
     }
 
     // ----- Slice B3: a match the server does not show to this account, and the server's limits -----

@@ -8,6 +8,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** In-process stand-in for the upload API, with switches to make it misbehave. */
 class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoCloseable {
@@ -47,13 +48,44 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
     /** The server answers 403 NOT_A_MEMBER on every route of a match, as to an account that does not own it. */
     var notAMember = false
 
+    /** Every request as "METHOD /path?query", in the order the server read them. A GET stands here twice when its connection breaks: the JVM repeats it once on its own. */
+    val requests: MutableList<String> = CopyOnWriteArrayList()
+    /** The connection breaks before the server acts on a request, while this says so. */
+    var offline: (String) -> Boolean = { false }
+    /** The server acts on a request and its answer never reaches the phone, while this says so. */
+    var loseAnswer: (String) -> Boolean = { false }
+    /** An answer that something other than the API gives, as a gateway or a server that broke does: a status and no envelope. */
+    var plainAnswer: (String) -> Int? = { null }
+    /**
+     * What the check of the whole file does when a complete asks for it. True: the server is still at the check, so the
+     * upload stands at FINALIZING and the answer is 409 UPLOAD_FINALIZING. False: this request gets the result.
+     */
+    var stillChecking: () -> Boolean = { false }
+    /** A request waits here before the server reads it, as on a slow line. It holds no other request up. */
+    @Volatile var before: (String) -> Unit = {}
+
+    /** The server has an analyzer. Without one it answers a start with 503 MODEL_NOT_CONFIGURED. */
+    var analyzer = true
+    /** The jobs of the video: the key each was asked for with. A key that comes again gets its first job back. */
+    val jobKeys = mutableListOf<String>()
+    /** The state of the latest job. */
+    var jobState = "QUEUED"
+
     init {
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this@FakeServer) {
-                try {
-                    route(request)
-                } catch (error: Exception) {
-                    reply(500, error("INTERNAL", error.toString()))
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val key = "${request.method} ${request.requestUrl!!.run { encodedPath + (encodedQuery?.let { "?$it" } ?: "") }.removePrefix("/v1")}"
+                before(key)
+                return synchronized(this@FakeServer) {
+                    requests += key
+                    if (offline(key)) return@synchronized dropped()
+                    plainAnswer(key)?.let { return@synchronized MockResponse().setResponseCode(it).setHeader("Content-Type", "text/plain").setBody("no envelope") }
+                    val answer = try {
+                        route(request)
+                    } catch (error: Exception) {
+                        reply(500, error("INTERNAL", error.toString()))
+                    }
+                    if (loseAnswer(key)) dropped() else answer
                 }
             }
         }
@@ -61,6 +93,8 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
     }
 
     override fun close() = server.shutdown()
+
+    private fun dropped() = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
 
     private fun route(request: RecordedRequest): MockResponse {
         val url = request.requestUrl!!
@@ -70,7 +104,21 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
         return when {
             method == "GET" && path == "/health" ->
                 reply(200, JSONObject().put("status", "ok").put("mediaProbe", "available").put("maxVideoBytes", maxVideoBytes))
+            method == "POST" && path == "/auth/logout" -> MockResponse().setResponseCode(204)
             notAMember -> reply(403, error("NOT_A_MEMBER", "This account can not see this match"))
+            method == "DELETE" && path.startsWith("/matches/") -> {
+                status = "NONE"
+                MockResponse().setResponseCode(204)
+            }
+            method == "GET" && path == "/videos/video-1/analyses/latest" ->
+                if (jobKeys.isEmpty()) reply(404, error("ANALYSIS_NOT_FOUND", "no job")) else reply(200, job(jobKeys.size))
+            method == "POST" && path == "/videos/video-1/analyses" -> {
+                val key = request.getHeader("Idempotency-Key")!!
+                if (!analyzer) reply(503, error("MODEL_NOT_CONFIGURED", "no analyzer")) else {
+                    if (key !in jobKeys) jobKeys += key
+                    reply(202, job(jobKeys.indexOf(key) + 1))
+                }
+            }
             method == "PUT" && path.startsWith("/matches/") && path.count { it == '/' } == 2 -> {
                 val id = path.removePrefix("/matches/")
                 matchBodies += JSONObject(request.body.readUtf8())
@@ -115,7 +163,9 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
             }
             method == "POST" && path.endsWith("/complete") -> when {
                 closedCompletes > 0 -> { closedCompletes--; sweptAway() }
-                status != "UPLOADING" -> reply(409, error("UPLOAD_CLOSED", "Upload is not active"))
+                status == "COMPLETED" -> reply(200, video())
+                status != "UPLOADING" && status != "FINALIZING" -> reply(409, error("UPLOAD_CLOSED", "Upload is not active"))
+                stillChecking() -> { status = "FINALIZING"; reply(409, error("UPLOAD_FINALIZING", "Upload is being verified")) }
                 checksumFailures > 0 || sha256(stored.toByteArray()) != declaredSha -> {
                     if (checksumFailures > 0) checksumFailures--
                     stored.reset()
@@ -137,6 +187,10 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
         stored.reset()
         return reply(409, error("UPLOAD_CLOSED", "Upload is not active"))
     }
+
+    private fun job(number: Int) = JSONObject().put("id", "job-$number").put("videoId", "video-1").put("state", jobState).put("mock", true)
+        .put("analyzer", JSONObject().put("id", "demo").put("kind", "MOCK"))
+        .put("counts", JSONObject().put("rallies", 0).put("reviewOpen", 0).put("reviewTotal", 0))
 
     private fun video() = JSONObject().put("id", "video-1").put("videoId", "video-1").put("status", "READY")
         .put("quality", JSONObject().put("rejectCode", JSONObject.NULL).put("warnings", org.json.JSONArray(listOf("LOW_RESOLUTION")))

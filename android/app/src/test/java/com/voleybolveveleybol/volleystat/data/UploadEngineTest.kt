@@ -30,12 +30,23 @@ class UploadEngineTest {
 
     @After fun stop() = server.close()
 
-    private fun run(initial: UploadSession = UploadSession(), cancelled: () -> Boolean = { false }, rules: MatchRules = MatchRules.FIVB): VideoCheck =
-        UploadEngine(ApiClient(server.baseUrl)).run(
-            initial, MatchInfo("A Takımı", "B Takımı", rules = rules), "video.mp4", "video/mp4", bytes,
+    /** The time of these tests. Only the engine's waits move it, and [onTime] runs whenever they do. */
+    private var now = 0L
+    private var onTime: () -> Unit = {}
+    private val clock = WaitClock(nowMs = { now }, sleep = { ms -> now += ms; onTime() })
+    /** What the engine said about the connection, and when. */
+    private val connection = mutableListOf<Triple<Long, Boolean, Long>>()
+
+    private fun run(
+        initial: UploadSession = UploadSession(), cancelled: () -> Boolean = { false }, rules: MatchRules = MatchRules.FIVB, source: VideoBytes = bytes,
+        api: ApiClient = ApiClient(server.baseUrl),
+    ): VideoCheck =
+        UploadEngine(api, clock).run(
+            initial, MatchInfo("A Takımı", "B Takımı", rules = rules), "video.mp4", "video/mp4", source,
             onSession = { sessions += it },
             onProgress = { phase, _, _ -> if (phases.lastOrNull() != phase) phases += phase },
             cancelled = cancelled,
+            onConnection = { lost, sinceMs -> connection += Triple(now, lost, sinceMs) },
         )
 
     @Test fun sendsEveryByteOnceAndReportsTheFileCheck() {
@@ -68,8 +79,8 @@ class UploadEngineTest {
 
     @Test fun theMatchIdIsSavedBeforeTheServerHearsOfItSoALostAnswerLeavesNoMatchThePhoneCanNotName() {
         server.loseMatchAnswers = 1
-        val failure = assertThrows(UploadException::class.java) { run() }
-        assertEquals(UploadFailure.SERVER_UNREACHABLE, failure.failure)
+        // The app ends while the run waits for the connection.
+        assertThrows(UploadCancelled::class.java) { run(cancelled = { now > 0 }) }
         // The server stored the match and the phone never saw the answer, yet the phone holds the id.
         val saved = sessions.last()
         assertEquals(server.matchIds.single(), saved.serverMatchId)
@@ -90,8 +101,7 @@ class UploadEngineTest {
 
     @Test fun aMatchRequestRepeatedAfterALostAnswerCarriesTheSameRule() {
         server.loseMatchAnswers = 1
-        assertThrows(UploadException::class.java) { run(rules = MatchRules(2, 15, 15)) }
-        run(sessions.last(), rules = MatchRules(2, 15, 15))
+        run(rules = MatchRules(2, 15, 15))
         assertEquals(2, server.matchBodies.size)
         assertEquals(server.matchBodies[0].getJSONObject("rules").toString(), server.matchBodies[1].getJSONObject("rules").toString())
         assertEquals(15, server.matchBodies[1].getJSONObject("rules").getInt("setTarget"))
@@ -150,8 +160,9 @@ class UploadEngineTest {
 
     @Test fun aStoppedServerIsReportedBeforeTheFileIsRead() {
         server.close()
-        val failure = assertThrows(UploadException::class.java) { run() }
-        assertEquals(UploadFailure.SERVER_UNREACHABLE, failure.failure)
+        assertThrows(UploadCancelled::class.java) { run(cancelled = { now >= 60_000 }) }
+        assertEquals("the app says it at once", Triple(0L, true, 0L), connection.first())
+        assertEquals(listOf(UploadPhase.CONNECTING), phases)
         assertEquals(0, opens)
     }
 
@@ -296,5 +307,212 @@ class UploadEngineTest {
         }
         assertEquals(UploadFailure.SOURCE_UNREADABLE, failure.failure)
         assertEquals(0, server.uploadsCreated)
+    }
+
+    // ----- A lost connection does not end an upload -----
+
+    private val mib = 1024L * 1024
+
+    private fun chunk(offset: Long) = "PUT /uploads/upload-1/chunks?offset=$offset"
+    private val isChunk = { request: String -> "/chunks" in request }
+    /** Says yes to the first [times] requests that [match]. */
+    private fun first(times: Int, match: (String) -> Boolean): (String) -> Boolean {
+        var left = times
+        return { request -> match(request) && left-- > 0 }
+    }
+
+    @Test fun aLostChunkIsSentAgainFromTheOffsetTheServerNames() {
+        server.offline = first(1) { it == chunk(4 * mib) }
+        val check = run()
+        assertEquals(VideoCheck.READY, check.status)
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals("one match and one upload session in total", 1 to 1, server.matchesCreated to server.uploadsCreated)
+        assertEquals(2_000L, now)
+        val lost = server.requests.indexOf(chunk(4 * mib))
+        assertEquals("the server names its offset before more bytes go", listOf("GET /uploads/upload-1", chunk(4 * mib)), server.requests.subList(lost + 1, lost + 3))
+    }
+
+    @Test fun aChunkTheServerStoredGoesOutOnceAlsoWhenItsAnswerIsLost() {
+        server.loseAnswer = first(1) { it == chunk(4 * mib) }
+        run()
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals(listOf(0L, 4 * mib, 8 * mib).map(::chunk), server.requests.filter(isChunk))
+    }
+
+    @Test fun theWaitsGrowToAMinuteAndEveryStepThatGoesThroughStartsThemAgain() {
+        val tries = mutableListOf<Long>()
+        // The line is gone for five minutes at the second chunk, and once more for a moment at the third.
+        val onceMore = first(1) { it == chunk(8 * mib) }
+        server.offline = { request ->
+            val gone = (server.stored.size() == (4 * mib).toInt() && now < 300_000) || onceMore(request)
+            if (gone || isChunk(request)) tries += now
+            gone
+        }
+        run()
+        assertArrayEquals(data, server.stored.toByteArray())
+        val seconds = tries.map { it / 1_000 }.distinct()
+        assertEquals(listOf(0L, 2L, 7L, 22L, 52L, 112L, 172L, 232L, 292L, 352L, 354L), seconds)
+    }
+
+    @Test fun theEngineSaysHowLongNoStepWentThrough() {
+        // The server answers every question for its offset, and no chunk gets through for twelve minutes.
+        server.offline = { isChunk(it) && server.stored.size() == (4 * mib).toInt() && now < 720_000 }
+        run()
+        assertEquals(Triple(0L, true, 0L), connection.first())
+        // An answer in between says that the server is there, and the time goes on.
+        assertEquals(Triple(2_000L, false, 2_000L), connection[1])
+        assertEquals(Triple(2_000L, true, 2_000L), connection[2])
+        assertTrue(connection.any { (_, lost, since) -> lost && since >= 600_000 })
+        assertEquals("the chunk went through", Triple(now, false, 0L), connection.last())
+        assertTrue(connection.dropLast(1).drop(1).all { it.third > 0 })
+    }
+
+    @Test fun aConnectionThatIsLostAfterTheDigestDoesNotMakeThePhoneReadTheFileAgain() {
+        server.offline = { it != "GET /health" && now < 100_000 }
+        run()
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals("once for the digest and once to send", 2, opens)
+        assertEquals(1, server.matchesCreated)
+    }
+
+    @Test fun anUploadWhoseOpeningAnswerIsLostGoesOnWithOneMatch() {
+        server.loseAnswer = first(1) { it.endsWith("/uploads") }
+        run()
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals(1, server.matchesCreated)
+    }
+
+    @Test fun aServerThatComesUpLaterGetsTheUploadThatWaitedForIt() {
+        server.offline = { now < 30_000 }
+        assertEquals(VideoCheck.READY, run().status)
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals(listOf(UploadPhase.CONNECTING, UploadPhase.HASHING, UploadPhase.SENDING, UploadPhase.VERIFYING), phases)
+    }
+
+    @Test fun aPauseEndsTheWaitAtOnceAndTheNextRunGoesOnFromThere() {
+        server.offline = { server.stored.size() == (4 * mib).toInt() }
+        var pausedAt = 0L
+        assertThrows(UploadCancelled::class.java) { run(cancelled = { (now >= 60_000).also { if (it && pausedAt == 0L) pausedAt = now } }) }
+        assertTrue("in the middle of a wait of a minute", now - 60_000 <= 250)
+        assertEquals(4 * mib, sessions.last().sentBytes)
+
+        server.offline = { false }
+        assertEquals(VideoCheck.READY, run(sessions.last()).status)
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals(3, server.chunksReceived)
+    }
+
+    @Test fun aRefusalAfterALostConnectionIsStillARefusal() {
+        val saved = stoppedAfterOneChunk()
+        now = 0
+        server.offline = { now < 5_000 }
+        server.notAMember = true
+        val failure = assertThrows(UploadException::class.java) { run(saved) }
+        assertEquals(UploadFailure.SERVER_REFUSED to "NOT_A_MEMBER", failure.failure to failure.serverCode)
+        assertEquals("the refusal is not asked for twice", 7_000L, now)
+    }
+
+    @Test fun aFileThatGoesWhileTheConnectionIsLostEndsTheUpload() {
+        server.offline = first(1) { it == chunk(4 * mib) }
+        var gone = false
+        onTime = { gone = true }
+        val source = VideoBytes(data.size.toLong()) { if (gone) throw java.io.FileNotFoundException("gone") else ByteArrayInputStream(data) }
+        val failure = assertThrows(UploadException::class.java) { run(source = source) }
+        assertEquals(UploadFailure.SOURCE_UNREADABLE, failure.failure)
+        assertEquals(2_000L, now)
+    }
+
+    @Test fun anAddressThePhoneCanNotReadEndsTheUploadAtOnce() {
+        val failure = assertThrows(UploadException::class.java) { run(api = ApiClient("")) }
+        assertEquals(UploadFailure.SERVER_UNREACHABLE, failure.failure)
+        assertEquals(0L, now)
+        assertTrue(connection.isEmpty())
+    }
+
+    // The last step: the server reads the whole file, which can take minutes.
+
+    private val isComplete = { request: String -> request.endsWith("/complete") }
+
+    @Test fun aCheckThatEndedWhileTheConnectionWasLostGivesItsResult() {
+        server.loseAnswer = first(1, isComplete)
+        assertEquals("video-1", run().videoId)
+        assertEquals("the server checked the file once", 1, server.requests.count(isComplete))
+        assertEquals(3, server.chunksReceived)
+    }
+
+    @Test fun aCheckThatStillRunsAfterALostConnectionIsWaitedFor() {
+        // The phone loses the answer at the start of a check that takes four minutes.
+        server.loseAnswer = first(1, isComplete)
+        server.stillChecking = { now < 240_000 }
+        assertEquals(VideoCheck.READY, run().status)
+        assertTrue(now in 240_000L..245_000L)
+        assertEquals("no byte goes out twice", 3, server.chunksReceived)
+    }
+
+    @Test fun aServerThatRestartsDuringTheCheckIsAskedForItAgain() {
+        // The check began, the server went down for twenty seconds, and the new one lets go of the old check.
+        server.stillChecking = { now == 0L }
+        server.loseAnswer = first(1, isComplete)
+        server.offline = { now in 1L until 20_000L }
+        assertEquals(VideoCheck.READY, run().status)
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals(3 to 1, server.chunksReceived to server.uploadsCreated)
+        assertTrue(connection.any { it.second })
+    }
+
+    @Test fun aPauseEndsTheWaitForACheck() {
+        server.stillChecking = { true }
+        assertThrows(UploadCancelled::class.java) { run(cancelled = { now >= 10_000 }) }
+        assertTrue(now <= 10_250)
+    }
+
+    // An answer with a 5xx: whose word is it?
+
+    @Test fun aGatewayThatCanNotReachTheServerIsALostConnection() {
+        listOf(502, 503, 504).forEach { status ->
+            now = 0
+            connection.clear()
+            server.plainAnswer = { request -> status.takeIf { isChunk(request) && now < 600_000 } }
+            assertEquals(VideoCheck.READY, run().status)
+            assertTrue("$status", now >= 600_000 && connection.any { it.second })
+        }
+    }
+
+    @Test fun aServerThatBreaksAtAStepIsAskedAFewTimesMoreAndNobodyCallsTheConnectionLost() {
+        var broken = 3
+        server.plainAnswer = { request -> 500.takeIf { request == chunk(4 * mib) && broken-- > 0 } }
+        assertEquals(VideoCheck.READY, run().status)
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals(2_000L + 5_000 + 15_000, now)
+        assertTrue(connection.isEmpty())
+    }
+
+    @Test fun aServerThatKeepsBreakingAtTheCheckEndsTheRunInsteadOfReadingTheFileForEver() {
+        server.plainAnswer = { request -> 500.takeIf { isComplete(request) } }
+        val failure = assertThrows(UploadException::class.java) { run() }
+        assertEquals(UploadFailure.SERVER_REFUSED to "HTTP_500", failure.failure to failure.serverCode)
+        assertEquals(4, server.requests.count(isComplete))
+        assertEquals("the server keeps what it has", data.size.toLong(), sessions.last().sentBytes)
+    }
+
+    /** A 5xx with the API's envelope is a refusal like any other. */
+    @Test fun anErrorTheApiNamesIsNotAskedForAgain() {
+        server.failChunk = 2
+        assertThrows(UploadException::class.java) { run() }
+        assertEquals(0L, now)
+        assertEquals(2, server.chunksReceived)
+    }
+
+    /** A router that lost its own line takes no byte and breaks no connection either. */
+    @Test fun aBodyThatStandsStillIsALostConnection() {
+        java.net.ServerSocket().use { deaf ->
+            deaf.receiveBufferSize = 4096
+            deaf.bind(java.net.InetSocketAddress("127.0.0.1", 0))
+            val api = ApiClient("http://127.0.0.1:${deaf.localPort}/v1", writeStallMs = 300)
+            val started = System.nanoTime()
+            val error = assertThrows(java.io.IOException::class.java) { api.putChunk("upload-1", 0, ByteArray(4 * 1024 * 1024), 4 * 1024 * 1024) }
+            assertTrue("$error", error !is ApiException && error !is RequestNotSent)
+            assertTrue("long before TCP gives up", (System.nanoTime() - started) / 1_000_000 < 10_000)
+        }
     }
 }

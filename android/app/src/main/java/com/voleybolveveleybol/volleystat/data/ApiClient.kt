@@ -27,9 +27,13 @@ import com.voleybolveveleybol.volleystat.model.VideoCheck
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A reply the server sent with an error status. [code] is the server's error code. [retryAfterSeconds]
@@ -121,9 +125,16 @@ class ApiClient(
     val correctionTimeoutMs: Int = CORRECTION_TIMEOUT_MS,
     private val token: String? = null,
     private val onAuthRequired: ((String) -> Unit)? = null,
+    /** How long a body may stand still on its way out before the app calls the connection lost. */
+    private val writeStallMs: Long = WRITE_STALL_MS,
 ) {
     companion object {
         const val CORRECTION_TIMEOUT_MS = 15_000
+        /** As long as the app waits for an answer. */
+        const val WRITE_STALL_MS = 60_000L
+        private const val WRITE_PART_BYTES = 64 * 1024
+        /** Looks after the bodies on their way out. The thread sleeps while there is none. */
+        private val writeWatch by lazy { Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "write-watch").apply { isDaemon = true } } }
         /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB (design 4.2). */
         const val LOGO_READ_LIMIT = 64 * 1024
     }
@@ -642,7 +653,7 @@ class ApiClient(
             } catch (error: IOException) {
                 throw RequestNotSent(error)
             }
-            if (body != null) connection.outputStream.use { it.write(body, 0, length) }
+            if (body != null) connection.outputStream.use { it.writeWatched(body, length, connection) }
             val status = connection.responseCode
             if (status !in 200..299) {
                 val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -666,6 +677,32 @@ class ApiClient(
             return read(connection, status)
         } finally {
             connection.disconnect()
+        }
+    }
+
+    /**
+     * Writes [body] in small parts and closes [connection] when no part moves for [writeStallMs]. HttpURLConnection has
+     * no timeout for a write. Behind a router that lost its own line, a chunk would stand still for many minutes until
+     * TCP gives up: the upload would show no reason, and a pause would wait as long. A small body needs no watch,
+     * because the socket takes it whole and the wait for the answer has a timeout.
+     */
+    private fun OutputStream.writeWatched(body: ByteArray, length: Int, connection: HttpURLConnection) {
+        if (length <= WRITE_PART_BYTES) return write(body, 0, length)
+        val movedAt = AtomicLong(System.nanoTime())
+        val every = (writeStallMs / 4).coerceAtLeast(1)
+        val watch = writeWatch.scheduleWithFixedDelay({
+            if (System.nanoTime() - movedAt.get() > writeStallMs * 1_000_000) connection.disconnect()
+        }, every, every, TimeUnit.MILLISECONDS)
+        try {
+            var written = 0
+            while (written < length) {
+                val part = minOf(WRITE_PART_BYTES, length - written)
+                write(body, written, part)
+                written += part
+                movedAt.set(System.nanoTime())
+            }
+        } finally {
+            watch.cancel(false)
         }
     }
 }
