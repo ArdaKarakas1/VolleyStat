@@ -6,7 +6,7 @@ settles a pool but the request a test sends. The teams and the people are made u
 """
 import pytest
 
-from app import accounts, deletion, joins, links
+from app import access, accounts, deletion, joins, links
 from app.db import new_id
 from tests.helpers import (
     NO_SESSION, OWNER, As, as_account, claim, create_team, execute, invite_of, rows, seed_member, user_id_of,
@@ -163,10 +163,13 @@ def test_a_freed_seat_goes_to_the_head_of_the_queue_with_its_type(served, storag
         assert refusal(back) == (403, "JOIN_BLOCKED", {})
 
 
-def test_a_removal_from_a_full_team_opens_no_closed_invite_again(club):
+def test_a_seat_that_nobody_waits_for_stays_free_and_opens_no_closed_invite_again(club):
     [joiner] = club.claims("test.bir")
     assert joiner.decide("ACCEPT").json()["state"] == "JOINED"
     assert remove(club.captain, club, "test.as0").status_code == 204
+    assert club.live().json()["seats"]["starter"] == {"seats": 6, "taken": 5, "left": 1, "deciding": 0}
+    assert remove(club.person("test.as1"), club, "test.as1").status_code == 204
+    assert club.live().json()["seats"]["starter"]["taken"] == 4
     assert club.captain.get(url_of(club)).json()["invite"]["closedReason"] == "FULL"
     assert refusal(claim(club.person("test.iki"), club.token))[1:] == (
         "LINK_CLOSED", {"reason": "FULL", "kind": "TEAM_INVITE", "teamName": "Kuzey Spor"})
@@ -230,14 +233,14 @@ def test_a_renewal_counts_from_the_arrival_of_the_removal(club, monkeypatch):
     [holder] = club.claims("test.bir")
     decision = slow_decision(holder, "ACCEPT")
     club.clock.advance(1)
-    came, check = club.clock.time(), links.live_of_pool
+    came, check = club.clock.time(), access.require_member
 
     def slow(*arguments):
         club.clock.advance(3)
-        monkeypatch.setattr(links, "live_of_pool", check)
         return check(*arguments)
 
-    monkeypatch.setattr(links, "live_of_pool", slow)
+    # The first thing that the route does with the team. It reads the time after it.
+    monkeypatch.setattr(access, "require_member", slow)
     assert remove(club.captain, club, "test.as0", renewInvite="true").status_code == 200
     assert links_of(club)[1]["closed_at"] == came
     assert holder.poll()["state"] == "HOLDING"

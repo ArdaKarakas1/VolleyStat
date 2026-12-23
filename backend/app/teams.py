@@ -474,8 +474,8 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
         Like every deletion (design 8.1), each ends by emptying the write-ahead log after its commit, so no copy of the
         deleted rows stays in it.
 
-        With renewInvite a removal also makes a new invite, live or not as the old one was, and answers 200 with it.
-        Everybody who came through the old one and has not joined yet loses the place with it. A person whose ACCEPT
+        With renewInvite a removal also makes a new invite, whether or not the old one was still live, and answers 200
+        with it. Everybody who came through the old one and has not joined yet loses the place. A person whose ACCEPT
         reached the server before this request still joins.
         """
         invite = None
@@ -492,10 +492,10 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
                     fail("CAPTAIN_MUST_TRANSFER", "The captain hands the captaincy on before leaving", 409)
                 queue.gone(db, deletion.delete_team_rows(db, team_id))
             else:
-                pool, moment, token_and_code = pool_of(db, team_id), queue.moment(), None
+                pool, moment = pool_of(db, team_id), queue.moment()
+                token_and_code = None
                 db.execute("DELETE FROM memberships WHERE team_id=? AND user_id=?", (team_id, user_id))
                 if user_id != caller.id:
-                    # Before the seat is given on, so it never goes back to the removed account.
                     db.execute("INSERT INTO pool_blocks(pool_id, user_id, created_at) VALUES(?,?,?)"
                                " ON CONFLICT(pool_id, user_id) DO UPDATE SET created_at=excluded.created_at",
                                (pool["id"], user_id, accounts.iso(accounts.now())))
