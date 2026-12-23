@@ -344,21 +344,27 @@ Profesyonel takımların istatistikçileri maçı Data Volley programıyla kodla
 
 Kimse bu komutla gerçek bir analizi bir maç dosyasıyla karşılaştırmadı. Geliştirici yalnız okuyucuyu açık lisanslı (MIT) iki örnek dosyada denedi. Okuyucu bu dosyalarda 213 ve 193 ralli buldu, bu sayılar set skorlarının toplamına eşittir. Aynı kaynaktaki dört dosya video zamanı taşımaz ve komut onları reddeder. Depo hiçbir `.dvw` dosyası içermez. Testler kendi dosyalarını uydurma bir maçtan üretir.
 
-**Dosyanın söylediği ve söylemediği.** Video zamanları tam saniyedir. Servis satırı rallinin başlangıcını iyi gösterir. İstatistikçi sayı satırını top yere düştükten saniyeler sonra yazar, bu yüzden dosya rallinin bittiği anı hiçbir yerde taşımaz. Komut bitiş için hata vermez. Komut yalnız dosyanın kanıtladığı iki yanlışı sayar: son temastan önce biten tahmin ve sayı yazıldıktan sonra biten tahmin. Bu iki sayı çıkış kodunu değiştirmez.
+**Dosyanın söylediği ve söylemediği.** Video zamanları tam saniyedir. Servis satırı rallinin başlangıcını iyi gösterir. İstatistikçi sayı satırını top yere düştükten saniyeler sonra yazar, bu yüzden dosya rallinin bittiği anı hiçbir yerde taşımaz. Komut bitiş için hata vermez. Komut yalnız dosyanın kanıtladığı iki yanlışı sayar: son temastan önce biten tahmin ve sayı yazıldıktan sonra biten tahmin. İstatistikçi bir teması bir iki saniye geç yazabilir, bu yüzden komut 2 saniyeye kadar olan yanlışı yalnız sayar. Komut daha büyük bir yanlışı fark sayar. Bu kural olmasaydı her servise bir anlık tahmin koyan bir analiz de hiç bitmeyen ralliler bildiren bir analiz de tutuyor görünürdü.
+
+Son temas satırının saniyesi yoksa ya da bu saniye kullanılamıyorsa dosya rallinin ne kadar sürdüğünü söylemez. Komut o rallide yalnız servisin saniyesini oynanmış sayar ve servisten sayı satırına kadar olan zamanı belirsiz bırakır. Sayı satırının da saniyesi yoksa bu zaman sonraki servise kadar sürer.
 
 **Sayılar.** Komut şu sayıları set set ve dosyanın bütünü için verir:
 
 | Ad | Anlam |
 |---|---|
-| found | Ralliyi tek bir tahmin buldu ve o tahmin başka bir ralliyi bulmadı. |
+| found | Komut ralliyi bir tahminle eşledi. O tahmine dokunan her rallinin kendi tahmini, ralliye dokunan her tahminin kendi rallisi vardır. |
 | missed | Ralliye hiçbir tahmin dokunmaz. |
-| joined | Bir tahmin birden çok ralliyi kaplar. Komut o rallilerin hepsini burada sayar. |
-| split | Bir rallinin içinde birden çok tahmin vardır. |
+| joined | Bir tahmin birden çok ralliye dokunur ve bu rallilerin en az birinin kendi tahmini yoktur. Komut hem tahminin eşi olan ralliyi hem eşsiz kalan ralliyi burada sayar. |
+| split | Ralliye birden çok tahmin dokunur ve en az birinin kendi rallisi yoktur. |
 | extra | Tahmin hiçbir ralliye dokunmaz. |
-| unclear | Tahmin, dosyanın ne oynandığını söylemediği bir zamandadır. Komut bu tahmini yanlış saymaz. |
+| unclear (tahmin) | Tahmin, dosyanın ne oynandığını söylemediği bir zamandadır. Komut bu tahmini yanlış saymaz. |
+| unclear (ralli) | Rallinin uzunluğu belli değildir. Hiçbir tahmin ralliye dokunmaz, ama rallinin sürmüş olabileceği zamanda bir tahmin vardır. |
 
 - Bir tahmin, servis ile son temas arasındaki zamanın en az 1 saniyesini kaplarsa ralliye dokunur. Tahmin servise en çok 2 saniye uzakta başlar ve servisten sonra biterse yine dokunur. Son temas ile sayı satırı arasındaki zaman sayılmaz, çünkü takımlar o sırada sevinir. Komut o zamanı saysaydı ralliler yerine sevinçleri bildiren bir analiz bütün rallileri bulmuş görünürdü.
 - Komut ralliler ile tahminleri oyun sırasını bozmadan bire bir eşler ve ortak süresi en uzun olan eşlemeyi seçer. Komut hiçbir ralliyi ve hiçbir tahmini iki kez saymaz.
+- Bir tahmin sonraki rallinin içine taşarsa ve o rallinin kendi tahmini varsa komut iki ralliyi de bulunmuş sayar. Sayı satırının saniyesi varsa komut bu taşmayı bitiş yanlışı sayar.
+- Hem birleşmiş hem parçalanmış bir ralli yalnız joined altında durur. Komut parçaları yine sayar ve onların kaç ralliye ait olduğunu yazar.
+- Komut belirsiz bir ralliyi kaçmış saymaz, ama o ralliyi doğru da saymaz. Hiçbir tahmin o servise 2 saniyeden yakın başlamadığı için başlangıç karşılaştırması tutmaz.
 - Komut başlangıç hatasını yalnız bulunan rallilerde verir: medyan, 90. yüzdelik, 1 ve 2 saniye içinde kalan ralli sayısı. Dosya saniyeye yuvarlandığı için bu hatanın 1000 ms kadarı dosyadan gelebilir.
 - Komut kazananı ve servis atan tarafı yalnız tahminin söylediği rallilerde karşılaştırır. Komut kişinin seçtiği kazananı analizörün önerisinden ayrı sayar. Servis tarafı isteğe bağlı `servingSide` alanından gelir. Bugün hiçbir bileşen bu alanı yazmaz.
 - Komut hiçbir örneklem büyüklüğünde oran yazmaz. Komut karşılaştırmadığı değerin nedenini söyler ve `--json` çıktısında bu değere `null` yazar.
@@ -373,22 +379,32 @@ Yanlış bir kayma kötü bir analizi iyi gösterebilir, çünkü çok sayıda d
 - Komut bir değeri yalnız bütün servislerin en az yarısı ona uyuyorsa ve 10 saniyeden uzaktaki en iyi değer bunun en çok yarısı kadar servise uyuyorsa önerir. Ayrıca değer en az 10 servise ve kullanılan kaymanın uyduğu servislerin en az bir buçuk katına uymalı, kullanılan kaymadan da en az 2 saniye uzakta olmalıdır.
 - Her ralliye geç başlayan bir analiz de kaymış bir dosya gibi görünür. Komut bu iki durumu ayıramaz ve önerisinin yanına bunu yazar. Yalnız videoyu izleyen kişi ayırabilir.
 - Kullanıcı `--offset-ms` verdiyse komut kaymasız sayıları da yazar.
-- Servislerinin yarısından azı öneriye uyan bir set varsa komut o seti söyler, çünkü video maçın içinde kesilmiş olabilir.
-- Kullanılan kaymayla bir ralli videonun dışına düşüyorsa komut `2` koduyla çıkar. Komut o ralliyi kaçmış saymaz.
+- Servislerinin yarısından azı öneriye uyan bir set varsa komut o seti söyler, çünkü video maçın içinde kesilmiş olabilir. Komut aynı denetimi kullanılan kayma için de yapar, yani uyarı kullanıcı öneriyi uyguladıktan sonra da çıkar. Komut bu denetimde 5 ralliden kısa seti atlar.
+- `--json` çıktısı önerinin yanında onun uygulanmadığını (`applied`) ve metin çıktısındaki uyarıyı (`caution`) taşır.
+- Kullanılan kaymayla bir ralli videonun dışına düşüyorsa komut `2` koduyla çıkar. Komut o ralliyi kaçmış saymaz. Komut videonun sonunu yalnız ralli listesi videonun süresini taşıyorsa denetler. Liste süreyi taşımıyorsa komut videonun sonundan sonraki rallileri kaçan rallilerden ayıramaz ve bunu yazar.
 
 **Dosyanın denetimi.** Okuyucu dosyayı oyunun kurallarına göre denetler: Skor her sayıda bir artar, sayıyı alan takım sonraki servisi atar, setler mümkün bir skorla biter, zamanlar geri gitmez. Okuyucu setin 25 ya da 15 sayıya gittiğini varsaymaz, hedefi dosyadaki setlerden çıkarır. Okuyucu maçın bittiğini de varsaymaz.
 
-Bir bozukluk bir ralliyi yanlış yere ya da iki kez koyabiliyorsa komut dosyayı reddeder ve `2` koduyla çıkar, çünkü o zaman kaçan bir ralli analizi değil dosyayı anlatır. Bu bozukluklar şunlardır: Data Volley bölümleri olmayan dosya, iki kez başlayan bölüm, yarıda kesilmiş satır, okunamayan set numarası ya da saniye, geri giden set numarası, zamanı ilerlemeyen servisler, ikinci bir video dosyası, hiç ralli taşımayan dosya, hiç video zamanı taşımayan dosya ve hiçbir servisinin zamanı olmayan dosya.
+Bir bozukluk bir ralliyi yanlış yere ya da iki kez koyabiliyorsa komut dosyayı reddeder ve `2` koduyla çıkar, çünkü o zaman kaçan bir ralli analizi değil dosyayı anlatır. Bu bozukluklar şunlardır: Data Volley bölümleri olmayan dosya, iki kez başlayan bölüm, yarıda kesilmiş satır, okunamayan set numarası ya da saniye, geri giden set numarası, zamanı ilerlemeyen servisler, bütün servisleri aynı saniyede olan dosya, ikinci bir video dosyası, hiç ralli taşımayan dosya, hiç video zamanı taşımayan dosya ve hiçbir servisinin yeri belli olmayan dosya.
 
-Öbür bozukluklar uyarıdır, çünkü kalan ralliler yerinde durur. Komut her uyarıyı satır numarasıyla yazar. Düzeltilmiş skor, sayı satırı eksik bir ralli, serviste sırası tutmayan takım, servis satırı olmayan bir sayı (ceza da olabilir), yinelenen servis ve beklenmeyen bir set skoru bu gruba girer. Okuyucu şüpheli kazananı ve servis tarafını kullanmaz. Komut servisinin saniyesi olmayan ralliyi karşılaştırmaz ve onu kaçmış saymaz. Dosyayı bir insan yazar, bu yüzden kurala uyan bir satır da yanlış olabilir. Kullanıcı bir farkı analizörün hatası saymadan önce videoya bakar.
+Öbür bozukluklar uyarıdır, çünkü kalan ralliler yerinde durur. Komut her uyarıyı satır numarasıyla yazar. Düzeltilmiş skor, sayı satırı eksik bir ralli, serviste sırası tutmayan takım, servis satırı olmayan bir sayı (ceza da olabilir), yinelenen servis ve beklenmeyen bir set skoru bu gruba girer. Okuyucu şüpheli kazananı ve servis tarafını kullanmaz. Komut başlangıcı belli olmayan ralliyi karşılaştırmaz ve onu kaçmış saymaz.
 
-**Adlar.** Dosya oyuncu, antrenör, hakem ve salon adlarıyla doludur. Okuyucu yalnız sayıları ve tarafları tutar. Komut hiçbir çıktıda ve hiçbir hatada ad, dosyadan alınmış bir yazı ya da `.dvw` dosyasının yolunu göstermez, çünkü dosya adı çoğu zaman takım adlarını taşır. Komut `--json` çıktısında dosyayı yalnız SHA-256 değeriyle tanıtır. Depo herkese açıktır, bu yüzden `.gitignore` her `.dvw` dosyasını dışarıda tutar.
+Eksik bir satır iki ralliyi tek ralli gibi gösterebilir. Okuyucu bunu şöyle önler:
+
+- Skor bir sayıyı atlıyorsa o sayının satırı eksiktir. Okuyucu ralliyi sayı satırından önceki son servisten başlatır. Okuyucu daha önceki servisi başka bir rallinin servisi sayar ve o zamanı belirsiz bırakır.
+- Skor bir sayıyı atlıyorsa ya da şüpheliyse ve rallinin iki satırı arasında 10 saniyeden çok varsa satırlar iki ralliden gelmiş olabilir. Okuyucu o ralliyi yerleştirmez. Geliştirici iki örnek dosyada bir rallinin satırları arasında en çok 7, son temas ile sonraki servis arasında en az 16 saniye ölçtü.
+- Bir rallide iki takım da servis atmış görünüyorsa okuyucu önceki sayıyı alan takımın servisini seçer. Okuyucu o takımı bilmiyorsa uzun bir aradan sonra gelen servisi seçer. İkisi de yoksa ya da ikisi çelişiyorsa okuyucu ralliyi yerleştirmez.
+- Bir temas önceki satırdan 30 saniyeden çok sonra geliyorsa videonun saati sıçramıştır ya da satırlar eksiktir. Okuyucu o rallinin uzunluğunu belirsiz sayar.
+
+Dosyayı bir insan yazar, bu yüzden kurala uyan bir satır da yanlış olabilir. Kullanıcı bir farkı analizörün hatası saymadan önce videoya bakar.
+
+**Adlar.** Dosya oyuncu, antrenör, hakem ve salon adlarıyla doludur. Okuyucu yalnız sayıları ve tarafları tutar. Komut hiçbir çıktıda ve hiçbir hatada ad, dosyadan alınmış bir yazı ya da `.dvw` dosyasının yolunu göstermez, çünkü dosya adı çoğu zaman takım adlarını taşır. Kullanıcı boşluklu yolu tırnaksız yazarsa ya da `.dvw` dosyasını yanlış seçeneğe verirse komut nedeni söyler ve yolu yine göstermez. Komut `--json` çıktısında dosyayı yalnız SHA-256 değeriyle tanıtır. Depo herkese açıktır, bu yüzden `.gitignore` uzantısı büyük ya da küçük harfle yazılmış her `.dvw` dosyasını dışarıda tutar.
 
 `--pred` seçeneği `check-result` komutunun okuduğu iki dosyadan birini alır ve komut o dosyaya aynı kuralları uygular. Dosya video kimliği taşımaz, bu yüzden komut iki girdinin aynı maça ait olup olmadığını denetleyemez. Hiçbir kayma öne çıkmıyorsa komut bunu yazar.
 
-`--out` seçeneği her ralli için bir satır taşıyan bir CSV dosyası yazar. Kullanıcı bu dosyayla kaçan rallilere videoda atlar. Sütunlar şunlardır: `set`, `order` (setin kaçıncı sayısı), `start`, `start_ms`, `status`, `predicted_start_ms`, `predicted_end_ms`, `start_error_ms`, `winner`. Zamanlar videonundur, yani komut kaymayı eklemiştir. `status` sütunu `FOUND`, `MISSED`, `JOINED`, `SPLIT` ya da `NOT_COMPARED` değerini taşır. Komut var olan bir dosyanın üstüne yazmaz.
+`--out` seçeneği her ralli için bir satır taşıyan bir CSV dosyası yazar. Kullanıcı bu dosyayla kaçan rallilere videoda atlar. Sütunlar şunlardır: `set`, `order` (setin kaçıncı sayısı), `start`, `start_ms`, `status`, `predicted_start_ms`, `predicted_end_ms`, `start_error_ms`, `winner`. Zamanlar videonundur, yani komut kaymayı eklemiştir. `status` sütunu `FOUND`, `MISSED`, `JOINED`, `SPLIT`, `UNCLEAR` ya da `NOT_COMPARED` değerini taşır. Komut var olan bir dosyanın üstüne yazmaz.
 
-Her ralli bulunduysa, fazla tahmin yoksa, bulunan her ralli servise en çok 2 saniye uzakta başlıyorsa ve karşılaştırılan her kazanan ve servis tarafı tutuyorsa komut `0` koduyla çıkar. Bunlardan biri tutmuyorsa komut `1`, bir girdi kullanılamıyorsa `2` koduyla çıkar. `0` kodu rallilerin doğru yerde bittiğini kanıtlamaz. Bu ölçümü `evaluate` komutu gold etiketlerle yapar.
+Karşılaştırılan her ralli bulunduysa, fazla tahmin yoksa, bulunan her ralli servise en çok 2 saniye uzakta başlıyorsa, dosya hiçbir bitişin 2 saniyeden çok yanlış olduğunu kanıtlamıyorsa ve karşılaştırılan her kazanan ve servis tarafı tutuyorsa komut `0` koduyla çıkar. Bunlardan biri tutmuyorsa komut `1`, bir girdi kullanılamıyorsa `2` koduyla çıkar. `0` kodu rallilerin doğru yerde bittiğini kanıtlamaz. Bu ölçümü `evaluate` komutu gold etiketlerle yapar.
 
 ### validate-labels
 

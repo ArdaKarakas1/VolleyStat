@@ -457,12 +457,17 @@ def test_a_scout_path_in_the_wrong_place_does_not_come_out(tmp_path, capsys):
     pieces = str(scouted).split(" ")
     for options, reason in (
             (("--scout", *pieces, "--pred", pred), "check-scout was given 2 argument(s) that belong to no option; put a path that holds a space in quotes"),
+            (("--scout", scouted, "--pred", pred, "--offset-ms", scouted),
+             "argument --offset-ms: must be a whole number, at least -86400000 and at most 86400000, got a .dvw file"),
+            (("--scout", scouted, "--pred", pred, f"--json={scouted}"), "argument --json: ignored explicit argument a .dvw file"),
             (("--scout", scouted, "--pred", scouted), "--pred: is a scout file (.dvw), but the rally list belongs here"),
             (("--scout", scouted, "--pred", pred, "--out", scouted), "--out: is a scout file (.dvw), but a CSV file is written here")):
         result = run(capsys, "check-scout", *options)
         assert_unusable(result, f"error: {reason}")
         assert not any(name in result[2] for name in ("Zorlu", "KUMSAL"))
     assert scouted.read_bytes() == match.data()
+    code, out, err = run(capsys, tmp_path / "Zorlu's KUMSAL.dvw")
+    assert (code, out) == (2, "") and "invalid choice: a .dvw file (choose from" in err and "KUMSAL" not in err
     # Other commands go on naming what they do not know.
     assert_unusable(run(capsys, "validate-labels", pred, "KUMSAL.json"), "error: unrecognized arguments: KUMSAL.json")
 

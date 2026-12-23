@@ -18,9 +18,9 @@ the scout wrote the point (see scout.py), so no line gives its end. From this fo
   than ENDS_TOLERANCE_MS such an end differs, or a list of blips at the serves would agree, and so would
   one rally that never ends.
 - The file can know the serve of a rally and not its length, because the last contact has no second. Then
-  play is proven only for the second of the serve. A prediction somewhere between the serve and the point
-  is unclear, and so is the rally: nobody can tell a late start from the celebration after a rally that
-  was missed. Both are wrong, so the starts differ.
+  play is proven only for the second of the serve. A prediction that touches no rally and lies between this
+  serve and its point is unclear, and so is the rally: nobody can tell a late start from the celebration
+  after a rally that was missed. Both are wrong, so the starts differ.
 
 The shift. The times of the file can be those of another upload of the video. A wrong offset can make
 a bad analysis look good, because whoever tries many offsets finds one that fits by chance. So:

@@ -34,7 +34,9 @@ class InputError(Exception):
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         # argparse would print the usage text in front. A bad command line is reported like
-        # every other unusable input, in one line; --help still prints the usage.
+        # every other unusable input, in one line; --help still prints the usage. argparse quotes what was
+        # typed, and the name of a scout file is usually made of the names of the teams.
+        message = re.sub(r"""(['"]).*?\.dvw.*?\1""", "a .dvw file", message, flags=re.IGNORECASE)
         self.exit(EXIT_UNUSABLE, f"error: {message}\n")
 
 
@@ -42,8 +44,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args, unknown = parser.parse_known_args(argv)
     if unknown:
-        # A path with a space and no quotes falls apart into such arguments, and the name of a scout file is
-        # usually made of the names of the teams.
+        # A path with a space and no quotes falls apart into such arguments.
         parser.error(f"check-scout was given {len(unknown)} argument(s) that belong to no option; put a path that holds a space in quotes"
                      if args.command == "check-scout" else f"unrecognized arguments: {' '.join(unknown)}")
     try:
