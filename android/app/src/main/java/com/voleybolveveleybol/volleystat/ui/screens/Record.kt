@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.Preview
 import androidx.camera.core.ZoomState
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
@@ -243,8 +244,18 @@ private fun roomWord(room: RecordingRoom, recording: Boolean, paused: Boolean): 
     return CameraWord(text, room.roundMinutes, spoken = if (gone) text else R.string.record_little_left)
 }
 
-/** [upright]: the phone stands on its short edge, as far as anybody knows. [noWideClosed]: the person has read that there is no wide lens. */
-internal fun cameraWords(ui: RecordUi, upright: Boolean, noWideClosed: Boolean): CameraWords {
+/**
+ * True when two boxes do not fit over the far half of the picture with the usual text size. [width] is what the system bars and a cutout
+ * leave of the screen, [height] is all of it. On a tall display half of the height is room enough.
+ */
+internal fun lowScreen(width: Dp, height: Dp): Boolean = height < 360.dp || (height < width && width < 640.dp)
+
+/**
+ * [upright]: the phone stands on its short edge, as far as anybody knows. [noWideClosed]: the person has read that there is no wide lens.
+ * [low]: before a recording the screen has room for one box, see [lowScreen]. Only an error keeps the space on the phone below it: the space
+ * can be its reason, and the two scroll.
+ */
+internal fun cameraWords(ui: RecordUi, upright: Boolean, noWideClosed: Boolean, low: Boolean = false): CameraWords {
     if (ui.cameraUnavailable) return CameraWords(CameraWord(R.string.record_no_camera))
     val room = ui.room?.let { roomWord(it, ui.recording, ui.paused) }
     // What stops the picture itself comes before the space on the phone.
@@ -254,13 +265,16 @@ internal fun cameraWords(ui: RecordUi, upright: Boolean, noWideClosed: Boolean):
         !ui.recording && upright -> CameraWord(R.string.record_rotate)
         else -> room.takeIf { ui.room?.warns(ui.recording) == true }
     }
+    val noWide = !ui.recording && (warning == null || (warning == room && !low)) && !noWideClosed && ui.smallestZoom != null && wideRatio(ui.smallestZoom) == null
     return CameraWords(
         warning,
         when {
+            // The person can close the card and turn the phone, so the minutes only wait here.
+            low && (noWide || warning?.text == R.string.record_rotate) -> null
             warning == null || warning != room -> room ?: CameraWord(R.string.record_keep_open).takeIf { ui.recording }
             else -> null
         },
-        noWide = !ui.recording && (warning == null || warning == room) && !noWideClosed && ui.smallestZoom != null && wideRatio(ui.smallestZoom) == null,
+        noWide,
     )
 }
 
@@ -346,7 +360,6 @@ fun RecordOverlay(
     // The display can lie on its side while the phone stands upright, and the other way round where rotation is locked.
     val upright = ui.heldUpright ?: portrait
     var noWideClosed by rememberSaveable { mutableStateOf(false) }
-    val words = cameraWords(ui, upright, noWideClosed)
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val direction = LocalLayoutDirection.current
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
@@ -355,6 +368,7 @@ fun RecordOverlay(
         val besidePicture = (maxWidth - minOf(maxWidth, maxHeight * shape)) / 2
         val abovePicture = (maxHeight - minOf(maxHeight, maxWidth / shape)) / 2
         Box(Modifier.align(Alignment.Center).aspectRatio(shape).clipToBounds()) { preview() }
+        val words = cameraWords(ui, upright, noWideClosed, lowScreen(maxWidth - insets.calculateLeftPadding(direction) - insets.calculateRightPadding(direction), maxHeight))
         // The near half of the court lies in the lower half of the picture. The messages stand beside the back button, and before a recording
         // they end above that half. Larger text gets more of the height, and a longer text scrolls.
         val half = maxHeight / 2 * LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -518,11 +532,16 @@ fun RecordRoute(
 
     DisposableEffect(backCamera) {
         val future = ProcessCameraProvider.getInstance(context)
+        var taken: Preview? = null
+        var left = false
         future.addListener({
+            // CameraX can answer after the screen has gone, and nobody would close the camera then.
+            if (left) return@addListener
             try {
                 val provider = future.get()
                 provider.unbindAll()
                 val preview = matchPreview().also { it.surfaceProvider = previewView.surfaceProvider }
+                taken = preview
                 camera = provider.bindToLifecycle(lifecycleOwner, if (backCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA, samePicture(preview, videoCapture))
                 cameraUnavailable = false
             } catch (error: Exception) {
@@ -530,8 +549,10 @@ fun RecordRoute(
             }
         }, ContextCompat.getMainExecutor(context))
         onDispose {
+            left = true
             camera = null
-            runCatching { future.get().unbindAll() }
+            // The next camera screen can be open while this one fades out, so this one gives back only what it took itself.
+            taken?.let { preview -> runCatching { future.get().unbind(preview, videoCapture) } }
         }
     }
     DisposableEffect(camera, wide) {
@@ -631,9 +652,11 @@ fun RecordRoute(
                             recording = null
                             paused = false
                             followRotation()
-                            failed = event.hasError()
+                            val end = earlyEnd(endedByPerson, event.error)
+                            // A full phone and the size limit are no fault of the camera. The check of the video names them.
+                            failed = end == EarlyEnd.UNKNOWN
                             // The file decides what happens next: whatever was captured is offered for upload.
-                            onRecorded(earlyEnd(endedByPerson, event.error))
+                            onRecorded(end)
                         }
                     }
                 }

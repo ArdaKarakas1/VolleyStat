@@ -1,12 +1,16 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.unit.dp
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.model.RecordingRoom
 import com.voleybolveveleybol.volleystat.model.RoomLimit
+import com.voleybolveveleybol.volleystat.ui.screens.CameraWord
 import com.voleybolveveleybol.volleystat.ui.screens.CameraWords
 import com.voleybolveveleybol.volleystat.ui.screens.RecordUi
 import com.voleybolveveleybol.volleystat.ui.screens.cameraWords
+import com.voleybolveveleybol.volleystat.ui.screens.lowScreen
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,6 +56,28 @@ class CameraWordsTest {
             "closed" to words(narrow, noWideClosed = true), "recording" to words(narrow.copy(recording = true)),
             "a wide lens" to words(narrow.copy(smallestZoom = 0.6f)), "no camera yet" to words(narrow.copy(smallestZoom = null)),
         ).forEach { (state, said) -> assertEquals(state, false, said.noWide) }
+    }
+
+    /** A second box would be cut off there. The card about the lens can be closed and the hint goes with a turn of the phone, so each leaves room for the next. */
+    @Test fun aLowScreenShowsOneBoxAtATime() {
+        fun low(ui: RecordUi, upright: Boolean = false, noWideClosed: Boolean = false) = cameraWords(ui, upright, noWideClosed, low = true)
+        val narrow = RecordUi(room = whole, smallestZoom = 1f)
+        val minutes = CameraWords(line = CameraWord(R.string.record_room_size, 105, spoken = R.string.record_little_left))
+        assertEquals("the card comes before the minutes", CameraWords(noWide = true), low(narrow))
+        assertEquals("the person has closed it", minutes, low(narrow, noWideClosed = true))
+        assertEquals("a wide lens needs no card", minutes, low(narrow.copy(smallestZoom = 0.6f)))
+        val full = narrow.copy(room = space(43))
+        assertEquals("the card waits for the warning", listOf(R.string.record_room_short, null, false), low(full).run { texts() + noWide })
+        assertEquals("the hint stands alone", listOf(R.string.record_rotate, null, false), low(full, upright = true).run { texts() + noWide })
+        // The space can be the reason why the camera stopped, so the two stay together and scroll.
+        listOf(full.copy(failed = true), full.copy(cameraUnavailable = true), full.copy(recording = true), narrow.copy(recording = true)).forEach {
+            assertEquals("$it", words(it), low(it))
+        }
+    }
+
+    @Test fun aScreenIsLowWhenTwoBoxesDoNotFitAboveTheNearHalfOfTheCourt() {
+        listOf(568 to 320, 520 to 320, 880 to 320, 592 to 360, 600 to 375).forEach { (width, height) -> assertTrue("$width x $height", lowScreen(width.dp, height.dp)) }
+        listOf(640 to 360, 732 to 360, 800 to 360, 683 to 411, 891 to 411, 320 to 568, 411 to 891).forEach { (width, height) -> assertFalse("$width x $height", lowScreen(width.dp, height.dp)) }
     }
 
     /** What ends a recording is named while there is no number yet. */

@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -181,6 +182,49 @@ class RecordRouteTest {
         assertEquals("the request from before the first one", ActivityInfo.SCREEN_ORIENTATION_USER, compose.activity.requestedOrientation)
     }
 
+    /** Both screens share the one camera of the phone. The old one goes last, and it may give back only what it took itself. */
+    @Test fun aCameraScreenThatFadesOutLeavesTheNextOneItsCamera() {
+        provider = camera.open()
+        val videos = listOf(matchVideo(), matchVideo())
+        var screens by mutableStateOf(listOf(0))
+        compose.setContent {
+            VolleyStatTheme {
+                screens.forEach { key(it) { RecordRoute(prepareFile = { File(folder.root, "$it.mp4") }, onRecorded = {}, onUseGallery = {}, onBack = {}, videoCapture = videos[it]) } }
+            }
+        }
+        until("the camera of the first screen") { provider.isBound(videos[0]) }
+        screens = listOf(0, 1)
+        until("the camera of the next screen") { provider.isBound(videos[1]) }
+        screens = listOf(1)
+        compose.waitForIdle()
+        assertTrue("the next screen still films", provider.isBound(videos[1]))
+        screens = emptyList()
+        compose.waitForIdle()
+        assertFalse("the last screen gives the camera back", provider.isBound(videos[1]))
+    }
+
+    /** CameraX can answer after the person has gone back. A camera that opens then would stay open with no screen to close it. */
+    @Test fun aScreenThatIsGoneTakesNoCamera() {
+        show()
+        open = false
+        compose.waitForIdle()
+        assertFalse(provider.isBound(video))
+        filming.clear()
+        // The answer of CameraX waits its turn on the main thread, and the screen comes and goes before that turn.
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread {
+            listOf(true, false).forEach {
+                open = it
+                Snapshot.sendApplyNotifications()
+                compose.mainClock.advanceTimeByFrame()
+            }
+        }
+        compose.mainClock.autoAdvance = true
+        assertEquals("the screen was there", listOf(true, false), filming)
+        camera.idle()
+        assertFalse("nobody is there to close it", provider.isBound(video))
+    }
+
     /** Android turned the display on its side. The activity stays the same one, and Compose hears nothing of it here. */
     private fun turnTheDisplay() {
         shadowOf(ShadowDisplay.getDefaultDisplay()).setRotation(Surface.ROTATION_90)
@@ -210,6 +254,19 @@ class RecordRouteTest {
         assertTrue(shown(R.string.record_rotate))
         onItsLeftSide()
         assertEquals(Surface.ROTATION_90, video.targetRotation)
+        assertFalse(shown(R.string.record_rotate))
+    }
+
+    /** The hint comes first, so an upright phone hears nothing about its lens. The device test of the recording waits in the same order. */
+    @Test fun theLensIsNamedOnceAnUprightPhoneLiesOnItsSide() {
+        show()
+        turnTheDisplay()
+        upright()
+        until("the camera") { provider.isBound(video) }
+        assertTrue(shown(R.string.record_rotate))
+        assertFalse(shown(R.string.record_no_wide))
+        onItsLeftSide()
+        until("the word about the lens") { shown(R.string.record_no_wide) }
         assertFalse(shown(R.string.record_rotate))
     }
 
@@ -355,6 +412,27 @@ class RecordRouteTest {
         tap(R.string.record_start)
         recorder { ends(VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) }
         assertEquals(listOf(null, EarlyEnd.UNKNOWN), told)
+    }
+
+    /** The check of the video says why a recording ended at its limit or on a full phone. The camera did its work there and failed at nothing. */
+    @Test fun onlyAnEndNobodyKnowsTheReasonOfIsAnErrorOfTheCamera() {
+        show()
+        onItsLeftSide()
+        mapOf(
+            VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED to EarlyEnd.SIZE_LIMIT, VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE to EarlyEnd.SPACE,
+            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE to EarlyEnd.UNKNOWN,
+        ).forEach { (error, end) ->
+            tap(R.string.record_start)
+            recorder { ends(error) }
+            assertEquals(end, told.last())
+            assertEquals("the word about an error after $end", end == EarlyEnd.UNKNOWN, shown(R.string.record_error))
+            // The recorder itself never ended, so the next recording gets a screen and a recorder of its own.
+            open = false
+            compose.waitForIdle()
+            video = matchVideo()
+            open = true
+            compose.waitForIdle()
+        }
     }
 
     /** Android builds the activity again for a new text size. */
