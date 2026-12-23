@@ -1103,6 +1103,19 @@ def test_settle_marks_the_pool_it_changed(bench):
         assert seats.settle(db, "kimse", bench.moment()) is False
 
 
+def test_a_settle_touches_no_other_pool(bench):
+    for team in ("Kuzey Spor", "Güney Spor"):
+        bench.team(name=team, starters=6, substitutes=1, people=(f"{team} 1", f"{team} 2"))
+        for number in (1, 2):
+            bench.claim(f"{team} {number}")
+    bench.t = 12.0
+    south = bench.pool
+    north = next(row["id"] for row in bench.rows("SELECT id FROM seat_pools") if row["id"] != south)
+    before = bench.rows("SELECT * FROM join_attempts WHERE pool_id=?", south), bench.pool_row(south)
+    assert bench.tick(pool=north) and bench.state("Kuzey Spor 2", pool=north) == "OFFERED SUBSTITUTE"
+    assert (bench.rows("SELECT * FROM join_attempts WHERE pool_id=?", south), bench.pool_row(south)) == before
+
+
 def test_a_repeated_claim_passes_on_what_its_first_settle_did(bench):
     last_seat(bench, "P8", "P9")
     before = bench.version()

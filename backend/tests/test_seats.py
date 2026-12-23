@@ -276,12 +276,6 @@ def test_a_decision_whose_time_is_over_no_longer_keeps_the_seat(client, storage)
     assert seats_of(client, team["id"], 1).status_code == 200
     [attempt] = join_rows(storage, team["poolId"])
     assert (attempt["state"], attempt["reason"]) == ("EXPIRED", "NO_DECISION")
-    # The people of another team's queue are not this captain's business.
-    other = create_team(client, name="Güney Spor", substituteSeats=2)
-    seed_link(storage, other["poolId"])
-    claim_seat(storage, other["poolId"], "test.karar", ago=60.0)
-    assert seats_of(client, team["id"], 2).status_code == 200
-    assert [row["state"] for row in join_rows(storage, other["poolId"])] == ["HOLDING"]
 
 
 def test_a_move_of_someone_who_is_not_a_member_answers_not_a_team_member(client, storage, stranger):
