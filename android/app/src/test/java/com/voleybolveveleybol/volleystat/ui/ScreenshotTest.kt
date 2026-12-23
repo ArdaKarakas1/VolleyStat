@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.test.core.app.ActivityScenario
 import com.voleybolveveleybol.volleystat.BlockedRead
 import com.voleybolveveleybol.volleystat.TeamLogo
+import com.voleybolveveleybol.volleystat.SourceProblem
 import com.voleybolveveleybol.volleystat.model.BlockedMember
 import com.voleybolveveleybol.volleystat.ui.screens.TeamBlockedScreen
 import com.voleybolveveleybol.volleystat.ui.screens.TeamJerseyScreen
@@ -59,6 +60,7 @@ import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Coverage
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.LocalVideo
@@ -417,6 +419,19 @@ class ScreenshotTest {
         shot("04_takim_kadro_bos") { MatchTeamsScreen(Draft(), emptyList(), { _, _ -> }, { null }, {}, {}, {}) }
         shot("05_video_kaynagi") { VideoSourceScreen(cameraSelected = true, reading = false, problem = null, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
         shot("05_video_kontrol") { VideoCheckScreen(video, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}) }
+        // A recording that broke off after twelve minutes, with what the app knows about the reason.
+        val check: @Composable (EarlyEnd) -> Unit = { end ->
+            VideoCheckScreen(
+                video.copy(sizeBytes = 450_000_000, durationMs = 720_000, earlyEnd = end), rightsAccepted = false, serverConfigured = true,
+                onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {},
+            )
+        }
+        shot("05_video_kontrol_erken_bitti") { check(EarlyEnd.CAMERA) }
+        shot("05_video_kontrol_erken_bitti_koyu", dark = true) { check(EarlyEnd.CAMERA) }
+        shot("05_video_kontrol_erken_bitti_yer") { check(EarlyEnd.SPACE) }
+        shot("05_video_kontrol_erken_bitti_boyut") { check(EarlyEnd.SIZE_LIMIT) }
+        shotOn("kucuk_buyuk_yazi_05_video_kontrol_erken_bitti", "+w320dp-h1200dp-port", fontScale = 1.5f) { check(EarlyEnd.CAMERA) }
+        shot("05_video_kaynagi_yer_yok") { VideoSourceScreen(cameraSelected = true, reading = false, problem = SourceProblem.CAMERA_NO_SPACE, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
         // The rule card stands above the rights box at the end of the screen, so a tall window keeps it in the picture.
         shotOn("05_video_kontrol_kural", "+w411dp-h1500dp-port") {
             VideoCheckScreen(video, rightsAccepted = false, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}, rules = MatchRules(2, 21, 15))

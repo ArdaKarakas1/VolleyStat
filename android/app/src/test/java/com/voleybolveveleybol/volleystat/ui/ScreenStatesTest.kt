@@ -39,6 +39,7 @@ import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Coverage
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -690,6 +691,22 @@ class ScreenStatesTest {
         assertTrue(rule.bottom <= box.top)
         compose.onNodeWithText(text(R.string.rule_card_change)).performClick()
         assertEquals(1, opens)
+    }
+
+    /** The length of a recording that broke off looks like any other. The check screen says it, and the person can go on all the same. */
+    @Test fun theCheckScreenSaysThatARecordingEndedEarly() {
+        var shownVideo by mutableStateOf(video)
+        var starts = 0
+        show { VideoCheckScreen(shownVideo, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = { starts++ }, onChangeVideo = {}, onBack = {}) }
+        assertEquals("a whole recording", false, shown(text(R.string.check_early_note)))
+        val reasons = mapOf(EarlyEnd.SPACE to R.string.check_early_space, EarlyEnd.SIZE_LIMIT to R.string.check_early_size, EarlyEnd.CAMERA to R.string.check_early_camera)
+        reasons.forEach { (end, reason) ->
+            shownVideo = video.copy(earlyEnd = end)
+            compose.waitForIdle()
+            compose.onNodeWithText(text(reason) + " " + text(R.string.check_early_note)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.action_start_upload)).performClick()
+        }
+        assertEquals("the upload stays possible", 3, starts)
     }
 
     @Test fun theLastScreenBeforeTheUploadShowsNoRuleForAStandardMatch() {

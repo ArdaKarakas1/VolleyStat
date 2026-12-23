@@ -38,6 +38,7 @@ import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.VideoBytes
 import com.voleybolveveleybol.volleystat.data.VideoInspector
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.Correction
@@ -149,7 +150,7 @@ sealed interface UploadRefusal {
 
 enum class ServerTest { IDLE, TESTING, OK, OK_NO_PROBE, UNREACHABLE }
 
-enum class SourceProblem { CAMERA_MISSING, CAMERA_EMPTY, UNREADABLE }
+enum class SourceProblem { CAMERA_MISSING, CAMERA_EMPTY, CAMERA_NO_SPACE, UNREADABLE }
 
 data class RecordingFile(val name: String, val path: String, val sizeBytes: Long)
 
@@ -633,23 +634,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // An earlier attempt that recorded nothing leaves an empty placeholder behind.
         _state.value.draft.pendingCapturePath?.let(::File)?.takeIf { it.length() == 0L }?.delete()
         val target = File(recordingsFolder, "kayit-${System.currentTimeMillis()}.mp4")
-        change { it.copy(draft = it.draft.copy(pendingCapturePath = target.absolutePath), sourceProblem = null) }
+        change { it.copy(draft = it.draft.copy(pendingCapturePath = target.absolutePath, pendingEarlyEnd = EarlyEnd.CAMERA), sourceProblem = null) }
         return target
     }
 
     fun onCameraMissing() = _state.update { it.copy(sourceProblem = SourceProblem.CAMERA_MISSING) }
 
-    /** The recorder ended. The file decides whether something was recorded, not the recorder's last callback. */
-    fun onCaptureFinished() {
+    /** The recorder ended. The file decides whether something was recorded, not the recorder's last callback. [earlyEnd] is null when the person ended it. */
+    fun onCaptureFinished(earlyEnd: EarlyEnd? = null) {
         _state.update { it.copy(captureEnded = true) }
         val path = _state.value.draft.pendingCapturePath ?: return
         val file = File(path)
         if (file.length() <= 0) {
             file.delete()  // the empty placeholder the recorder never filled
-            change { it.copy(draft = it.draft.copy(pendingCapturePath = null), sourceProblem = SourceProblem.CAMERA_EMPTY) }
+            val problem = if (earlyEnd == EarlyEnd.SPACE) SourceProblem.CAMERA_NO_SPACE else SourceProblem.CAMERA_EMPTY
+            change { it.copy(draft = it.draft.copy(pendingCapturePath = null, pendingEarlyEnd = null), sourceProblem = problem) }
             return
         }
-        readVideo { inspector.describeRecording(file) }
+        change { it.copy(draft = it.draft.copy(pendingEarlyEnd = earlyEnd)) }
+        readVideo { inspector.describeRecording(file)?.copy(earlyEnd = earlyEnd) }
     }
 
     fun onVideoPicked(uri: Uri) = readVideo { inspector.describePicked(uri) }
@@ -666,7 +669,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun claimRecording() {
         val path = _state.value.draft.pendingCapturePath ?: return
         val file = File(path).takeIf { it.length() > 0 } ?: return
-        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null } }
+        val earlyEnd = _state.value.draft.pendingEarlyEnd
+        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null }?.copy(earlyEnd = earlyEnd) }
     }
 
     /**
@@ -683,7 +687,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false)
                 it.copy(
                     readingVideo = false, videoRead = userWaits && video != null,
-                    draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null),
+                    draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null, pendingEarlyEnd = null),
                     sourceProblem = if (userWaits && video == null) SourceProblem.UNREADABLE else null,
                     recordings = listRecordings(),
                 )

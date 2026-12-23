@@ -80,6 +80,7 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.SourceProblem
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.MAX_VIDEO_BYTES
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -390,6 +391,7 @@ fun VideoSourceScreen(
         }
         when (problem) {
             SourceProblem.CAMERA_MISSING -> Notice(stringResource(R.string.source_camera_missing), Tone.CAUTION)
+            SourceProblem.CAMERA_NO_SPACE -> Notice(stringResource(R.string.source_camera_no_space), Tone.CAUTION)
             SourceProblem.CAMERA_EMPTY -> Notice(stringResource(R.string.source_camera_cancelled), Tone.NEUTRAL)
             SourceProblem.UNREADABLE -> Notice(stringResource(R.string.source_pick_failed), Tone.CAUTION)
             null -> Unit
@@ -511,6 +513,12 @@ private fun ValueOrUnreadable(value: String?) {
     }
 }
 
+private fun earlyEndText(end: EarlyEnd): Int = when (end) {
+    EarlyEnd.SPACE -> R.string.check_early_space
+    EarlyEnd.SIZE_LIMIT -> R.string.check_early_size
+    EarlyEnd.CAMERA -> R.string.check_early_camera
+}
+
 /** Between choosing a video and uploading it: what the phone could read, what nobody checked, and the rights statement. */
 @Composable
 fun VideoCheckScreen(
@@ -558,6 +566,8 @@ fun VideoCheckScreen(
                 ValueOrUnreadable(if (video.width == null || video.height == null) null else stringResource(R.string.file_resolution, video.width, video.height))
             }
             FactRow(stringResource(R.string.check_duration)) { ValueOrUnreadable(video.durationMs?.let(::formatDuration)) }
+            // Twelve minutes look like any other length. The reason stands right under it, and the video stays usable.
+            video.earlyEnd?.let { Notice(stringResource(earlyEndText(it)) + " " + stringResource(R.string.check_early_note), Tone.CAUTION) }
             FactRow(stringResource(R.string.check_size)) { ValueOrUnreadable(formatBytes(video.sizeBytes)) }
             FactRow(stringResource(R.string.check_type)) { ValueOrUnreadable(format?.extension?.uppercase()) }
         }

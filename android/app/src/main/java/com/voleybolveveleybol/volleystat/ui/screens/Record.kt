@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.voleybolveveleybol.volleystat.R
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.MAX_RECORDING_BYTES
 import com.voleybolveveleybol.volleystat.model.RecordingMeter
 import com.voleybolveveleybol.volleystat.model.RecordingRoom
@@ -177,7 +178,7 @@ private fun RecordMessages(ui: RecordUi, portrait: Boolean, modifier: Modifier =
             // lie on its side while the phone stands upright, and the other way round where rotation is locked.
             if (ui.heldUpright ?: portrait) Notice(stringResource(R.string.record_rotate), Tone.CAUTION)
             Text(
-                stringResource(R.string.record_ready) + "\n" + stringResource(R.string.record_overlay_note),
+                listOf(R.string.record_ready, R.string.record_keep_open, R.string.record_overlay_note).map { stringResource(it) }.joinToString("\n"),
                 style = MaterialTheme.typography.bodySmall, color = Color.White, textAlign = TextAlign.Center,
                 modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
             )
@@ -336,7 +337,8 @@ internal fun WideWhileOpen() {
 @Composable
 fun RecordRoute(
     prepareFile: () -> File,
-    onRecorded: () -> Unit,
+    /** The recorder closed its file. Null when the person ended the recording. */
+    onRecorded: (EarlyEnd?) -> Unit,
     onUseGallery: () -> Unit,
     onBack: () -> Unit,
     videoCapture: VideoCapture<Recorder> = remember { matchVideo() },
@@ -375,6 +377,7 @@ fun RecordRoute(
     var paused by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var failed by remember { mutableStateOf(false) }
+    var endedByPerson by remember { mutableStateOf(false) }
     var cameraUnavailable by remember { mutableStateOf(false) }
     var freeBytes by remember { mutableStateOf<Long?>(null) }
     var meter by remember { mutableStateOf(RecordingMeter()) }
@@ -439,6 +442,11 @@ fun RecordRoute(
             sensor.disable()
         }
     }
+    fun endRecording() {
+        endedByPerson = true
+        recording?.stop()
+    }
+
     // Back is intercepted only while a recording runs, so the system back gesture stays normal otherwise.
     BackHandler(enabled = recording != null) { confirmExit = true }
 
@@ -449,6 +457,7 @@ fun RecordRoute(
         ),
         onStart = {
             failed = false
+            endedByPerson = false
             elapsedMs = 0
             meter = RecordingMeter()
             recording = videoCapture.output.prepareRecording(context, FileOutputOptions.Builder(prepareFile()).setFileSizeLimit(maxBytes).build())
@@ -466,12 +475,12 @@ fun RecordRoute(
                             followRotation()
                             failed = event.hasError()
                             // The file decides what happens next: whatever was captured is offered for upload.
-                            onRecorded()
+                            onRecorded(earlyEnd(endedByPerson, event.error))
                         }
                     }
                 }
         },
-        onStop = { recording?.stop() },
+        onStop = ::endRecording,
         onPauseResume = { if (paused) recording?.resume() else recording?.pause() },
         onSwitchCamera = { backCamera = !backCamera },
         onBack = { if (recording != null) confirmExit = true else onBack() },
@@ -481,7 +490,7 @@ fun RecordRoute(
     if (confirmExit) {
         ConfirmDialog(
             stringResource(R.string.record_exit_title), stringResource(R.string.record_exit_body), stringResource(R.string.record_exit_confirm),
-            onConfirm = { confirmExit = false; recording?.stop() }, onDismiss = { confirmExit = false },
+            onConfirm = { confirmExit = false; endRecording() }, onDismiss = { confirmExit = false },
         )
     }
 }

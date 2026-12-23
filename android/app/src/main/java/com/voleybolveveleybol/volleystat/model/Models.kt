@@ -17,7 +17,12 @@ data class LocalVideo(
     val width: Int?,
     val height: Int?,
     val thumbnailPath: String?,
+    /** Set on a recording of the app's own camera that the person did not end. The rest of the match may be missing from it. */
+    val earlyEnd: EarlyEnd? = null,
 )
+
+/** Why a recording ended before the person ended it, as far as the app knows. [CAMERA] is every end nobody named: a call, the power button, another app, a camera error. */
+enum class EarlyEnd { SPACE, SIZE_LIMIT, CAMERA }
 
 /** Result of the server-side file check. It describes the file, not what the video shows. */
 data class VideoCheck(
@@ -158,6 +163,11 @@ data class Draft(
     val video: LocalVideo? = null,
     /** The recorder's file until its video is in [video]. An app that was ended in between takes it over at its next start. */
     val pendingCapturePath: String? = null,
+    /**
+     * What to say about that file when it reaches the draft. It stands from the first second of the recording and goes when the person
+     * ends it, so an app that was ended in between finds the mark at its next start.
+     */
+    val pendingEarlyEnd: EarlyEnd? = null,
     /** Every new match starts with the FIVB rule, so a standard match needs no touch. */
     val rules: MatchRules = MatchRules.FIVB,
 ) {

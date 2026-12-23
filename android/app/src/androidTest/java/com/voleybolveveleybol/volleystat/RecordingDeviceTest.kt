@@ -13,12 +13,14 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.MAX_RECORDING_BYTES
 import com.voleybolveveleybol.volleystat.ui.formatClock
 import com.voleybolveveleybol.volleystat.ui.screens.RecordRoute
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -50,7 +52,7 @@ class RecordingDeviceTest {
         val context = screen.activity
         assumeTrue("this device has no camera", context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
         screen.setContent {
-            VolleyStatTheme { RecordRoute(prepareFile = { file }, onRecorded = { finished = true }, onUseGallery = {}, onBack = {}, maxBytes = maxBytes) }
+            VolleyStatTheme { RecordRoute(prepareFile = { file }, onRecorded = { early = it; finished = true }, onUseGallery = {}, onBack = {}, maxBytes = maxBytes) }
         }
         val start = context.getString(R.string.record_start)
         screen.waitUntil(30_000) { screen.onAllNodesWithContentDescription(start).fetchSemanticsNodes().isNotEmpty() }
@@ -58,6 +60,7 @@ class RecordingDeviceTest {
     }
 
     private var finished = false
+    private var early: EarlyEnd? = null
     private fun recording(name: String) = File(screen.activity.cacheDir, name).apply { delete() }
 
     /** What the platform reads from the file: its length in milliseconds. */
@@ -95,6 +98,7 @@ class RecordingDeviceTest {
             assertEquals("the picture is $width x $height", 16.0 / 9, width.toDouble() / height, 0.05)
         }
         assertTrue("recorded $duration ms", duration >= 2_000)
+        assertNull("the person ended it", early)
         file.delete()
     }
 
@@ -107,6 +111,7 @@ class RecordingDeviceTest {
 
         assertTrue("${file.length()} bytes with a limit of $limit", file.length() <= limit)
         assertTrue("the file holds a picture that moves", read(file) > 0)
+        assertEquals(EarlyEnd.SIZE_LIMIT, early)
         file.delete()
     }
 }

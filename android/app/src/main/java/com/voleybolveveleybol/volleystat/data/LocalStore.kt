@@ -2,6 +2,7 @@ package com.voleybolveveleybol.volleystat.data
 
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRecord
@@ -63,7 +64,7 @@ class LocalStore(private val file: File) {
                 .put("homeTeam", homeTeam).put("awayTeam", awayTeam)
                 .putOpt("homeTeamId", homeTeamId).putOpt("awayTeamId", awayTeamId)
                 .putOpt("video", video?.let(::encodeVideo))
-                .putOpt("pendingCapturePath", pendingCapturePath)
+                .putOpt("pendingCapturePath", pendingCapturePath).putOpt("pendingEarlyEnd", pendingEarlyEnd?.name)
                 .put("rules", encodeRules(rules))
         })
         .put("teams", JSONArray(state.teams.map { team ->
@@ -109,7 +110,7 @@ class LocalStore(private val file: File) {
         .put("fileName", video.fileName).put("sizeBytes", video.sizeBytes)
         .putOpt("mimeType", video.mimeType).putOpt("durationMs", video.durationMs)
         .putOpt("width", video.width).putOpt("height", video.height)
-        .putOpt("thumbnailPath", video.thumbnailPath)
+        .putOpt("thumbnailPath", video.thumbnailPath).putOpt("earlyEnd", video.earlyEnd?.name)
 
     private fun encodeCheck(check: VideoCheck) = JSONObject()
         .put("videoId", check.videoId).put("status", check.status)
@@ -131,6 +132,7 @@ class LocalStore(private val file: File) {
                 homeTeamId = draft.string("homeTeamId"), awayTeamId = draft.string("awayTeamId"),
                 video = draft.optJSONObject("video")?.let(::decodeVideo),
                 pendingCapturePath = draft.string("pendingCapturePath"),
+                pendingEarlyEnd = decodeEarlyEnd(draft.string("pendingEarlyEnd")),
                 rules = decodeRules(draft.optJSONObject("rules")),
             ),
             teams = List(teams.length()) { index ->
@@ -187,7 +189,11 @@ class LocalStore(private val file: File) {
         width = json.int("width"),
         height = json.int("height"),
         thumbnailPath = json.string("thumbnailPath"),
+        earlyEnd = decodeEarlyEnd(json.string("earlyEnd")),
     )
+
+    /** A file from before the mark says nothing about the end. A reason this version does not know is still an early end. */
+    private fun decodeEarlyEnd(name: String?): EarlyEnd? = name?.let { enumOr(it, EarlyEnd.CAMERA) }
 
     private fun decodeCheck(json: JSONObject): VideoCheck {
         val warnings = json.optJSONArray("warnings") ?: JSONArray()

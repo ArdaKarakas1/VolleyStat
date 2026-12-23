@@ -246,6 +246,7 @@
     <string name="action_pick_video">Video Seç</string>
     <string name="source_camera_missing">Bu telefonda kullanılabilir bir kamera yok. Galeriden video seçebilirsin.</string>
     <string name="source_camera_cancelled">Kamera kayıt bırakmadı. Yeniden çekebilir ya da galeriden seçebilirsin.</string>
+    <string name="source_camera_no_space">Telefonda yer kalmadığı için kamera kayda başlayamadı. Telefonda yer açıp yeniden çek ya da galeriden video seç.</string>
     <string name="source_pick_failed">Uygulama seçtiğin videoyu okuyamadı. Başka bir video seç.</string>
     <string name="source_reading">Telefon videoyu okuyor</string>
     <string name="source_existing_action">Bu videoyla devam et</string>
@@ -273,6 +274,10 @@
     <string name="check_orientation_portrait">Dikey</string>
     <string name="check_resolution">Çözünürlük</string>
     <string name="check_duration">Süre</string>
+    <string name="check_early_space">Telefonda yer kalmadı ve kayıt sen bitirmeden durdu.</string>
+    <string name="check_early_size">Dosya 4 GB sınırına ulaştı ve kayıt sen bitirmeden durdu.</string>
+    <string name="check_early_camera">Kamera kaydı sürdüremedi ve kayıt sen bitirmeden durdu.</string>
+    <string name="check_early_note">Maç o anda sürüyorsa devamı bu videoda yok. Bu videoyla yine de devam edebilirsin.</string>
     <string name="check_size">Boyut</string>
     <string name="check_type">Tür</string>
     <string name="check_court">Saha görünürlüğü</string>
@@ -298,6 +303,7 @@
     <string name="record_open_settings">Ayarları Aç</string>
     <string name="record_use_gallery">Galeriden Seç</string>
     <string name="record_ready">Kamerayı sabitle ve kayda başla.</string>
+    <string name="record_keep_open">Kayıt sürerken başka bir uygulama açarsan ya da güç düğmesine basarsan kayıt biter.</string>
     <string name="record_overlay_note">Çizgiler yalnızca hizalama içindir. Uygulama sahayı otomatik algılamıyor.</string>
     <string name="record_start">Kaydı başlat</string>
     <string name="record_stop">Kaydı bitir</string>

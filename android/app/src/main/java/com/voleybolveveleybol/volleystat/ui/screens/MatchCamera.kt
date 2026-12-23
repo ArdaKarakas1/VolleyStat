@@ -14,6 +14,8 @@ import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.TARGET_VIDEO_BIT_RATE
 
 /** The recorder of a match: Full HD when the phone offers it, the next lower quality otherwise, at a rate that lets a match fit into one file. */
@@ -37,6 +39,18 @@ internal fun matchPreview(): Preview = Preview.Builder()
 internal fun samePicture(preview: Preview, video: VideoCapture<Recorder>): UseCaseGroup = UseCaseGroup.Builder()
     .addUseCase(preview).addUseCase(video)
     .setViewPort(ViewPort.Builder(Rational(16, 9), Surface.ROTATION_0).setScaleType(ViewPort.FIT).build()).build()
+
+/**
+ * What the app can say about the end of a recording. The person ends it with the stop button or in the exit question, and CameraX
+ * then tells of no reason. It names a full phone and the size limit. Every other end looks the same from here, also the one that comes
+ * without an error when Android builds the screen again.
+ */
+internal fun earlyEnd(endedByPerson: Boolean, error: Int): EarlyEnd? = when {
+    endedByPerson -> null
+    error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> EarlyEnd.SPACE
+    error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED -> EarlyEnd.SIZE_LIMIT
+    else -> EarlyEnd.CAMERA
+}
 
 /**
  * How the phone is held, as a Surface.ROTATION_ value, from the [degrees] of an OrientationEventListener. A phone that lies flat

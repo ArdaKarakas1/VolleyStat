@@ -373,9 +373,41 @@ class RebuildFlowTest {
         rebuild()
         waitFor(R.string.check_title)
         assertEquals("the recording went into the draft", file.path, viewModel.state.value.draft.video?.location)
+        assertTrue("nobody ended this recording, and the screen says so", shown(R.string.check_early_camera))
         systemBack()
         waitFor(R.string.source_title)
         assertFalse("the recorder closed", shown(R.string.record_ready))
+    }
+
+    /** A recording the person ends with [end] opens the check screen and carries no mark. */
+    private fun thePersonEndsARecording(end: () -> Unit) {
+        slowCamera()
+        launch(StoredState(draft = draft))
+        val file = record(bytes = 4096)
+        end()
+        waitFor(R.string.check_title)
+        assertEquals(file.path, viewModel.state.value.draft.video?.location)
+        assertFalse("the person ended it", shown(R.string.check_early_note))
+    }
+
+    @Test fun aRecordingThePersonEndsWithTheButtonIsWhole() =
+        thePersonEndsARecording { compose.onNodeWithContentDescription(text(R.string.record_stop)).performClick() }
+
+    @Test fun aRecordingThePersonEndsInTheExitQuestionIsWhole() = thePersonEndsARecording {
+        systemBack()
+        button(R.string.record_exit_confirm, inDialog = true).performClick()
+    }
+
+    /** The question is still open when the recorder stops by itself. Nobody has answered it. */
+    @Test fun aRecordingThatStopsUnderTheExitQuestionEndedEarly() {
+        slowCamera()
+        launch(StoredState(draft = draft))
+        record(bytes = 4096)
+        systemBack()
+        assertTrue(shown(R.string.record_exit_title))
+        rebuild()
+        waitFor(R.string.check_title)
+        assertTrue(shown(R.string.check_early_camera))
     }
 
     @Test fun aRebuildDuringARecordingThatHoldsNothingSaysSoOnTheSourceScreen() {
