@@ -13,8 +13,9 @@ from contextlib import closing
 
 import anyio.to_thread
 import pytest
+from fastapi import HTTPException
 
-from app import joinlive, seats
+from app import accounts, joinlive, seats
 from app.db import connector, migrate, new_id
 from app.joinlive import ArrivalStamp, JoinQueue
 from app.jointypes import AttemptView, JoinSettings, Snapshot
@@ -40,7 +41,7 @@ class FakeEngine:
         self.settled, self.recoveries, self.flushes = [], [], []
         self.open_pools: list[str] = []
         # Called in the middle of a recovery, of a flush and of a settle.
-        self.during_recovery = self.during_flush = self.during_settle = lambda: None
+        self.during_recovery = self.during_flush = self.after_flush = self.during_settle = lambda: None
 
     def settle(self, db, pool_id, moment):
         assert db.in_transaction
@@ -78,6 +79,8 @@ class FakeEngine:
     def flush_heartbeats(self, db, seen, heartbeat):
         self.flushes.append((dict(seen), heartbeat))
         self.during_flush()
+        # Runs after the commit and before what the live side does then.
+        db.after_commit.append(self.after_flush)
 
 
 class World:
@@ -316,6 +319,18 @@ def test_five_requests_a_second_for_each_attempt_and_session(world):
     assert server.send("DELETE", "/v1/join-attempts/a1")[0] == 429
 
 
+@pytest.mark.parametrize("scope, message", [
+    ("RATE", "Too many requests"), ("INVITES", "Too many requests"),
+    ("USER", "Too many failed attempts; wait before trying again"),
+])
+def test_a_limit_on_requests_does_not_speak_of_failed_attempts(scope, message):
+    with pytest.raises(HTTPException) as refused:
+        accounts.too_many((7, scope))
+    assert refused.value.detail == {"code": "TOO_MANY_ATTEMPTS", "message": message,
+                                    "details": {"retryAfterSeconds": 7, "scope": scope}}
+    assert (refused.value.status_code, refused.value.headers) == (429, {"Retry-After": "7"})
+
+
 def test_a_header_that_opens_nothing_makes_no_new_places(world):
     """The same token in another spelling, and headers without a usable token, count as the sessions they are."""
     server = Server(world.queue)
@@ -408,6 +423,8 @@ def test_a_slow_read_never_brings_a_deleted_pool_back(world):
     world.queue.offer_read(read)
     world.queue.publish(dataclasses.replace(read, version=99))
     assert world.queue.known(pool_id) is None and world.queue.attempt("a1") is None
+    # Only the mark that it is gone stays in the memory.
+    assert world.queue._pool_of_attempt == {} and world.queue._pool_of_team == {}
 
 
 def test_a_team_made_again_under_the_same_id_finds_its_new_pool(world):
@@ -418,17 +435,18 @@ def test_a_team_made_again_under_the_same_id_finds_its_new_pool(world):
     new_pool = world.team(team_id)
     snapshot = world.show(new_pool, attempt("a2"))
     assert world.queue.pool_of_team(team_id) is snapshot
-    # The end of the old pool never takes the way to the new one away.
-    world.queue.offer_read(snapshot)
-    with world.connect(write=True) as db:
-        world.queue.gone(db, old_pool)
-    assert world.queue.pool_of_team(team_id) is snapshot
+    # The end of the old pool never takes the way to the new one away, whichever of the two shows first.
+    newest = dataclasses.replace(snapshot, pool_id="the third pool")
+    world.queue.offer_read(newest)
+    world.delete(new_pool)
+    assert world.queue.pool_of_team(team_id) is newest
 
 
 def test_an_idle_pool_forgets_closed_attempts_after_ten_minutes(world):
     closed = attempt("a1", state="LEFT", closed_at=world.clock.time())
     pool_id = world.pool(closed, attempt("a2", queue_no=2))
     version = world.queue.known(pool_id).version
+    world.queue.sessions.put("a phone that polls no more", "u1", ends_at=world.clock.time() + 3600, now=world.clock.time())
     world.clock.advance(599)
     world.queue.tick()
     assert world.queue.attempt("a1") is not None
@@ -440,6 +458,8 @@ def test_an_idle_pool_forgets_closed_attempts_after_ten_minutes(world):
     world.queue.tick()
     assert world.queue.attempt("a1") is None and list(world.queue.known(pool_id).attempts) == ["a2"]
     assert world.queue.known(pool_id).version == version
+    # The sessions that nobody asked for go with them.
+    assert world.queue.sessions._entries == {}
 
 
 # --- the polls ----------------------------------------------------------------------------------------------
@@ -495,7 +515,8 @@ def test_a_poll_with_nothing_to_wait_for_answers_at_once(world):
             assert await poll == (present, False)
         assert await world.queue.watch("unknown", "u", ("a", "s"), view_of("a"), "W.1", 15) == (None, False)
         # A person whose attempt left the snapshot has no view any more, whatever the phone knows.
-        assert await world.watch(pool_id, "gone", known_tag="W.1", user_id="u") == (present, False)
+        for known in ("W.1", None):
+            assert await world.queue.watch(pool_id, "u", ("gone", "s"), view_of("gone"), known, 15) == (present, False)
 
     asyncio.run(asyncio.wait_for(scene(), 5))
 
@@ -571,6 +592,8 @@ def test_each_cap_answers_at_once_and_still_counts_the_heartbeat(make_world, lim
         world.queue.heartbeat("a3", world.clock.time())
         assert await asyncio.wait_for(world.watch(pools[2], "a3"), 5) == (world.queue.known(pools[2]), True)
         assert world.queue.moment().seen == {"a3": world.clock.time()}
+        # A poll that does not want to wait needs no place, and no limit ended it.
+        assert await asyncio.wait_for(world.watch(pools[2], "a3", wait=0), 5) == (world.queue.known(pools[2]), False)
         # A place that gets free is free for the next one, and a newer poll takes the place of its older one.
         [newer] = await asleep(world, world.watch(pools[0], "a1"))
         await asyncio.wait_for(waiting[0], 5)
@@ -581,6 +604,27 @@ def test_each_cap_answers_at_once_and_still_counts_the_heartbeat(make_world, lim
         for task in (newer, third):
             task.cancel()
         await asyncio.gather(newer, third, return_exceptions=True)
+
+    asyncio.run(scene())
+
+
+def test_no_change_is_lost_while_the_polls_come_and_go(world):
+    """A thread publishes as fast as it can while the polls look, answer and come back. A change that fell between a
+    look and the wait after it would leave its poll asleep for the whole wait."""
+    pool_id = world.pool(attempt("a1"))
+    changes = 150
+
+    async def phone(name):
+        version = 1
+        while version <= changes:
+            snapshot, limited = await world.queue.watch(pool_id, name, ("a1", name), lambda s: f"V.{s.version}",
+                                                        f"V.{version}", 15)
+            assert snapshot.version > version and not limited
+            version = snapshot.version
+
+    async def scene():
+        writes = asyncio.to_thread(lambda: [world.finish(pool_id) for _ in range(changes)])
+        await asyncio.wait_for(asyncio.gather(writes, *(phone(f"phone {n}") for n in range(4))), 10)
 
     asyncio.run(scene())
 
@@ -640,7 +684,7 @@ def test_requests_write_in_the_order_they_came(world):
         threads.clear()
         assert asyncio.run(burst()) == [place * 2 for place in range(60)]
         assert written == list(range(60))
-        assert len(threads) <= joinlive.JOIN_THREADS
+        assert len(threads) <= 4
 
 
 def test_work_that_fails_or_never_writes_lets_the_next_one_in(world):
@@ -694,14 +738,18 @@ def test_a_heartbeat_leaves_memory_only_after_the_commit(world):
         queue.tick()
     assert queue.moment().seen == {"a1": first + 1, "a2": first}
 
-    # While the clock writes, everybody still sees them, and a new one that comes in between stays.
+    # Everybody sees them until the write has committed, and a new one that comes in between stays.
+    committed = []
+
     def another():
         assert queue.moment().seen == {"a1": first + 1, "a2": first}
         clock.advance(0.1)
         queue.heartbeat("a2", clock.time())
 
     engine.during_flush = another
+    engine.after_flush = lambda: committed.append(queue.moment().seen)
     queue.tick()
+    assert committed == [{"a1": first + 1, "a2": first + 1.1}]
     assert engine.flushes[-1] == ({"a1": first + 1, "a2": first}, SETTINGS.heartbeat)
     assert queue.moment().seen == {"a2": first + 1.1}
 
@@ -717,7 +765,7 @@ def test_a_heartbeat_leaves_memory_only_after_the_commit(world):
 # --- the clock ----------------------------------------------------------------------------------------------
 
 def test_the_clock_settles_the_due_pools_and_one_failure_stops_no_other(world, caplog):
-    pools = [world.pool(attempt(f"a{n}")) for n in range(3)]
+    pools = [world.pool(attempt(f"a{n}")) for n in range(4)]
     versions = [world.queue.known(pool_id).version for pool_id in pools]
     world.engine.settled.clear()
     world.engine.due = pools
@@ -730,7 +778,9 @@ def test_the_clock_settles_the_due_pools_and_one_failure_stops_no_other(world, c
     world.engine.during_settle = fail_in_the_second
     world.queue.tick()
     assert [pool_id for pool_id, _moment in world.engine.settled] == pools
-    assert [world.queue.known(pool_id).version for pool_id in pools] == [versions[0] + 1, versions[1], versions[2] + 1]
+    # The first and the third one changed. The last one was looked at for nothing and keeps its version.
+    assert [world.queue.known(pool_id).version for pool_id in pools] == [
+        versions[0] + 1, versions[1], versions[2] + 1, versions[3]]
     assert f"The clock could not settle pool {pools[1]}" in caplog.text
 
 
@@ -797,7 +847,7 @@ def test_stop_answers_every_waiting_poll(world):
         await world.queue.stop()
         assert await asyncio.gather(*tasks) == [(world.queue.known(pool_id), False) for pool_id in pools]
         # A poll that comes while the server stops does not hold it up either.
-        assert await world.watch(pools[0], "a1") == (world.queue.known(pools[0]), False)
+        assert await asyncio.wait_for(world.watch(pools[0], "a1"), 5) == (world.queue.known(pools[0]), False)
         # The next start lets them wait again.
         await world.queue.start()
         [task] = await asleep(world, world.watch(pools[0], "a1"))
@@ -855,12 +905,18 @@ def test_a_gap_of_the_beat_runs_recovery_before_the_next_write(world):
         assert queue.moment().seen == {} and not queue.moment().silent
     queue.depart(asked.entry)
 
+    # The clock recovers by itself when nobody writes, although no attempt is due.
+    world.clock.advance(60)
+    queue.beat()
+    queue.tick()
+    assert len(world.engine.recoveries) == 2 and not queue.due()
+
     # The same when a writer is faster than the beat. The beat then finds nothing new.
     world.clock.advance(60)
     assert queue.due()
     world.moment()
     queue.beat()
-    assert len(world.engine.recoveries) == 2 and not queue.due()
+    assert len(world.engine.recoveries) == 3 and not queue.due()
 
 
 @pytest.mark.parametrize("beats", [True, False], ids=["the beat sees it", "before the beat"])
@@ -952,12 +1008,18 @@ def test_a_clock_set_back_makes_recovery_due_and_no_arrival_late(world):
     queue.beat()
     assert not queue.due()
 
-    # A heartbeat of the old time hides no newer one, and the clock writes nothing that lies ahead.
+    # The clock writes no heartbeat that lies ahead, and one of the old time hides no newer one.
     queue.heartbeat("a2", clock.time())
     clock.set_back(1)
-    queue.heartbeat("a2", clock.time())
+
+    def another():
+        clock.advance(0.1)
+        queue.heartbeat("a2", clock.time())
+
+    world.engine.during_flush = another
     queue.tick()
-    assert world.engine.flushes[-1][0]["a2"] == clock.time() and queue.moment().seen == {}
+    assert world.engine.flushes[-1][0] == {"a2": clock.time() - 0.1}
+    assert queue.moment().seen == {"a2": clock.time()}
 
 
 # --- silence ------------------------------------------------------------------------------------------------
@@ -984,12 +1046,29 @@ def test_three_quiet_seconds_answer_every_poll_and_three_more_start_a_silence(wo
         # It lasts as long as nobody calls, and it asks for no recovery by itself.
         world.beat_for(60)
         assert (await asyncio.to_thread(world.moment)).silent and world.engine.recoveries == []
-        # The first request ends it and makes the next write recover.
+        # The first request ends it and makes the next write recover. The ones after it ask for nothing more.
         queue.arrive(None, None)
         assert queue.due()
+        queue.arrive(None, None)
+        world.engine.during_recovery = lambda: queue.arrive(None, None)
         assert not (await asyncio.to_thread(world.moment)).silent and len(world.engine.recoveries) == 1
 
     asyncio.run(scene())
+
+
+def test_a_pause_ends_a_silence_as_well(world):
+    """The process stood still during the silence. The recovery gives everybody the time back, and the beat then
+    looks for a silence from the beginning: one more answer to every poll first."""
+    world.pool(attempt("a1"), attempt("a2", queue_no=2))
+    world.beat_for(6.5)
+    assert world.moment().silent
+    world.clock.advance(60)
+    world.queue.beat()
+    assert not world.moment().silent and len(world.engine.recoveries) == 1
+    world.beat_for(3)
+    assert not world.moment().silent
+    world.beat_for(0.25)
+    assert world.moment().silent
 
 
 def test_a_request_ends_a_quiet_round(world):

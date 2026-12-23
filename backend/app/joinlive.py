@@ -24,7 +24,7 @@ import threading
 import time
 from collections import deque
 from contextlib import suppress
-from typing import Any, Awaitable, Callable, Iterable, MutableMapping, TypeVar
+from typing import Any, Callable, Iterable, TypeVar
 
 import anyio
 import anyio.lowlevel
@@ -33,13 +33,13 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from . import accounts, seats
+from .bodylimit import App, Receive, Scope, Send
 from .db import Connect, Connection
 from .jointypes import AttemptView, JoinSettings, Moment, Snapshot
 from .writerlock import Ticket
 
 log = logging.getLogger(__name__)
 
-Scope = MutableMapping[str, Any]
 T = TypeVar("T")
 
 # The threads that claims, acks, decisions and leaves write on. They have their own, so a burst of claims leaves the
@@ -144,11 +144,11 @@ class ArrivalStamp:
     ends, whichever way it ends.
     """
 
-    def __init__(self, app: Callable[..., Awaitable[None]], queue: JoinQueue):
+    def __init__(self, app: App, queue: JoinQueue):
         self.app = app
         self.queue = queue
 
-    async def __call__(self, scope: Scope, receive: Callable[..., Any], send: Callable[..., Any]) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return

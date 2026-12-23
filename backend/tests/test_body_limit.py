@@ -21,15 +21,19 @@ def a_queue(clock=time, protect_max=0.2):
     return JoinQueue(SimpleNamespace(lock=None), JoinSettings(protect_max=protect_max), clock)
 
 
-def app_with(queue, reached):
-    """The two middlewares as the server stacks them, in front of a route that repeats its body."""
+def route_into(reached):
+    """A route that notes its path and its body."""
     async def route(scope, receive, send):
         message = await receive()
         reached.append((scope["path"], message["body"]))
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
         await send({"type": "http.response.body", "body": b"ok"})
+    return route
 
-    return ArrivalStamp(BodyLimit(route, seconds_left=queue.body_seconds_left), queue)
+
+def app_with(queue, reached):
+    """The two middlewares as the server stacks them."""
+    return ArrivalStamp(BodyLimit(route_into(reached), seconds_left=queue.body_seconds_left), queue)
 
 
 def call(app, path, *parts, method="POST"):
@@ -112,3 +116,7 @@ def test_a_slow_body_of_another_route_is_still_read():
     for method, path in (("PUT", "/v1/teams/t1/logo"), ("POST", "/v1/join-attempts"), ("DELETE", "/v1/join-attempts/a1")):
         assert call(app, path, b"ab", pause, b"cd", method=method)[0] == 200
         assert reached.pop() == (path, b"abcd")
+
+    # So is every body where nobody names a time.
+    assert call(BodyLimit(route_into(reached)), DECISION, b"ab", pause, b"cd")[0] == 200
+    assert reached == [(DECISION, b"abcd")]
