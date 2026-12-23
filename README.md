@@ -17,7 +17,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Analiz işi, doğrulama kartları, rapor (API 0.7) | Çalışıyor, testli. Rapor yalnız kullanıcı kararlarından oluşur. |
 | Ralli düzeltme ve liste onayı | Var, testli. Kullanıcı kaçan ralliyi ekler, ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapor kullanıcı listeyi onaylayana kadar alt sınır verir. Kimse düzeltmeyi gerçek maçta denemedi. |
 | Maç kuralı | Var, testli. Kullanıcı maçı açarken kuralı seçer ve FIVB kuralı seçili gelir. Sunucu set skorlarını bu kurala göre sayar. Kullanıcı kuralı ralli listesinden de değiştirir. |
-| Ralli baseline'ı (`ml/`, hareket enerjisi) | Var. **Kimse gerçek maçta doğruluğunu ölçmedi.** |
+| Ralli baseline'ı (`ml/`, hareket enerjisi) | Var. İlk ölçümde iki eski televizyon maçındaki 141 rallinin 6'sını buldu. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. **Kimse baseline'ı sabit telefonla çekilen bir maçta ölçmedi.** |
 | Eğitilmiş yapay zekâ modeli | **Yok.** Uygulama bugün kendiliğinden istatistik çıkarmaz. Kullanıcı her rallinin kazananını kendisi seçer. |
 | Hesaplar ve takımlar (uygulama 0.10, sunucu 0.10) | Var, testli: kayıt, giriş, çıkış, görünen ad, şifre değişikliği ve hesap silme. Uygulama giriş yapmamış kişiye yalnız karşılama, başlangıç, giriş ve kayıt ekranlarını gösterir. Telefon her hesabın maçlarını, kadrolarını ve kayıtlarını ayrı klasörde tutar ve oturumu telefonun anahtar deposundaki bir anahtarla şifreler. Sunucu kayıt kodu olmadan da hesap açar. Operatör kodsuz kaydı `VOLLEYSTAT_SIGNUP=link` ayarıyla kapatabilir. Sunucu sağlık, kayıt ve giriş dışındaki her uçta oturum ister ve her maçı yalnız sahibi olan hesaba gösterir. Sunucu kayıt koduyla açılan bir hesabın kişisel videolarına 8 GiB, kodsuz açılan bir hesabınkine 4 GiB ve bütün hesaplarınkine 40 GiB ayırır. Sunucu açık kaldığı bir gün boyunca parça almayan yüklemeyi siler. Uygulama bu retleri sunucunun gönderdiği sayılarla yazar. Sunucu bir maçı hesaba göstermezse uygulama maçı silinmiş saymaz ve kişi maçı yalnız telefondan kaldırabilir. Hesabı olan herkes takım kurar ve takımın kaptanı olur. Bir takımda her zaman 6 as yeri ve 0 ile 6 arasında yedek yeri olur. Kaptan takımın adını, maç gününü, logosunu, yedek yeri sayısını ve üyelerin yerini değiştirir, kaptanlığı devreder ve takımı siler. Ekip takıma katılmayı ve davet bağlantısını sonraki dilimlerle ekler. Kimse giriş ve takım ekranlarını gerçek telefonda denemedi. |
 | HTTPS, bulut | Yok. Sunucu yalnızca geliştirme bilgisayarında çalışır. |
@@ -100,7 +100,7 @@ pytest -q
 python -m volleystat_ml segment /yol/video.mp4
 ```
 
-Baseline'ı sunucuda denemek için `ml` paketini sunucunun ortamına kurun ve sunucuyu `python -m app --analyzer motion-baseline` komutuyla başlatın. Baseline yalnız ralli aralığı önerir. Kimse bu önerilerin gerçek maçtaki doğruluğunu ölçmedi. Ayrıntı: [ml/README.md](ml/README.md).
+Baseline'ı sunucuda denemek için `ml` paketini sunucunun ortamına kurun ve sunucuyu `python -m app --analyzer motion-baseline` komutuyla başlatın. Baseline yalnız ralli aralığı önerir. Baseline iki eski televizyon maçındaki ilk ölçümde 141 rallinin 6'sını buldu: Rallileri birleştirdi, oyun dışında öneri verdi ve rallilerin neredeyse hepsinde en az bir sınırı yanlış yere koydu. O ölçümün etiketlerini yapay zekâ yazdı ve hiçbir insan doğrulamadı. Kimse baseline'ı ürünün çekim biçiminde, yani arka çizginin arkasında sabit duran bir telefonla ölçmedi. Ayrıntı: [ml/README.md](ml/README.md).
 
 ## Depoya girmeyenler
 

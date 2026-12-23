@@ -5,10 +5,10 @@ segmenter measures how much consecutive low-resolution frames differ, splits the
 clip's own energy values into an idle and an active level, and returns the
 stretches that sit at the active level.
 
-This is a heuristic, not a model. It was only run on synthetic clips; its
-accuracy on real match video is not measured. It knows nothing about the ball,
-the court or the score, so it never proposes a winner and never produces a
-confidence value.
+This is a heuristic, not a model. On two old television recordings it found 6 of 141
+rallies, against labels no person confirmed (README.md); its accuracy on video from a
+fixed phone is not measured. It knows nothing about the ball, the court or the score,
+so it never proposes a winner and never produces a confidence value.
 
 Intervals are on the timeline a player shows: 0 is the first video frame. The
 container start time and a sound track that starts before the picture do not
@@ -81,8 +81,8 @@ class Interval(NamedTuple):
 class SegmenterParams:
     """Every tunable of the baseline.
 
-    The defaults are engineering guesses that were only exercised on synthetic clips.
-    None of them was tuned or validated on real match video.
+    The defaults are engineering guesses. None of them was tuned on real match video, and
+    the first measurement on two television recordings did not confirm them (README.md).
     """
 
     # Frames per second sampled from the video. A rate above the source frame rate gains

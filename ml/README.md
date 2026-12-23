@@ -2,7 +2,7 @@
 
 Bu paket VolleyStat'ın mock olmayan ilk analiz bileşenini ve o bileşeni ölçecek araçları içerir. Paket, hareket enerjisine dayanan bir sezgisel algoritma (baseline) sunar. Kimse bu algoritmayı veriyle eğitmedi, yani algoritma bir model değildir.
 
-Bu algoritmanın gerçek voleybol videosundaki doğruluğunu kimse ölçmedi. "Doğruluk durumu: gerçek maçta ölçüm yok" bölümü bu konuyu ayrıntısıyla anlatır.
+Geliştirici algoritmayı ilk kez iki eski televizyon maçında ölçtü. Algoritma 141 rallinin 6'sını buldu. Etiketleri yapay zekâ yazdı ve hiçbir insan onları doğrulamadı. Kimse algoritmayı ürünün çekim biçiminde, yani arka çizginin arkasında sabit duran bir telefonla ölçmedi. "Doğruluk durumu: iki televizyon maçında ilk ölçüm" bölümü sonucu ve sınırlarını anlatır.
 
 ## Paketin parçaları
 
@@ -19,6 +19,7 @@ Bu algoritmanın gerçek voleybol videosundaki doğruluğunu kimse ölçmedi. "D
 | `volleystat_ml/splits.py` | Bu modül videoları maç grubuna göre train, validation ve test kümelerine ayırır, sızıntı arar ve kilit manifestini yazar. |
 | `volleystat_ml/cli.py` | Bu modül dokuz alt komutu çalıştırır. |
 | `schemas/` | Bu klasör devir paketindeki şemanın ve üç CSV şablonunun değişmemiş kopyalarını tutar. Klasördeki `OFFICIAL_RESULT_V1.json` şeması bu depoya aittir ve devir paketinde yer almaz. |
+| `measurements/` | Bu klasör ilk ölçümün referans etiketlerini, resmi maç sonuçlarını ve komutlarını tutar. Klasör video içermez. |
 | `tests/` | Bu klasör sentetik kliplerle çalışan testleri tutar. |
 
 Arka uç bu paketi `backend/app/analyzers/motion_baseline.py` adaptörü üzerinden kullanır.
@@ -56,7 +57,7 @@ Segmenter topu, sahayı, fileyi ve skoru tanımaz. Segmenter bu yüzden kazanan 
 
 Çıktıdaki `energy` alanı iki düzeyin ham enerji değerini ve oranını verir. Bu sayılar parametre ayarlayan kişiye yardım eder. Hiçbir ekran bu sayıları güven puanı olarak göstermemelidir.
 
-## Doğruluk durumu: gerçek maçta ölçüm yok
+## Doğruluk durumu: iki televizyon maçında ilk ölçüm
 
 Bu depoda gerçek maç görüntüsü yoktur. Testler `ffmpeg` programının `lavfi` kaynaklarından ürettiği sentetik klipleri kullanır. Birinci klipte beyaz bir kutu mavi bir zeminde önceden belirli saniyelerde hareket eder ve kalan sürede durur. İkinci klip durağan ve hareketli test desenlerini aynı saniyelerde art arda dizer. Test düzeneği birinci klipten beş klip daha türetir: yarıda kestiği bir kopya, ortasını bozduğu bir kopya, beş saniyelik karesini çıkardığı bir kopya, kapsayıcısını 5. saniyede başlattığı bir kopya ve sesini görüntüden 2 saniye önce başlattığı bir kopya.
 
@@ -70,15 +71,47 @@ Sentetik testler yalnızca tesisatın çalıştığını kanıtlar. Testler şun
 - Segmenter ilerlemeyi gerçek kare sayısıyla bildirir, `ffmpeg` sürecini her durumda kapatır ve videoyu belleğe yığmaz.
 - Metrik, uyum, resmi sonuç, Data Volley, etiket ve küme araçları kendi kurallarını uygular.
 
-Testler algoritmanın gerçek bir voleybol maçında ralli bulduğunu göstermez. Gerçek voleybol videosundaki doğruluğu kimse ölçmedi: Kimse bu algoritmayı gerçek maç videosunda çalıştırıp sonucu gold etiketlerle karşılaştırmadı. Bu yüzden bu belge gerçek maç için doğruluk, isabet ya da hata oranı vermez. Sentetik kliplerden çıkan sayılar gerçek maç hakkında bilgi taşımaz.
+Testler algoritmanın gerçek bir voleybol maçında ralli bulduğunu göstermez. Sentetik kliplerden çıkan sayılar gerçek maç hakkında bilgi taşımaz.
+
+### İlk ölçüm
+
+Geliştirici 23 Aralık 2026'da baseline'ı (sürüm 0.2, varsayılan parametreler) iki eski televizyon videosunda çalıştırdı ve önerileri ralli etiketleriyle karşılaştırdı. Bu ölçümün üç sınırı var:
+
+- Videolarda yan taraftaki kamera oyunu dönerek izler. Yayın sahneyi keser ve rallileri tekrar gösterir. Ürün ise arka çizginin arkasında sabit duran bir telefonun videosunu işler. Aşağıdaki sayılar o çekim hakkında bilgi vermez.
+- Etiketleri, ikinci okumayı ve sonucun denetimini yapay zekâ yaptı. Hiçbir insan onları doğrulamadı. Bu belge bu yüzden onlara "referans etiket" der ve "gold" sözcüğünü insan onaylı etikete saklar.
+- G0–G8 kapıları `NOT_MEASURED` kalır, çünkü plan kilitli bir test kümesi, iki anotatör ve ürünün çekim biçiminde video ister.
+
+Tablo set başına ham sayıları verir. Baseline bir ralliyi, başlangıcı ve bitişi ayrı ayrı 1 saniye içinde tutturduysa bulmuş sayılır.
+
+| Set | Referans ralli | Öneri | Bulunan | Birden çok ralliye dokunan öneri | Hiçbir ralliye dokunmayan öneri |
+|---|---|---|---|---|---|
+| 2009, 1. set | 37 | 32 | 1 | 6 | 5 |
+| 2009, 2. set | 46 | 42 | 3 | 13 | 11 |
+| 2009, 3. set (dosyada kalan bölüm) | 18 | 17 | 0 | 4 | 5 |
+| 2010, 3. set | 40 | 45 | 2 | 7 | 13 |
+| Toplam | 141 | 136 | 6 | 30 | 34 |
+
+Baseline üç tür hata yaptı:
+
+- **Sınır:** Her ralliye en az bir öneri dokundu, ama rallilerin neredeyse hepsinde en az bir sınır yanlış yerdeydi. 72 öneri tek bir ralliye dokundu. Bunların 46'sı ralliden 1 saniyeden çok önce başladı ve 50'si ralliden 1 saniyeden çok sonra bitti.
+- **Birleşme:** 30 öneri art arda gelen rallileri tek aralıkta topladı.
+- **Fazla öneri:** 34 öneri set içinde, hiçbir rallinin oynanmadığı anlarda çıktı. 2009'da 68, 2010'da 65 öneri de hiçbir sete dokunmadı.
+
+Geliştirici parametreleri deneme için 2009'un 1. setine ayarladı. Baseline bu ayarla 2009'un 2. setinde 46 rallinin 14'ünü, 2010'un 3. setinde yine 40 rallinin 2'sini buldu. Ayar bu yüzden pakete girmedi.
+
+**Yakın adet iyi analiz demek değildir.** `check-result` üç sette resmi sayıya yakın adetler gösterdi: 37 sayıya karşı 32, 46'ya karşı 41, 40'a karşı 44. Baseline aynı setlerde yalnız 1, 3 ve 2 ralli buldu. `check-result` tek başına bir analizin iyi olduğunu göstermez.
+
+Etiketler, videoların adresleri ve aynı sayıları veren komutlar `measurements/tv_2009_2010/README.md` dosyasındadır. `docs/AI_PLAN.md` geliştiricinin ses ve kamera sinyalleriyle yaptığı ayrı denemeyi anlatır (bölüm 3, "Ön deneme").
+
+### Parametreler
 
 Parametrelerin varsayılan değerleri mühendislik tahminidir. Kimse bu değerleri gerçek maç videosuyla ayarlamadı.
 
-Analizör bu nedenle `BASELINE` türünü taşır. `docs/API_V1.md` bu türü "Doğruluğu ölçülmemiştir." cümlesiyle tanımlar.
+Analizör `BASELINE` türünü taşır. `MODEL` türü ölçümü kayıtlı, eğitilmiş bir model ister.
 
 ### Hareket enerjisini yanıltan koşullar
 
-Algoritma yalnızca görüntünün ne kadar değiştiğini ölçer ve hareketi kimin ya da neyin yaptığını bilmez. Aşağıdaki koşullar gerçek bir salonda bu yaklaşımı bozar. Bu liste algoritmanın çalışma biçiminden çıkar. Bu hataların hangi sıklıkta görüleceğini kimse ölçmedi.
+Algoritma yalnızca görüntünün ne kadar değiştiğini ölçer ve hareketi kimin ya da neyin yaptığını bilmez. Aşağıdaki koşullar gerçek bir salonda bu yaklaşımı bozar. Bu liste algoritmanın çalışma biçiminden çıkar. İlk ölçüm hataları türüne göre saydı ve nedenlerini aramadı. Hangi koşulun baseline'ı hangi sıklıkta yanılttığını kimse ölçmedi.
 
 | Koşul | Algoritmanın yapacağı hata |
 |---|---|
@@ -274,7 +307,7 @@ python -m volleystat_ml check-result --result V001.official.json --pred V001.pre
 python -m volleystat_ml check-result --result V001.official.json --pred V001.rallies.json --json
 ```
 
-Komut bir maçın videosunda bulunan rallileri o maçın yayımlanmış resmi sonucuyla karşılaştırır. Bu karşılaştırma ralli etiketi istemez: Resmi set skoru her sette kaç sayı oynandığını söyler. Kaynak sayıların sırasını da yayımladıysa her sayıyı hangi takımın aldığı da bellidir. Komut depoya girdiğinde kimse onu gerçek bir maçta çalıştırmamıştı.
+Komut bir maçın videosunda bulunan rallileri o maçın yayımlanmış resmi sonucuyla karşılaştırır. Bu karşılaştırma ralli etiketi istemez: Resmi set skoru her sette kaç sayı oynandığını söyler. Kaynak sayıların sırasını da yayımladıysa her sayıyı hangi takımın aldığı da bellidir. Geliştirici komutu ilk kez 23 Aralık 2026'da iki televizyon maçında çalıştırdı. O koşu, resmi sayıya yakın bir adedin yanlış sınırları gizlediğini gösterdi ("Doğruluk durumu" bölümü).
 
 Komutun bulduğu sonuçlar şunları kanıtlar:
 
@@ -487,6 +520,6 @@ python -m pytest -q
 
 Testler bir oturum fixture'ında `ffmpeg` ile sentetik klipler üretir. Klipler 320x180 boyutunu ve 45 saniyeyi aşmaz. `ffmpeg` kurulu değilse pytest klip isteyen testleri atlar. `VOLLEYSTAT_REQUIRE_FFMPEG=1` değişkeni bu atlamayı hataya çevirir.
 
-Adaptörün testi de bu klasörde durur (`tests/test_backend_adapter.py`), çünkü arka uç testleri `volleystat_ml` paketini kurmaz. `tests/test_official.py` set ve maç kuralını sunucunun kuralıyla (`backend/app/report.py`) karşılaştırır. `tests/scout_files.py` uydurma maçlardan `.dvw` dosyaları üretir ve hiçbir satırını gerçek bir dosyadan almaz.
+Adaptörün testi de bu klasörde durur (`tests/test_backend_adapter.py`), çünkü arka uç testleri `volleystat_ml` paketini kurmaz. `tests/test_official.py` set ve maç kuralını sunucunun kuralıyla (`backend/app/report.py`) karşılaştırır. `tests/test_measurements.py` ilk ölçümün etiket dosyalarını ve resmi sonuçlarını denetler. Bu test video istemez. `tests/scout_files.py` uydurma maçlardan `.dvw` dosyaları üretir ve hiçbir satırını gerçek bir dosyadan almaz.
 
 GitHub Actions bu testleri `.github/workflows/ml-tests.yml` iş akışıyla çalıştırır. İş akışı `ml/` klasörüne, adaptör dosyasına, adaptörün dayandığı arayüz dosyalarına ya da `backend/app/report.py` dosyasına dokunan her PR'da başlar. Aynı dosyalara dokunan ve `main` dalına gelen her push da iş akışını başlatır.

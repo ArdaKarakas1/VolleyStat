@@ -1,8 +1,8 @@
 # VolleyStat yapay zekâ planı
 
-**Tarih:** 12 Kasım 2026, güncelleme 13 Kasım 2026 · **Kaynaklar:** V4 devir raporu, `docs/API_V1.md`, `docs/GAP_ANALYSIS.md`, `ml/README.md`
+**Tarih:** 12 Kasım 2026, güncelleme 23 Aralık 2026 · **Kaynaklar:** V4 devir raporu, `docs/API_V1.md`, `docs/GAP_ANALYSIS.md`, `ml/README.md`
 
-Bu belge maç videosunu istatistiğe çeviren yapay zekânın mühendislik planını anlatır. Belgenin iki okuru vardır: ürün sahibi ve işi sürdürecek mühendis. Depoda eğitilmiş model yoktur. Bu belge VolleyStat için hiçbir doğruluk sayısı vermez, çünkü kimse böyle bir ölçüm yapmadı. Belgedeki eşikler V4 raporunun hedefleridir ve ölçüm sonucu değildir. Belge başka depoların kendi ölçüm sayılarını da aktarmaz, çünkü o sayılar başka görüntülerden gelir.
+Bu belge maç videosunu istatistiğe çeviren yapay zekânın mühendislik planını anlatır. Belgenin iki okuru vardır: ürün sahibi ve işi sürdürecek mühendis. Depoda eğitilmiş model yoktur. Belgenin doğruluk sayıları yalnız bölüm 2.4'te ve bölüm 3'ün "Ön deneme" kısmında durur. O sayılar iki eski televizyon videosundan gelir. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Sayılar ürünün çekim biçimi, yani arka çizginin arkasında sabit duran telefon, hakkında bilgi vermez. Belgedeki eşikler V4 raporunun hedefleridir ve ölçüm sonucu değildir. Belge başka depoların kendi ölçüm sayılarını da aktarmaz, çünkü o sayılar başka görüntülerden gelir.
 
 Lisans notlarındaki iki işaret şunu söyler:
 
@@ -16,18 +16,18 @@ Bir deponun kod lisansı o deponun ağırlık dosyalarını ve eğitim verisini 
 | Parça | Durum | Açıklama |
 |---|---|---|
 | Dosya doğrulama | Var, testli | `backend/app/media.py` kullanıcının yüklediği her dosyayı ffprobe ile inceler: kapsayıcı, codec, süre, çözünürlük ve kare hızı. Sunucu sahneyi ölçmez. Saha, top ve ışık alanları `NOT_MEASURED` kalır. |
-| Ralli baseline | Var, gerçek maçta ölçüm yok | `ml/volleystat_ml/segmenter.py` videodaki hareket enerjisinden ralli aralığı önerir. Algoritma eğitilmiş bir model değildir. Testler yalnız sentetik ffmpeg kliplerini kullanır. Kimse algoritmayı gerçek maçta ölçmedi. |
-| Ölçüm ve veri araçları | Var, sentetik veriyle testli | `ml/` paketi etiket denetimini, maç grubuna göre ayrımı, sızıntı denetimini ve ralli sınırı metriklerini sunar (bölüm 4.5). |
+| Ralli baseline | Var, ilk ölçümde 141 rallinin 6'sını buldu | `ml/volleystat_ml/segmenter.py` videodaki hareket enerjisinden ralli aralığı önerir. Algoritma eğitilmiş bir model değildir. Testler yalnız sentetik ffmpeg kliplerini kullanır. İlk ölçüm iki eski televizyon videosundan ve hiçbir insanın doğrulamadığı etiketlerden gelir (2.4). Kimse algoritmayı ürünün çekim biçiminde ölçmedi. |
+| Ölçüm ve veri araçları | Var, sentetik veriyle testli | `ml/` paketi etiket denetimini, maç grubuna göre ayrımı, sızıntı denetimini ve ralli sınırı metriklerini sunar (bölüm 4.5). Geliştirici `segment`, `evaluate` ve `check-result` komutlarını iki televizyon maçında da çalıştırdı. |
 | Önce inceleme akışı (review-first) | Var, testli | Arka uç akışı çalıştırır (`docs/API_V1.md`): Her ralli önerisi bir `RALLY_WINNER` kartı açar, kullanıcı her rallinin kazananını kendisi seçer ve sunucu rapora yalnız kullanıcı kararını yazar. Kullanıcı ralli listesini de düzeltir (API 0.5): Kaçan ralliyi ekler, birleşmiş ralliyi böler, iki parçayı birleştirir ve ralli sınırını taşır (2.4). Testler akışı sentetik kliple ve uydurma aralık üreten `demo` analizörüyle uçtan uca dener. Kimse akışı gerçek maç videosuyla denemedi. Analizör seçilmeyen sunucu analiz isteğine `503 MODEL_NOT_CONFIGURED` döner. |
 | Rapor hesabı | Var, testli | `backend/app/report.py` raporu yalnız kullanıcı kararlarından hesaplar (2.8). Sunucu kullanıcı ralli listesini onaylayana kadar raporu `ralliesMayBeMissing: true` ile işaretler ve hiçbir takım değerini `MEASURED` yazmaz. Analizörün türü bu kuralı değiştirmez. |
-| Analizör arayüzü | Var | `backend/app/analyzers/` üç türü ayırır: `MOCK` (uydurma çıktı, yalnız arayüz denemesi), `BASELINE` (ölçümü olmayan gerçek algoritma) ve `MODEL` (ölçümü kayıtlı eğitilmiş model). Bugün `MODEL` türünde analizör yok. |
+| Analizör arayüzü | Var | `backend/app/analyzers/` üç türü ayırır: `MOCK` (uydurma çıktı, yalnız arayüz denemesi), `BASELINE` (eğitim görmemiş gerçek algoritma) ve `MODEL` (ölçümü kayıtlı eğitilmiş model). Bugün `MODEL` türünde analizör yok. |
 
 Şunlar yok:
 
 - Eğitilmiş model, oyuncu tespiti, top takibi, saha tespiti, kazanan önerisi, aksiyon tanıma ve forma numarası okuma yok.
 - Kalibre güven puanı yok. Sözleşme bu yüzden her öneride `confidence` alanını `null` tutar.
-- Gerçek maç videosu, gold etiket ve kilitli test kümesi yok.
-- Ölçümü olan kapı yok. G0–G8 kapılarının hepsi `NOT_MEASURED` durumundadır.
+- Ürünün çekim biçiminde maç videosu, gold etiket ve kilitli test kümesi yok. Depoda yalnız iki televizyon maçının 141 referans etiketi var (`ml/measurements/tv_2009_2010/`). Yapay zekâ bu etiketleri yazdı ve hiçbir insan onları doğrulamadı. Videolar depoda yoktur.
+- Ölçümü olan kapı yok. G0–G8 kapılarının hepsi `NOT_MEASURED` durumundadır. Bu plan televizyon maçlarındaki ilk ölçümü kapı ölçümü saymaz, çünkü kapı kilitli bir test kümesi, iki anotatör ve ürünün çekim biçiminde video ister.
 - GPU işçisi, üretim iş kuyruğu ve maliyet ölçümü yok.
 
 ## 2. Bileşenler
@@ -90,8 +90,9 @@ Aşağıdaki kaynakların lisansı kapalı kaynak ticari ürünü kısıtlar. AG
 - **Hazır adaylar:** Bu adım hazır model istemez. `fast-volleyball-tracking-inference` deposu top izinden ralli çıkaran bir betik içerir (MIT, okundu). Ekip bu betiği B3 deneyinde karşılaştırma olarak dener. Roboflow Universe bir "Volleyball Rally Classification" veri kümesi listeler (lisans doğrulanmalı).
 - **Veri:** İki anotatör önce 20–50 rallilik gold mini kümeyi etiketler (T0, B0). Ekip sonra farklı maçlardan 100'den fazla ralli toplar.
 - **Ölçüm ve kapı:** `evaluate` komutu tahmini gold ralliyle ±1000 ms toleransla bire bir eşler. Komut precision, recall, F1, başlangıç ve bitiş hatasının medyanını ve 90. yüzdeliğini ve aralık IoU değerini yazar. Kapı G2'dir: ±1 saniye toleransta F1 en az 0,90. Baseline bu kapıyı geçemezse bölümleme önce inceleme kipinde kalır. İnceleme akışı bölümlemenin hatalarını kullanıcıya düzelttirir: Kullanıcı ralli olmayan öneriyi `NOT_A_RALLY` yanıtıyla reddeder, kaçan ralliyi ekler, birleşmiş ralliyi böler, iki parçayı birleştirir ve sınırı taşır (`docs/API_V1.md`, bölüm 9). Sunucu yine de kullanıcı listeyi onaylayana kadar raporu `ralliesMayBeMissing: true` ile işaretler. O raporda takım sayıları ve set skoru alt sınırdır ve bir set sınırı yanlış yerde durabilir. Sunucu bu işareti analizörün türüne bakarak kaldırmaz, çünkü `MODEL` türündeki analizör de ralli kaçırır. Kimse düzeltmenin kullanıcıya kaç dakikaya mal olduğunu ölçmedi. Bu süre baseline'ın recall değerine bağlıdır ve G6 kapısının konusudur.
+- **İlk ölçüm (23 Aralık 2026):** Geliştirici baseline'ı iki eski televizyon maçında ölçtü. Baseline ±1000 ms toleransta 141 rallinin 6'sını buldu ve setlerin içinde 136 öneri verdi. 30 öneri birden çok ralliyi birleştirdi, 34 öneri hiçbir ralliye dokunmadı ve kalan önerilerin çoğu geç bitti. Set başına bulunan ralli 2009'da 37'de 1, 46'da 3 ve 18'de 0, 2010'da 40'ta 2'dir. Kamera yan taraftan dönerek çeker ve yayın sahneyi keser. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Sayılar bu yüzden sabit telefonla çekilen maç hakkında bilgi vermez ve G2 kapısını ölçmez. `ml/README.md` tabloyu ve hata türlerini verir.
 - **Ana risk:** Oyuncular ralli aralarında da hareket eder (rotasyon, kutlama, top toplama, ısınma). Servis hatası gibi kısa bir ralli 2 saniyenin altında kalır ve baseline o ralliyi atar. Kullanıcı bu ralliyi ralli listesinden elle ekler. Kaçan her ralli kullanıcıya kabaca bir buçuk dakikaya mal olur. Bu sayı tahmindir, kimse ölçmedi. `ml/README.md` bu koşulların tam listesini verir.
-- **Gerçek video olmadan:** Tesisat hazırdır ve sentetik kliplerle testlidir. Ölçüm gerçek video ve gold etiket ister.
+- **Gerçek video olmadan:** Tesisat hazırdır ve sentetik kliplerle testlidir. Kapı ölçümü ürünün çekim biçiminde video ve gold etiket ister.
 
 ### 2.5 Aksiyon tanıma
 
@@ -144,7 +145,7 @@ G0 (hak ve izin) ve G1 (işlenebilir saha ve yükleme) bütün deneylerin ön ko
 | Deney | Ekip neyi değiştirir | Deney hangi soruyu yanıtlar | Sonuç hangi kararı açar |
 |---|---|---|---|
 | B0 | İki anotatör aynı 20–50 ralliyi birbirinden bağımsız etiketler. | İnsanlar hangi düzeyde anlaşır? | Ekip etiket kılavuzunu onaylar ve test manifestini kilitler. Uyum düşükse ekip model deneyi başlatmaz ve önce kılavuzu düzeltir. |
-| B1 | Ekip mevcut hareket enerjisi baseline'ını ve varsa sesi kilitli testte ölçer. | İlk otomasyon değer taşıyor mu? | G2'nin ilk ölçümü çıkar. Ekip baseline'ı öneri üretici olarak tutar ya da değiştirir. |
+| B1 | Ekip mevcut hareket enerjisi baseline'ını ve varsa sesi kilitli testte ölçer. Televizyon maçlarındaki ilk ölçüm (2.4) bu deneyin yerini tutmaz. | İlk otomasyon değer taşıyor mu? | G2'nin ilk ölçümü çıkar. Ekip baseline'ı öneri üretici olarak tutar ya da değiştirir. |
 | B2 | Ekip saha çokgenini ekler. | Saha bilgisi sonucu ne kadar iyileştirir ve kullanıcıya kaç saniyeye mal olur? | Ekip dört köşe adımını uygulamada zorunlu yapar ya da isteğe bağlı bırakır. |
 | B3 | Ekip oyuncu ve top izini ekler. | İzler kazananı ve aksiyonu iyileştiriyor mu? | Ekip top takibi için etiket ve ince ayar yatırımına karar verir. G3'ün ilk ölçümü çıkar. |
 | B4 | Ekip skor tabelası okumayı ekler. | Yöntem yayın kaydına mı bağımlı? | Ekip tabela okumayı ürüne alır ya da bırakır. |
@@ -159,6 +160,27 @@ Oyuncu (G4) ve aksiyon (G5) deneyleri B6'dan sonra aynı protokolle gelir. Her d
 4. `UNKNOWN` oranını yükselterek precision kazanan bir aday coverage kapısını da geçmek zorundadır.
 5. Ekip her deneyi raporun şablonuyla kaydeder: `experiment_id`, `dataset_version`, `test_manifest_sha256`, `model_version`, `eligible_n`, `TP/FP/FN`, `decision`, `signed_off_by`.
 6. Ekip kapısını geçmemiş bir bileşenin çıktısını kullanıcı ekranına sayı olarak çıkarmaz. Bileşik performans puanı, yüzdelik dilim, sıralama, tahmin ve kalibrasyonu ölçülmemiş güven değeri yalnız deney raporunda durur. Ekran kuralları `docs/design.md` belgesinin "Dürüstlük kalıpları" bölümündedir.
+
+### Ön deneme: ses ve kamera sinyalleriyle ralli bulma
+
+Geliştirici 23 Aralık 2026'da aynı iki televizyon videosunda ikinci bir ralli bulucu denedi. Bulucu düdüğü, vuruş seslerini, salon gürültüsünü, kameranın dönüşünü, sahne kesmelerini ve planın genişliğini okur. Geliştirici ağırlıkları yalnız 2009'un 1. setindeki 37 ralliyle belirledi ve ayarları test setlerini işlemeden önce dondurdu.
+
+Tablo, başlangıcı ve bitişi 1 saniye içinde kalan ralli sayısını ve parantez içinde öneri sayısını verir. Etiketleri yapay zekâ yazdı, hiçbir insan doğrulamadı ve sayılar sabit telefonla çekilen maç hakkında bilgi vermez.
+
+| Bulucu | 2009, 2. set (46 ralli) | 2009, 3. set (18 ralli) | 2010, 3. set (40 ralli) |
+|---|---|---|---|
+| `motion-baseline` 0.2 | 3 (42) | 0 (17) | 2 (45) |
+| Ses ve kamera, 1. tur | 36 (46) | 12 (17) | 21 (26) |
+| Ses ve kamera, 2. tur | 36 (46) | 12 (17) | 29 (36) |
+| Yalnız ses | 11 (43) | 1 (10) | 8 (41) |
+
+- **Temiz test tektir:** Başka bir maçtaki tek temiz test 1. turun 2010 sonucudur (40 rallinin 21'i). 2009'un 2. ve 3. seti eğitim setiyle aynı maçtan gelir. Geliştirici 2. turun düzeltmesini 2010 sonucunu gördükten sonra yaptı, bu yüzden 29 sayısı temiz bir test sonucu değildir. Ekip 2010'un 3. setini bir daha test kümesi olarak kullanamaz.
+- **Bulucu ürüne girmez:** En güçlü başlangıç sinyali televizyon kamerasının servis anında dönmesidir. Sabit duran bir telefon bu sinyali vermez. Bulucunun kodu ve ağırlıkları bu depoda yoktur.
+- **Telefona taşınabilecek parça:** Ses rallinin bitişini haber verir. Bitiş hatasının medyanı, önerinin dokunduğu rallilerde 300 ms'nin altında kaldı. Ses tek başına bulucu olarak çok zayıftır.
+- **Kayıtta ses:** Uygulamanın kendi kamerası bugün ses kaydetmez (ADR-0108). Telefonun kendi kamera uygulaması ses kaydeder, bu yüzden kullanıcının galeriden seçtiği video ses taşıyabilir.
+- **Top modeli için hüküm yok:** Geliştirici VballNet ailesinden hazır bir modeli de ekledi ve belirgin bir kazanç görmedi. O koşu 4:3 görüntüyü 16:9 kareye sıkıştırdı ve modele bozuk bir resim verdi. Bu sonuç top modelinin işe yarayıp yaramadığını söylemez.
+
+Sıradaki anlamlı ölçüm, arka çizginin arkasında sabit duran bir telefonla çekilmiş ve etiketi olan tek bir settir.
 
 ### Bu planın istediği sözleşme işleri
 
@@ -214,7 +236,7 @@ Aşağıdaki üç parça `docs/API_V1.md` sözleşmesinde yoktur. Ekip ilgili bi
 | `evaluate-winner` | Komut bir kazanan bileşeninin önerilerini gold kazananlarla karşılaştırır: `selective_precision`, `auto_coverage`, `UNKNOWN` oranı, Brier, ECE ve yüksek güvenli yanlış karar sayısı. Komut bir oranı yalnız paydası en az 30 ise yazar ve %95 Wilson aralığı verir. Komut G3 hedefleriyle karşılaştırmayı yalnız kilitli test kümesinin tamamında ve en az bir `HOME` ya da `AWAY` önerisi taşıyan tahminlerle yapar. Komut `PASS` ya da `FAIL` yazmaz (ADR-0116). Depoda kazanan öneren bir bileşen yoktur, bu yüzden kimse bu komutla bir ölçüm yapmadı. |
 | `evaluate` | Komut ralli sınırı metriklerini ve %95 bootstrap güven aralığını hesaplar. Komut 30'dan az gold rallide oran yazmaz: Metin çıktısı yalnız ham sayıları verir ve `--json` çıktısı oran alanlarını `null` yazar. |
 | `agreement` | Komut iki anotatörün aynı videolara verdiği etiketleri karşılaştırır (B0). Komut ralli çiftlerinde sınır farkını ve aralık IoU değerini, kazanan tarafta ve servis tarafında uyum oranını ve Cohen's kappa değerini hesaplar. Komut 30'dan az karşılaştırılan çiftte oran ve kappa yazmaz. Komut `--out` seçeneğiyle uyuşmazlık listesini hakem için CSV olarak yazar. |
-| `check-result` | Komut bir videodaki rallileri maçın yayımlanmış resmi sonucuyla karşılaştırır: set başına ve maç toplamında ralli adedi, takım başına kazanılan ralli ve kazananların sırası. Komut `segment` çıktısını ya da sunucunun ralli listesini okur ve kişinin seçtiği kazananı analizörün önerisinden ayrı sayar. Komut etiket istemez, bu yüzden ralli sınırını ölçmez: Eşit bir adet sınırların doğru olduğunu kanıtlamaz. Komut oran yazmaz ve karşılaştırmadığı değerin nedenini söyler. |
+| `check-result` | Komut bir videodaki rallileri maçın yayımlanmış resmi sonucuyla karşılaştırır: set başına ve maç toplamında ralli adedi, takım başına kazanılan ralli ve kazananların sırası. Komut `segment` çıktısını ya da sunucunun ralli listesini okur ve kişinin seçtiği kazananı analizörün önerisinden ayrı sayar. Komut etiket istemez, bu yüzden ralli sınırını ölçmez: Eşit bir adet sınırların doğru olduğunu kanıtlamaz. İki televizyon maçındaki ilk ölçümde baseline üç sette resmi sayıya yakın adet verdi (37'ye karşı 32, 46'ya karşı 41, 40'a karşı 44) ve hiçbir insanın doğrulamadığı etiketlere göre o setlerde yalnız 1, 3 ve 2 ralli buldu (sınırlar 2.4'te). Komut tek başına bir analizin iyi olduğunu göstermez. Komut oran yazmaz ve karşılaştırmadığı değerin nedenini söyler. |
 | `check-scout` | Komut bir videodaki rallileri o maçın Data Volley dosyasıyla (`.dvw`) ralli ralli karşılaştırır: bulunan, kaçan, birleşen, bölünen ve fazla ralli adedi, bulunan rallilerin başlangıç hatası, kazanan ve servis tarafı. Dosya bu iş için video zamanı taşımalıdır. Dosya rallinin bittiği anı taşımaz, bu yüzden komut bitiş hatası vermez. Komut yalnız dosyanın 2 saniyeden çok yanlış olduğunu kanıtladığı bitişi fark sayar. Komut iki dosya arasındaki sabit bir kaymayı bildirir ve hiçbir zaman kendiliğinden uygulamaz. Komut oran yazmaz ve dosyadaki hiçbir adı tutmaz ya da göstermez. Geliştirici okuyucuyu açık lisanslı iki dosyada (213 ve 193 ralli) denedi. Kimse gerçek bir analizi böyle bir dosyayla karşılaştırmadı. |
 | `segment` | Komut hareket enerjisi baseline'ını bir videoda çalıştırır. Komut `ffmpeg` programının sonuna kadar çözemediği videoyu reddeder ve okuyabildiği bölüm için aralık yazmaz. |
 
@@ -286,6 +308,8 @@ Araştırma yöntemi: Oturum web aramasının özetlerini kullandı. Oturum `ult
 - Kaggle ve Colab ücretsiz kotaları arama özetinden gelir ve sağlayıcılar bu kotaları değiştirebilir.
 - Bölüm 2.7'deki sonraki servis kuralı ve bölüm 2.5'teki temas sırası kuralı bu belgenin mühendislik önerisidir. Kimse bu kuralları gerçek maçta ölçmedi. Amatör salonların çoğunda skor tabelasının kadraja girmediği bilgisi de bir varsayımdır.
 - Kimse hazır modellerin hiçbirini VolleyStat'ın kamera açısında ölçmedi. Arka çizgi açısında forma numarasının okunabilirliği (SP-04), topun görünürlüğü (SP-01, SP-02) ve skor tabelası olmayan videoda kazanan güveni (SP-03) açık sorulardır.
+- Bölüm 2.4'teki ilk ölçüm ve bölüm 3'teki ön deneme tek bir yayıncının iki maçına ve yapay zekânın yazdığı etiketlere dayanır. Bu etiketler bir insanın doğrulamasını bekler.
+- O iki videonun kamu malı işareti yükleyicinin kendi beyanıdır. Kimse bu beyanı ve görüntüdeki kişilerin iznini denetlemedi.
 - Bölüm 2'deki bütün eşikler (0,90, 0,95, 0,60, 0,80, 15 dakika, %80) V4 raporunun hedefleridir. Hiçbiri ölçüm sonucu değildir.
 - Karar setinde 8. sayıdaki yer değişimi ve ceza sayısı kuralları önceki bilgiden ve bir arama özetinden gelir. Oturum FIVB ve TVF kural kitabını açamadı. Ürün sahibi bu iki kuralı güncel kural kitabından doğrular.
 - Bölüm 2.3'teki görüş açısı sayıları bir geometri hesabıdır ve ölçüm değildir. Telefonun ana kamerasının 65–75 derece gördüğü bilgisi bir varsayımdır. Kimse geniş açı lensinin top ve oyuncu tespitine etkisini ölçmedi.
