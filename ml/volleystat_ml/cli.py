@@ -416,12 +416,17 @@ def _named(path: Path, read: Callable[[Path], Any]) -> Any:
 
 
 def _read_json(path: Path) -> Any:
+    return _parse_json(path, _named(path, splits.read_text))
+
+
+def _parse_json(path: Path, text: str, **options: Any) -> Any:
     try:
-        return json.loads(_named(path, splits.read_text))
+        return json.loads(text, **options)
     except json.JSONDecodeError as error:
         raise InputError(f"{path}: not valid JSON (line {error.lineno}, column {error.colno}): {error.msg}") from error
     except (ValueError, RecursionError) as error:
-        # A number with thousands of digits, or arrays nested deeper than the parser goes.
+        # A number with thousands of digits, arrays nested deeper than the parser goes, or a refusal
+        # by a hook in `options`.
         raise InputError(f"{path}: not usable JSON: {error}") from error
 
 
@@ -1214,6 +1219,23 @@ _LIST_VALUES = {
 _MOCK_REASON = "MOCK_DATA"
 
 
+def _read_json_once(path: Path) -> tuple[Any, dict[str, str]]:
+    """The document in a JSON file and the digest of the bytes it was read from. An input such as a
+    pipe can be read only once, and a second read could also find another file."""
+    def without_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        # json.loads keeps the last value of a key and drops the others without a word.
+        found: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in found:
+                raise ValueError(f"the key {key!r} is written more than once in one object")
+            found[key] = value
+        return found
+
+    data = path.read_bytes()
+    text = _named(path, lambda _: splits.decode_text(data))
+    return _parse_json(path, text, object_pairs_hook=without_repeats), {"file": str(path), "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def _is_server_list(document: Any) -> bool:
     if not isinstance(document, dict):
         return False
@@ -1229,25 +1251,49 @@ def _duration(path: Path, document: dict[str, Any], key: str) -> int | None:
     return value
 
 
-def _rallies_to_check(path: Path) -> tuple[list[official.Rally], int | None, dict[str, Any]]:
+def _printable(path: Path, name: str, value: Any) -> None:
+    if value is not None and not official.is_text(value):
+        raise InputError(f"{path}: {name} must be text of printable characters, found {value!r}")
+
+
+def _refuse_overlaps(path: Path, rallies: Sequence[official.Rally], numbers: Sequence[int]) -> None:
+    """One ball is in play at a time, so counted rallies share no time. The same rally listed twice
+    would fill the place of a missed one. `numbers` are the places of the rallies in the file."""
+    _, overlaps = labels.interval_problems([(rally.start_ms, rally.end_ms) for rally in rallies],
+                                           lambda index: f"rallies[{numbers[index]}]")
+    if overlaps:
+        raise InputError("\n".join(f"{path}: {problem}" for problem in overlaps))
+
+
+def _rallies_to_check(path: Path, document: Any) -> tuple[list[official.Rally], int | None, dict[str, Any]]:
     """Read the output of an analyzer or the rally list of the server. Returns the rallies that
     count, the duration of the video, and what the file says about where they come from."""
-    document = _read_json(path)
     if not _is_server_list(document):
         video_id, proposals, analyzer = _proposals_from_document(path, document)
         status = document.get("status")
-        return ([official.Rally(proposal.start_ms, proposal.end_ms, proposal.proposed_winner if proposal.automatic else None)
-                 for proposal in proposals], _duration(path, document, "durationMs"),
-                {"kind": "ANALYZER_OUTPUT", "videoId": video_id,
-                 "analyzer": None if analyzer is None else {"id": analyzer[0], "version": analyzer[1]},
-                 "analyzerStatus": status if isinstance(status, str) else None, "rallyListVersion": None,
-                 "ralliesInFile": len(proposals), "rejectedByPerson": 0, "madeByPerson": 0})
+        for name, value in (("videoId", video_id), ("the id of the analyzer", analyzer and analyzer[0]),
+                            ("the version of the analyzer", analyzer and analyzer[1]), ("status", status)):
+            _printable(path, name, value)
+        rallies = [official.Rally(proposal.start_ms, proposal.end_ms, proposal.proposed_winner if proposal.automatic else None)
+                   for proposal in proposals]
+        _refuse_overlaps(path, rallies, range(len(rallies)))
+        return rallies, _duration(path, document, "durationMs"), {
+            "kind": "ANALYZER_OUTPUT", "videoId": video_id,
+            "analyzer": None if analyzer is None else {"id": analyzer[0], "version": analyzer[1]},
+            "analyzerStatus": status, "rallyListVersion": None, "personWorkedOnList": False,
+            "ralliesInFile": len(proposals), "rejectedByPerson": 0, "madeByPerson": 0}
 
     version, listed, video_id = document.get("rallyListVersion"), document.get("rallies"), document.get("videoId")
     if not (_whole(version) and isinstance(listed, list)):
         raise InputError(f"{path}: expected an object with rallyListVersion and rallies[]; "
                          "save the whole answer of GET /v1/analyses/{jobId}/rallies")
-    rallies, rejected, made = [], 0, 0
+    _printable(path, "videoId", video_id)
+    if not listed:
+        # The server fails a run that finds no rally, and no correction empties a list. 0 rallies would
+        # be a finding about a video that no analyzer has looked at to its end.
+        raise InputError(f"{path}: the rally list is empty, so the analysis has not finished, has failed or was cancelled; "
+                         "GET /v1/analyses/{jobId} tells which")
+    rallies, numbers, rejected, made, touched = [], [], 0, 0, False
     for index, rally in enumerate(listed):
         where = f"{path}: rallies[{index}]"
         if not isinstance(rally, dict):
@@ -1266,16 +1312,21 @@ def _rallies_to_check(path: Path) -> tuple[list[official.Rally], int | None, dic
         reasons = rally.get("uncertaintyReasons")
         if isinstance(reasons, list) and _MOCK_REASON in reasons:
             raise InputError(f"{where} carries {_MOCK_REASON}, so the list comes from a mock analyzer; a mock result is not a measurement")
+        touched = touched or rally["status"] != "PROPOSED" or rally["origin"] == "USER"
         if rally["status"] == "REJECTED":
             rejected += 1
             continue
         made += rally["origin"] == "USER"
         proposed = rally["proposedWinner"] if rally["proposedWinner"] in winner.SIDES else None
         rallies.append(official.Rally(start, end, rally["winner"] or proposed, winner_from_person=rally["winner"] is not None))
+        numbers.append(index)
     _checked([(rally.start_ms, rally.end_ms) for rally in rallies], str(path))
+    _refuse_overlaps(path, rallies, numbers)
     return rallies, _duration(path, document, "videoDurationMs"), {
-        "kind": "SERVER_RALLY_LIST", "videoId": None if video_id is None else str(video_id), "analyzer": None,
-        "analyzerStatus": None, "rallyListVersion": version,
+        "kind": "SERVER_RALLY_LIST", "videoId": video_id, "analyzer": None, "analyzerStatus": None, "rallyListVersion": version,
+        # A moved or merged rally leaves no other trace than the version of the list, and a new rule for
+        # the match moves the version on as well (PUT /v1/matches/{id}/rules). None: the list does not tell.
+        "personWorkedOnList": True if touched else None if version else False,
         "ralliesInFile": len(listed), "rejectedByPerson": rejected, "madeByPerson": made}
 
 
@@ -1283,11 +1334,13 @@ def _check_result(args: argparse.Namespace) -> int:
     def refuse(problems: Sequence[str]) -> NoReturn:
         raise InputError("\n".join(f"{args.result}: {problem}" for problem in problems))
 
+    document, result_digest = _read_json_once(args.result)
     try:
-        result = official.read_result(_read_json(args.result))
+        result = official.read_result(document)
     except official.ResultError as error:
         refuse(error.problems)
-    rallies, duration_ms, prediction = _rallies_to_check(args.pred)
+    document, pred_digest = _read_json_once(args.pred)
+    rallies, duration_ms, prediction = _rallies_to_check(args.pred, document)
     if prediction["videoId"] is not None and prediction["videoId"] != result.video_id:
         raise InputError(f"{args.pred}: is about video '{prediction['videoId']}', but {args.result} describes video '{result.video_id}'")
     if duration_ms is not None:
@@ -1310,7 +1363,7 @@ def _check_result(args: argparse.Namespace) -> int:
             "rules": {"setsToWin": rules.sets_to_win, "setTarget": rules.set_target, "decidingSetTarget": rules.deciding_set_target},
             "prediction": prediction,
             **check.to_dict(),
-            "inputs": {"result": _file_digests([args.result])[0], "pred": _file_digests([args.pred])[0]},
+            "inputs": {"result": result_digest, "pred": pred_digest},
         }, indent=2))
         return EXIT_OK if check.agrees else EXIT_FOUND
 
@@ -1331,10 +1384,12 @@ def _check_result(args: argparse.Namespace) -> int:
             print("  the list names no video, so this command can not tell whether it belongs to this match")
         print(f"rallies counted: {len(rallies)} of the {prediction['ralliesInFile']} in the list; "
               f"{prediction['rejectedByPerson']} rejected by a person and left out, {prediction['madeByPerson']} made by a person")
-        # Every winner decision and every correction moves the version on.
-        if prediction["rallyListVersion"] or from_person or prediction["rejectedByPerson"] or prediction["madeByPerson"]:
+        if prediction["personWorkedOnList"]:
             print("  a person worked on this list, and it does not say which rallies were moved or merged: "
                   "its counts describe the list, not the analyzer alone")
+        elif prediction["personWorkedOnList"] is None:
+            print("  the version of this list moved on after the analysis, and the list does not say why: a person may have moved "
+                  "or merged rallies, taken an answer back, or changed only the rule of the match")
     print(f"winners: {from_person} from a person, {len(rallies) - from_person - unknown} from the analyzer, {unknown} unknown")
     if from_person:
         print("  where the winners of a person agree, that says nothing about the analyzer")
@@ -1347,9 +1402,15 @@ def _check_result(args: argparse.Namespace) -> int:
             print(f"{title}: not compared, {entry.not_compared}")
         else:
             _print_comparison(title, entry.comparison)
+        if entry.closest_outside is not None:
+            rally, distance_ms, before = entry.closest_outside
+            print(f"  the closest rally outside the sets runs from {rally.start_ms} to {rally.end_ms} ms; its middle lies "
+                  f"{distance_ms} ms {'before the start' if before else 'after the end'} of this set")
     if check.outside is not None:
         compared = "every set" if check.whole is not None else "the compared sets"
         print(f"rallies outside {compared}: {check.outside}")
+        if check.outside_meaning is not None:
+            print(f"  {check.outside_meaning}")
     if check.whole is None:
         print(f"whole match: not compared, {check.whole_not_compared}")
     else:

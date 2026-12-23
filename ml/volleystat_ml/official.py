@@ -7,15 +7,20 @@ gold labels, and every result here says how much:
 
 - Fewer rallies than points: at least that many rallies were missed or merged. The one other
   cause is a point that the referee gave without a rally (a penalty).
-- More rallies than points: at least that many rallies are extra, split or replayed. A replayed
-  rally is a legal rally that gives no point.
+- More rallies than points: at least that many rallies are extra, split or replayed, or show play
+  that the official result does not describe, such as a golden set. A replayed rally is a legal
+  rally that gives no point.
 - As many rallies as points: the count agrees. A missed and an extra rally can still cancel each
   other, and nothing says that a rally starts or ends in the right place.
 
-A rally belongs to the set whose interval holds its middle. Winners are compared only where every
-counted rally has one, and the order only where the two sequences have the same length: sequences
-of different length are never aligned by guessing. What was not compared is None with a reason,
-never 0.
+A rally belongs to the set whose interval holds its middle. The interval was noted by hand and the
+boundaries of a rally can be off, so a rally near a border can be counted outside its own set. A
+set that lacks a rally therefore proves a missed one only when no rally was counted elsewhere, and
+what the whole match proves comes from its own count alone.
+
+Winners are compared only where every counted rally has one, and the order only where the two
+sequences have the same length: sequences of different length are never aligned by guessing. What
+was not compared is None with a reason, never 0.
 
 No ratio is computed at any sample size. "45/48 winners are the official ones" is a count over
 sequences that were laid side by side by position, and a missed and an extra rally between two
@@ -29,7 +34,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Iterator, Mapping, NamedTuple, Sequence
 from urllib.parse import urlsplit
 
@@ -39,6 +44,11 @@ SCHEMA_FILE = "OFFICIAL_RESULT_V1.json"
 HOME, AWAY = SIDES = winner.SIDES
 LETTERS = {"H": HOME, "A": AWAY}
 WIN_BY = 2
+# A set takes far longer than this, even in a video without its pauses. An interval that was noted in
+# seconds instead of milliseconds is a thousand times too short and falls below it.
+MIN_MS_PER_POINT = 1_000
+# The source is a web address, and the web opened to the public in 1991.
+FIRST_READING_DAY = date(1991, 1, 1)
 
 
 class ResultError(Exception):
@@ -81,6 +91,10 @@ class OfficialSet(NamedTuple):
     # First serve and last ball on the timeline of the video, or None: nobody noted them.
     interval: tuple[int, int] | None
 
+    @property
+    def total(self) -> int:
+        return self.home + self.away
+
 
 @dataclass(frozen=True)
 class OfficialResult:
@@ -97,11 +111,17 @@ class OfficialResult:
         return home, len(self.sets) - home
 
 
-def read_result(document: Any) -> OfficialResult:
+def is_text(value: Any) -> bool:
+    """Whether a value of a file can be printed as it is: a line break in it would forge a line of
+    the output, and half of a surrogate pair can not be printed at all."""
+    return isinstance(value, str) and value.isprintable()
+
+
+def read_result(document: Any, *, today: date | None = None) -> OfficialResult:
     """The official result in a parsed JSON file. Raises ResultError with every problem found."""
     problems = labels.structure_problems(document, labels.load_schema(SCHEMA_FILE)) + list(_fractions(document, "$"))
     # The rules below read values of the right type only.
-    problems = problems or _rule_problems(document)
+    problems = problems or _rule_problems(document, today or date.today())
     if problems:
         raise ResultError(problems)
     return OfficialResult(
@@ -126,15 +146,17 @@ def _fractions(value: Any, path: str) -> Iterator[str]:
         yield f"{path}: must be written as a whole number, found {value}"
     elif isinstance(value, dict):
         for key, child in value.items():
-            yield from _fractions(child, f"{path}.{key}")
+            yield from _fractions(child, f"{path}.{key if is_text(key) else repr(key)}")
     elif isinstance(value, list):
         for index, child in enumerate(value):
             yield from _fractions(child, f"{path}[{index}]")
 
 
-def _rule_problems(document: Mapping[str, Any]) -> list[str]:
+def _rule_problems(document: Mapping[str, Any], today: date) -> list[str]:
     rules, sets = _rules(document), document["sets"]
-    problems = _source_problems(document["source"])
+    problems = [] if is_text(document["videoId"]) else [
+        f"$.videoId: must hold printable characters only, found {document['videoId']!r}"]
+    problems += _source_problems(document["source"], today)
     won = {HOME: 0, AWAY: 0}
     decided: tuple[str, int] | None = None  # the winner of the match and the set that decided it
     every_set_final = True
@@ -169,6 +191,9 @@ def _rule_problems(document: Mapping[str, Any]) -> list[str]:
                 if previous is not None and start < previous[0]:
                     problems.append(f"{where}: startMs ({start}) is before endMs ({previous[0]}) of $.sets[{previous[1]}]; "
                                     "the sets must be in playing order and must not overlap")
+                if end - start < MIN_MS_PER_POINT * (home + away):
+                    problems.append(f"{where}: startMs ({start}) and endMs ({end}) leave {end - start} ms for {home + away} points, "
+                                    f"less than {MIN_MS_PER_POINT} ms for each; were they written in seconds?")
                 previous = end, index
     if decided is None and every_set_final:
         problems.append(f"$.sets: nobody won the match: HOME has {won[HOME]} and AWAY {won[AWAY]} of the "
@@ -179,23 +204,27 @@ def _rule_problems(document: Mapping[str, Any]) -> list[str]:
     return problems
 
 
-def _source_problems(source: Mapping[str, str]) -> list[str]:
+def _source_problems(source: Mapping[str, str], today: date) -> list[str]:
     problems = []
     url, day = source["url"], source["retrievedOn"]
     try:
         parts = urlsplit(url)
-        usable = parts.scheme in ("http", "https") and bool(parts.hostname) and url.isprintable() and " " not in url
+        usable = parts.scheme in ("http", "https") and bool(parts.hostname) and is_text(url) and " " not in url
     except ValueError:
         usable = False
     if not usable:
         problems.append(f"$.source.url: must be the http or https address where the score was read, found {url!r}")
     try:
         # fromisoformat alone also takes 20261120 and week dates.
-        real = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) is not None and bool(date.fromisoformat(day))
+        read_on = date.fromisoformat(day) if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) else None
     except ValueError:
-        real = False
-    if not real:
+        read_on = None
+    if read_on is None:
         problems.append(f"$.source.retrievedOn: must be a date written YYYY-MM-DD, found {day!r}")
+    # In another time zone it can be tomorrow already.
+    elif not FIRST_READING_DAY <= read_on <= today + timedelta(days=1):
+        problems.append(f"$.source.retrievedOn: must be the day on which the score was read, found {day}, "
+                        f"which is {'in the future' if read_on > today else 'before the web was public'}")
     return problems
 
 
@@ -303,10 +332,21 @@ def _comparison_dict(comparison: Comparison) -> dict[str, Any]:
     }
 
 
+class Stray(NamedTuple):
+    """A rally whose middle lies outside every set interval, seen from one set."""
+    rally: Rally
+    # From the middle of the rally to the nearer end of the interval, rounded up.
+    distance_ms: int
+    before: bool
+
+
 class SetCheck(NamedTuple):
     official: OfficialSet
     comparison: Comparison | None
     not_compared: str | None
+    # Of the rallies outside every set, the one closest to this set. Named only when this set has
+    # fewer rallies than points, because that rally may be one of the rallies it lacks.
+    closest_outside: Stray | None = None
 
 
 @dataclass(frozen=True)
@@ -327,6 +367,14 @@ class Check:
     def agrees(self) -> bool:
         return all(self.checks().values())
 
+    @property
+    def outside_meaning(self) -> str | None:
+        """What the rallies outside the sets are, or None when there is none or the sets were not compared."""
+        if not self.outside:
+            return None
+        return (("the official result does not describe them" if self.whole is not None else "they were not compared")
+                + f"; one that lies near a set can still belong to it {_BORDER}")
+
     def to_dict(self) -> dict[str, Any]:
         """The same facts as the text output. What was not compared is null, with the reason beside it."""
         def filled(home: int, away: int, comparison: Comparison | None, reason: str | None) -> dict[str, Any]:
@@ -338,43 +386,68 @@ class Check:
         return {
             "agrees": self.agrees,
             "differences": [name for name, agrees in self.checks().items() if not agrees],
-            "sets": [{"set": entry.official.number, **filled(entry.official.home, entry.official.away,
-                                                             entry.comparison, entry.not_compared)} for entry in self.sets],
+            "sets": [{"set": entry.official.number,
+                      **filled(entry.official.home, entry.official.away, entry.comparison, entry.not_compared),
+                      "closestRallyOutside": None if entry.closest_outside is None else {
+                          "startMs": entry.closest_outside.rally.start_ms, "endMs": entry.closest_outside.rally.end_ms,
+                          "middleBeforeSet": entry.closest_outside.before, "distanceMs": entry.closest_outside.distance_ms}}
+                     for entry in self.sets],
             "ralliesOutsideSets": self.outside,
+            "ralliesOutsideSetsMeaning": self.outside_meaning,
             "wholeMatch": filled(home, away, self.whole, self.whole_not_compared),
         }
 
 
 def compare(result: OfficialResult, rallies: Sequence[Rally]) -> Check:
-    """Compare the counted rallies of one video with the official result.
+    """Compare the counted rallies of one video with the official result. No two of them may share time.
 
     The sets are compared one by one when each has an interval, and the whole match always. When
     the video does not hold the whole match, only the sets with an interval are compared.
     """
     ordered = sorted(rallies, key=lambda rally: (rally.start_ms, rally.end_ms))
+    total = len(ordered) - sum(entry.total for entry in result.sets)
     without = [entry.number for entry in result.sets if entry.interval is None]
     if result.video_holds_whole_match and without:
         reason = f"the sets are compared only when each has an interval, and there is none for set(s) {', '.join(map(str, without))}"
+        meaning = _match_meaning(total, other_play=True) + "; without the sets, errors in different sets can cancel each other too"
         return Check(tuple(SetCheck(entry, None, reason) for entry in result.sets), None,
-                     _compare_group(result.sets, ordered,
-                                    others="without the sets, errors in different sets can cancel each other too"), None)
+                     _compare_group(result.sets, ordered, meaning), None)
 
     groups: dict[int, list[Rally]] = {entry.number: [] for entry in result.sets if entry.interval is not None}
     outside = []
     for rally in ordered:
         number = _set_of(rally, result.sets)
         (outside if number is None else groups[number]).append(rally)
-    sets = tuple(
-        SetCheck(entry, None, "the set has no interval, and the video does not hold the whole match")
-        if entry.interval is None else SetCheck(entry, _compare_group([entry], groups[entry.number]), None)
-        for entry in result.sets)
+    differences = {entry.number: len(groups[entry.number]) - entry.total for entry in result.sets if entry.interval is not None}
+
+    def check_set(entry: OfficialSet) -> SetCheck:
+        if entry.interval is None:
+            return SetCheck(entry, None, "the set has no interval, and the video does not hold the whole match")
+        difference = differences[entry.number]
+        # A rally that this set lacks may be one that was counted elsewhere, and a rally that it
+        # has too many may be one that another set lacks.
+        displaced = (bool(outside) or any(other > 0 for other in differences.values()) if difference < 0
+                     else bool(without) or any(other < 0 for other in differences.values()))
+        return SetCheck(entry, _compare_group([entry], groups[entry.number], _set_meaning(difference, displaced)), None,
+                        _closest(entry.interval, outside) if difference < 0 else None)
+
+    sets = tuple(map(check_set, result.sets))
     if not result.video_holds_whole_match:
         return Check(sets, len(outside), None, "the result file states that the video does not hold the whole match")
-    # The sets prove more than the totals do: what one set lacks, a surplus elsewhere can not make up for.
-    differences = [entry.comparison.difference for entry in sets]
-    return Check(sets, len(outside), _compare_group(
-        result.sets, ordered, missing=sum(max(0, -difference) for difference in differences),
-        surplus=sum(max(0, difference) for difference in differences) + len(outside)), None)
+    sets_differ = any(differences.values())
+    meaning = _match_meaning(total, other_play=bool(outside)) + (
+        "; the counts of the single sets differ" if sets_differ and not total else "")
+    return Check(sets, len(outside), _compare_group(result.sets, ordered, meaning, sets_differ=sets_differ), None)
+
+
+def _closest(interval: tuple[int, int], outside: Sequence[Rally]) -> Stray | None:
+    def seen(rally: Rally) -> Stray:
+        # Twice each value, as in _set_of.
+        middle, start, end = rally.start_ms + rally.end_ms, 2 * interval[0], 2 * interval[1]
+        before = middle < start
+        return Stray(rally, ((start - middle if before else middle - end) + 1) // 2, before)
+
+    return min(map(seen, outside), key=lambda stray: stray.distance_ms, default=None)
 
 
 def _set_of(rally: Rally, sets: Sequence[OfficialSet]) -> int | None:
@@ -386,14 +459,11 @@ def _set_of(rally: Rally, sets: Sequence[OfficialSet]) -> int | None:
     return None
 
 
-def _compare_group(sets: Sequence[OfficialSet], rallies: Sequence[Rally], *, missing: int = 0, surplus: int = 0,
-                   others: str | None = None) -> Comparison:
-    """Compare rallies in time order with the points of one or more sets. `missing` and `surplus`
-    are what the single sets already proved about the same rallies. `others` is added to what the
-    count proves."""
+def _compare_group(sets: Sequence[OfficialSet], rallies: Sequence[Rally], meaning: str, *, sets_differ: bool = False) -> Comparison:
+    """Compare rallies in time order with the points of one or more sets. `meaning` says what the
+    count proves. `sets_differ`: the single sets of this group do not have a rally for each point."""
     home, away = sum(entry.home for entry in sets), sum(entry.away for entry in sets)
     count, points = len(rallies), home + away
-    missing, surplus = max(missing, points - count), max(surplus, count - points)
     unknown = sum(rally.winner is None for rally in rallies)
     # "Every rally has a winner" is also true of no rally at all, which would report 0 won rallies as a finding.
     winners_reason = ("there is no rally" if not rallies
@@ -407,24 +477,42 @@ def _compare_group(sets: Sequence[OfficialSet], rallies: Sequence[Rally], *, mis
         order_reason = winners_reason
     elif count != points:
         order_reason = f"{points} points and {count} rallies: sequences of different length are not aligned"
-    elif missing or surplus:
-        order_reason = "the counts differ inside the sets, so the two sequences do not line up"
+    elif sets_differ:
+        order_reason = "the counts differ inside the sets, so the two sequences may not line up"
     return Comparison(
-        home, away, count, _meaning(missing, surplus) + (f"; {others}" if others else ""),
+        home, away, count, meaning,
         None if winners_reason else tuple(sum(rally.winner == side for rally in rallies) for side in SIDES), winners_reason,
         None if order_reason else _order("".join(entry.points for entry in sets), rallies), order_reason)
 
 
-def _meaning(missing: int, surplus: int) -> str:
-    proven = []
-    if missing:
-        proven.append(f"at least {missing} {'rally was' if missing == 1 else 'rallies were'} missed or merged, unless the "
-                      "referee gave a point without a rally (a penalty)")
-    if surplus:
-        proven.append(f"at least {surplus} {'rally is' if surplus == 1 else 'rallies are'} extra, split or replayed "
-                      "(a replayed rally is a legal rally that gives no point)")
-    return "; ".join(proven) or ("the count agrees; a missed and an extra rally can still cancel each other, and the "
-                                 "boundaries were not checked")
+_BORDER = "(the noted interval or the boundary of a rally can be off)"
+_PENALTY = "unless the referee gave a point without a rally (a penalty)"
+_REPLAYED = "(a replayed rally is a legal rally that gives no point)"
+_COUNT_AGREES = "the count agrees; a missed and an extra rally can still cancel each other, and the boundaries were not checked"
+
+
+def _rallies(count: int, one: str, more: str) -> str:
+    return f"at least {count} {f'rally {one}' if count == 1 else f'rallies {more}'}"
+
+
+def _set_meaning(difference: int, displaced: bool) -> str:
+    """What the count of one set proves. `displaced`: a rally that this set lacks may have been counted
+    elsewhere, or one that it has too many may belong to another set."""
+    if difference < 0:
+        where = f"missed, merged or counted outside this set {_BORDER}" if displaced else "missed or merged"
+        return f"{_rallies(-difference, 'was', 'were')} {where}, {_PENALTY}"
+    if difference > 0:
+        other = f", or {'belongs' if difference == 1 else 'belong'} to another set {_BORDER}" if displaced else ""
+        return f"{_rallies(difference, 'is', 'are')} extra, split or replayed {_REPLAYED}{other}"
+    return _COUNT_AGREES
+
+
+def _match_meaning(difference: int, other_play: bool) -> str:
+    """What the count of the whole match proves. `other_play`: the video may show play outside the sets."""
+    if difference > 0 and other_play:
+        return (f"{_set_meaning(difference, False)}, or {'shows' if difference == 1 else 'show'} play that the official result "
+                "does not describe, such as a golden set")
+    return _set_meaning(difference, False)
 
 
 def _order(points: str, rallies: Sequence[Rally]) -> Order:

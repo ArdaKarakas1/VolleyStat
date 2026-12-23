@@ -2,6 +2,7 @@
 import importlib
 import random
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -214,6 +215,26 @@ def test_half_an_interval_and_an_empty_one_are_refused(change, message):
     assert problems(document) == [f"$.sets[0]: {message}"]
 
 
+def test_each_set_is_held_against_the_one_before_it():
+    # Set 2 is noted before set 1. Set 3 follows set 2, so one line is enough although it also lies before the end of set 1.
+    document = result((25, 20), (25, 20), (25, 20), intervals=True)
+    document["sets"][1].update(startMs=0, endMs=900_000)
+    document["sets"][2].update(startMs=950_000, endMs=1_890_000)
+    assert problems(document) == ["$.sets[1]: startMs (0) is before endMs (1900000) of $.sets[0]; "
+                                  "the sets must be in playing order and must not overlap"]
+
+
+def test_an_interval_that_was_noted_in_seconds_is_refused():
+    document = result((25, 20), (25, 20), (25, 20), intervals=True)
+    document["sets"][0].update(startMs=312, endMs=1_638)
+    assert problems(document) == ["$.sets[0]: startMs (312) and endMs (1638) leave 1326 ms for 45 points, less than 1000 ms for each; "
+                                  "were they written in seconds?"]
+    document["sets"][0].update(startMs=0, endMs=45_000)
+    assert read_result(document).sets[0].interval == (0, 45_000)
+    document["sets"][0]["endMs"] = 44_999
+    assert len(problems(document)) == 1
+
+
 @pytest.mark.parametrize("url", ["", "example.org/match/1", "ftp://example.org/1", "https://", "https:///match", "a friend told me",
                                  "https://example.org/a b", "https://example.org/a\nb", "https://[1", "https://example.org/\ud800"])
 def test_a_source_without_a_web_address_is_refused(url):
@@ -225,6 +246,25 @@ def test_a_source_without_a_web_address_is_refused(url):
 def test_a_retrieval_day_that_is_no_date_is_refused(day):
     assert problems(result((25, 20), (25, 20), (25, 20), source={**SOURCE, "retrievedOn": day})) == [
         f"$.source.retrievedOn: must be a date written YYYY-MM-DD, found {day!r}"]
+
+
+@pytest.mark.parametrize("day, message", [
+    ("2026-12-22", "which is in the future"), ("2099-01-01", "which is in the future"),
+    ("0001-01-01", "which is before the web was public"), ("1990-12-31", "which is before the web was public"),
+])
+def test_a_day_on_which_nobody_can_have_read_the_score_is_refused(day, message):
+    document = result((25, 20), (25, 20), (25, 20), source={**SOURCE, "retrievedOn": day})
+    with pytest.raises(ResultError) as refused:
+        read_result(document, today=date(2026, 12, 20))
+    assert refused.value.problems == [f"$.source.retrievedOn: must be the day on which the score was read, found {day}, {message}"]
+
+
+def test_a_score_read_today_or_in_a_time_zone_where_it_is_tomorrow_is_accepted():
+    for day in ("1991-01-01", "2026-12-20", "2026-12-21"):
+        document = result((25, 20), (25, 20), (25, 20), source={**SOURCE, "retrievedOn": day})
+        assert read_result(document, today=date(2026, 12, 20)).retrieved_on == day
+    # Without a day the clock of the computer counts.
+    assert "in the future" in problems(result((25, 20), (25, 20), (25, 20), source={**SOURCE, "retrievedOn": "9999-12-31"}))[0]
 
 
 # --- structure ---------------------------------------------------------------------------
@@ -249,11 +289,19 @@ def test_unknown_keys_are_refused_at_every_level():
 @pytest.mark.parametrize("value, message", [
     (True, "expected integer, found boolean"), (25.5, "expected integer, found number"), ("25", "expected integer, found string"),
     (25.0, "must be written as a whole number, found 25.0"), (None, "expected integer, found null"), (-1, "must be at least 0, found -1"),
+    (1000, "must be at most 999, found 1000"),
 ])
 def test_a_score_is_a_whole_number(value, message):
     document = result((25, 20), (25, 20), (25, 20))
     document["sets"][0]["home"] = value
     assert problems(document) == [f"$.sets[0].home: {message}"]
+
+
+def test_scores_whose_difference_python_can_not_print_are_refused():
+    # 4300 digits are the longest number that Python turns into text, and the sum of the two has 4301.
+    huge = 9 * 10**4299
+    found = problems(result((huge + 2, huge), (25, 20), (25, 20)))
+    assert [problem.partition(", ")[0] for problem in found] == [f"$.sets[0].{side}: must be at most 999" for side in ("home", "away")]
 
 
 @pytest.mark.parametrize("place, key", [("rules", "setsToWin"), ("rules", "setTarget"), ("rules", "decidingSetTarget"),
@@ -271,9 +319,20 @@ def test_no_other_number_may_be_a_boolean_or_a_float(place, key, value):
     ({"videoHoldsWholeMatch": None}, "$.videoHoldsWholeMatch: expected boolean, found null"),
     ({"rules": {"setsToWin": 0}}, "$.rules.setsToWin: must be at least 1, found 0"),
     ({"rules": None}, "$.rules: expected object, found null"),
+    ({"videoId": "V1\nresult: no difference"}, r"$.videoId: must hold printable characters only, found 'V1\nresult: no difference'"),
+    ({"videoId": "\ud800"}, r"$.videoId: must hold printable characters only, found '\ud800'"),
 ])
 def test_the_remaining_fields_are_checked(change, message):
     assert problems(result((25, 20), (25, 20), (25, 20), **change)) == [message]
+
+
+def test_a_line_break_in_the_name_of_an_unknown_field_does_not_break_the_line():
+    assert problems(result((25, 20), (25, 20), (25, 20), **{"a\nb": 25.0})) == [
+        r"$: unknown field 'a\nb'", r"$.'a\nb': must be written as a whole number, found 25.0"]
+
+
+def test_a_video_id_may_hold_letters_of_any_alphabet():
+    assert read_result(result((25, 20), (25, 20), (25, 20), videoId="Maç 1 (İzmir)")).video_id == "Maç 1 (İzmir)"
 
 
 def test_the_schema_is_packaged_and_says_that_it_is_ours():
@@ -308,8 +367,11 @@ def small(points=True, intervals=True, **fields):
     return read_result(result((3, 1), (3, 0), points=points, intervals=intervals, rules=SMALL, **fields))
 
 
-def meaning_of(missing=0, surplus=0):
-    return official._meaning(missing, surplus)
+AGREES = "the count agrees; a missed and an extra rally can still cancel each other, and the boundaries were not checked"
+PENALTY = "unless the referee gave a point without a rally (a penalty)"
+REPLAYED = "extra, split or replayed (a replayed rally is a legal rally that gives no point)"
+BORDER = "(the noted interval or the boundary of a rally can be off)"
+OTHER_PLAY = "play that the official result does not describe, such as a golden set"
 
 
 def test_everything_agrees_when_each_point_has_its_rally():
@@ -323,8 +385,8 @@ def test_everything_agrees_when_each_point_has_its_rally():
     assert (whole.order.agree, whole.order.compared, whole.order.first_difference) == (7, 7, None)
     # An agreeing count is never called proof.
     for comparison in (first, whole):
-        assert comparison.meaning == ("the count agrees; a missed and an extra rally can still cancel each other, and the "
-                                      "boundaries were not checked")
+        assert comparison.meaning == AGREES
+    assert check.outside_meaning is None and {entry.closest_outside for entry in check.sets} == {None}
 
 
 def test_fewer_rallies_than_points_prove_a_lower_bound_of_missed_or_merged_rallies():
@@ -333,7 +395,8 @@ def test_fewer_rallies_than_points_prove_a_lower_bound_of_missed_or_merged_ralli
     assert check.sets[0].comparison.meaning == ("at least 2 rallies were missed or merged, unless the referee gave a point "
                                                 "without a rally (a penalty)")
     assert check.sets[1].comparison.meaning.startswith("at least 1 rally was missed or merged")
-    assert check.whole.difference == -3 and check.whole.meaning.startswith("at least 3 rallies were missed or merged")
+    assert check.sets[0].closest_outside is None
+    assert check.whole.difference == -3 and check.whole.meaning == f"at least 3 rallies were missed or merged, {PENALTY}"
     assert not check.agrees
 
 
@@ -343,16 +406,22 @@ def test_more_rallies_than_points_can_be_replayed_rallies():
     assert check.sets[0].comparison.meaning == ("at least 2 rallies are extra, split or replayed (a replayed rally is a legal "
                                                 "rally that gives no point)")
     assert check.sets[1].comparison.meaning.startswith("at least 1 rally is extra, split or replayed")
-    assert check.whole.meaning.startswith("at least 3 rallies are extra")
+    # Every rally lies in a set, so none of them shows other play.
+    assert check.whole.meaning == f"at least 3 rallies are {REPLAYED}"
 
 
 def test_sets_that_differ_are_not_hidden_by_equal_totals():
     check = compare(small(), rallies("AHH") + rallies("HHHH", 2_000_000))
+    # One rally may have been counted in the wrong set, so neither set proves a missed or an extra one.
+    assert [entry.comparison.meaning for entry in check.sets] == [
+        f"at least 1 rally was missed, merged or counted outside this set {BORDER}, {PENALTY}",
+        f"at least 1 rally is {REPLAYED}, or belongs to another set {BORDER}"]
+    more = compare(small(), rallies("AHH") + rallies("HHHHH", 2_000_000)).sets[1].comparison.meaning
+    assert more == f"at least 2 rallies are {REPLAYED}, or belong to another set {BORDER}"
     assert check.whole.difference == 0 and check.checks()["whole match count"]
-    assert check.whole.meaning == meaning_of(1, 1)
-    assert "at least 1 rally was missed or merged" in check.whole.meaning and "at least 1 rally is extra" in check.whole.meaning
+    assert check.whole.meaning == f"{AGREES}; the counts of the single sets differ"
     assert check.whole.order is None
-    assert check.whole.order_not_compared == "the counts differ inside the sets, so the two sequences do not line up"
+    assert check.whole.order_not_compared == "the counts differ inside the sets, so the two sequences may not line up"
     assert not check.agrees
 
 
@@ -393,19 +462,88 @@ def test_a_rally_whose_middle_two_touching_sets_share_counts_once():
     assert [entry.comparison.rallies for entry in check.sets] == [1, 0] and check.outside == 0
 
 
-def test_rallies_outside_the_sets_are_counted_apart_and_are_extra_in_the_whole_match():
+def test_rallies_outside_the_sets_are_counted_apart_and_may_show_other_play():
     check = compare(small(), rallies("AHHH") + rallies("HHH", 2_000_000) + rallies("HH", 100_000))
     assert all(not entry.comparison.difference for entry in check.sets)
     assert check.outside == 2 and check.whole.difference == 2
-    assert check.whole.meaning == meaning_of(surplus=2)
+    assert check.whole.meaning == f"at least 2 rallies are {REPLAYED}, or show {OTHER_PLAY}"
+    assert check.outside_meaning == ("the official result does not describe them; one that lies near a set can still belong to it "
+                                     + BORDER)
     assert not check.agrees and [name for name, agrees in check.checks().items() if not agrees] == [
         "whole match count", "whole match winners per side"]
 
 
-def test_a_rally_outside_the_sets_does_not_make_up_for_a_missed_one():
+def test_a_rally_outside_the_sets_does_not_settle_whether_one_was_missed():
     check = compare(small(), rallies("AHH") + rallies("HHH", 2_000_000) + rallies("H", 100_000))
-    assert (check.outside, check.whole.difference, check.whole.meaning) == (1, 0, meaning_of(1, 1))
+    assert (check.outside, check.whole.difference) == (1, 0)
+    assert check.whole.meaning == f"{AGREES}; the counts of the single sets differ"
+    assert check.sets[0].comparison.meaning == f"at least 1 rally was missed, merged or counted outside this set {BORDER}, {PENALTY}"
+    # Its middle is at 103000 ms, 897000 ms before set 1. Set 2 lacks no rally, so none is named there.
+    assert check.sets[0].closest_outside == official.Stray(Rally(100_000, 106_000, "HOME"), 897_000, True)
+    assert check.sets[1].closest_outside is None
     assert not check.agrees
+
+
+def test_a_long_tail_after_set_point_is_no_proof_of_a_missed_and_an_extra_rally():
+    # The motion of the last rally of set 1 goes on after the last ball, so its middle lies 1000 ms after the set.
+    document = result((3, 0), (3, 0), points=True, intervals=True, rules=SMALL)
+    document["sets"][0].update(startMs=10_000, endMs=60_000)
+    document["sets"][1].update(startMs=100_000, endMs=150_000)
+    spans = [(10_000, 16_000), (30_000, 36_000), (54_000, 68_000), (100_000, 106_000), (120_000, 126_000), (140_000, 146_000)]
+    check = compare(read_result(document), [Rally(*span, "HOME") for span in spans])
+    assert [entry.comparison.difference for entry in check.sets] == [-1, 0] and check.outside == 1
+    assert check.sets[0].comparison.meaning == f"at least 1 rally was missed, merged or counted outside this set {BORDER}, {PENALTY}"
+    assert check.sets[0].closest_outside == official.Stray(Rally(54_000, 68_000, "HOME"), 1_000, False)
+    assert check.whole.meaning == f"{AGREES}; the counts of the single sets differ"
+    assert "at least" not in check.whole.meaning
+
+
+def test_a_short_set_names_the_rally_outside_that_lies_closest_to_it():
+    # Set 1 ends at 1900000 and set 2 starts at 2000000. A middle can lie half a millisecond off, which is rounded up.
+    near_first, near_second = Rally(1_900_000, 1_900_001), Rally(1_980_000, 1_990_000)
+    check = compare(small(), [Rally(0, 100), near_second, near_first, Rally(2_950_000, 2_960_000)])
+    assert [entry.closest_outside for entry in check.sets] == [(near_first, 1, False), (near_second, 15_000, True)]
+
+
+@pytest.mark.parametrize("missed, extra, before", [(0, 0, 0), (1, 0, 0), (0, 2, 0), (2, 1, 0), (0, 0, 1), (1, 0, 2), (0, 1, 2), (2, 2, 1)])
+def test_the_whole_match_never_proves_more_than_what_happened(missed, extra, before):
+    """`before` rallies of set 2 lie before the noted start of that set, `missed` ones are not in the list and `extra` ones are no rally."""
+    listed = rallies("AHHH")[missed:] + rallies("HHH", 2_000_000 - 9_000 * before) + rallies("H" * extra, 1_500_000)
+    whole = compare(small(), listed).whole
+    proven_missed, proven_extra = max(0, missed - extra), max(0, extra - missed)
+    assert whole.difference == proven_extra - proven_missed
+    proven = proven_missed or proven_extra
+    assert whole.meaning.startswith(f"at least {proven} " if proven else AGREES)
+    assert ("missed or merged" in whole.meaning, "replayed" in whole.meaning) == (bool(proven_missed), bool(proven_extra))
+
+
+def test_a_set_with_too_many_rallies_beside_a_set_that_was_not_compared_may_hold_its_rallies():
+    document = result((3, 1), (3, 0), intervals=True, rules=SMALL, videoHoldsWholeMatch=False)
+    document["sets"][0].update(startMs=None, endMs=None)
+    check = compare(read_result(document), rallies("HHHH", 2_000_000))
+    assert check.sets[1].comparison.meaning == f"at least 1 rally is {REPLAYED}, or belongs to another set {BORDER}"
+
+
+def test_a_golden_set_is_play_that_the_official_result_does_not_describe():
+    # Set 1 and set 2 are found completely, and three rallies of a golden set follow.
+    listed = rallies("AHHH") + rallies("HHH", 2_000_000) + rallies("AAA", 3_000_000)
+    whole = compare(small(), listed).whole
+    assert (whole.difference, whole.meaning) == (3, f"at least 3 rallies are {REPLAYED}, or show {OTHER_PLAY}")
+    assert compare(small(), listed[:-2]).whole.meaning == f"at least 1 rally is {REPLAYED}, or shows {OTHER_PLAY}"
+    # Without intervals nothing tells where the other play is.
+    whole = compare(small(intervals=False), listed).whole
+    assert whole.meaning == (f"at least 3 rallies are {REPLAYED}, or show {OTHER_PLAY}; "
+                             "without the sets, errors in different sets can cancel each other too")
+
+
+def test_a_golden_set_can_be_compared_with_a_file_of_its_own():
+    # The way ml/README.md describes: one set to 15 points, and the video holds more than that set.
+    document = result((15, 12), points=True, intervals=True, videoHoldsWholeMatch=False,
+                      rules={"setsToWin": 1, "setTarget": 15, "decidingSetTarget": 15})
+    check = compare(read_result(document), rallies(sequence(15, 12)) + rallies("HHHH", 100_000))
+    assert check.agrees and set(check.checks()) == {"set 1 count", "set 1 winners per side", "set 1 order"}
+    assert check.outside == 4
+    assert check.outside_meaning == f"they were not compared; one that lies near a set can still belong to it {BORDER}"
 
 
 def test_the_order_of_the_rallies_in_the_file_does_not_matter():
@@ -440,6 +578,18 @@ def test_winners_per_side_are_compared_even_when_the_count_differs():
     first = check.sets[0].comparison
     assert first.winners == (2, 1) and first.checks() == {"count": False, "winners per side": False}
     assert first.order_not_compared == "4 points and 3 rallies: sequences of different length are not aligned"
+
+
+def test_one_rally_too_many_compares_both_sides_and_never_the_order():
+    # AWAY has one point more than officially and HOME has the right number, so HOME alone would hide the difference.
+    check = compare(small(), rallies("AHHHA") + rallies("HHH", 2_000_000))
+    first = check.sets[0].comparison
+    assert first.winners == (3, 2) and first.checks() == {"count": False, "winners per side": False}
+    assert first.order is None
+    assert first.order_not_compared == "4 points and 5 rallies: sequences of different length are not aligned"
+    assert check.whole.order is None and check.whole.order_not_compared.startswith("7 points and 8 rallies: ")
+    # The same for AWAY: HOME alone differs.
+    assert compare(small(), rallies("AHHHH")).sets[0].comparison.checks() == {"count": False, "winners per side": False}
 
 
 def test_the_order_needs_a_published_sequence():
@@ -507,7 +657,7 @@ def test_what_was_not_compared_is_null_with_its_reason_and_never_zero():
     assert left_out == {
         "set": 1, "home": 3, "away": 1, "points": 4, "notCompared": "the set has no interval, and the video does not hold the whole match",
         "rallies": None, "difference": None, "countAgrees": None, "meaning": None, "winners": None, "order": None,
-        "winnersNotCompared": left_out["notCompared"], "orderNotCompared": left_out["notCompared"]}
+        "winnersNotCompared": left_out["notCompared"], "orderNotCompared": left_out["notCompared"], "closestRallyOutside": None}
     assert set(compared) == set(left_out)
     assert (compared["rallies"], compared["difference"], compared["countAgrees"], compared["notCompared"]) == (3, 0, True, None)
     assert (compared["winners"], compared["winnersNotCompared"]) == (None, "3 of 3 rallies have no winner")
@@ -527,4 +677,13 @@ def test_the_dictionary_carries_the_facts_of_a_difference():
         "agree": 2, "compared": 4, "agrees": False, "fromPerson": {"agree": 2, "compared": 4}, "fromAnalyzer": None,
         "firstDifference": {"point": 1, "official": "AWAY", "rally": "HOME", "startMs": 1_000_000, "endMs": 1_006_000}}
     assert written["sets"][1]["order"]["firstDifference"] is None
-    assert written["ralliesOutsideSets"] == 0
+    assert (written["ralliesOutsideSets"], written["ralliesOutsideSetsMeaning"]) == (0, None)
+
+
+def test_the_dictionary_carries_the_rallies_outside_the_sets():
+    check = compare(small(), rallies("AHH") + rallies("HHH", 2_000_000) + rallies("H", 1_950_000))
+    written = check.to_dict()
+    assert written["sets"][0]["closestRallyOutside"] == {
+        "startMs": 1_950_000, "endMs": 1_956_000, "middleBeforeSet": False, "distanceMs": 53_000}
+    assert written["sets"][1]["closestRallyOutside"] is None and "closestRallyOutside" not in written["wholeMatch"]
+    assert (written["ralliesOutsideSets"], written["ralliesOutsideSetsMeaning"]) == (1, check.outside_meaning)

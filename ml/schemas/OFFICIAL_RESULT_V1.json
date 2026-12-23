@@ -72,11 +72,13 @@
         "properties": {
           "home": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 999
           },
           "away": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 999
           },
           "points": {
             "description": "One letter for each point in playing order, H or A for the side that won it; null when no such sequence was published.",

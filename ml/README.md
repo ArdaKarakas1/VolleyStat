@@ -277,9 +277,12 @@ Komutun bulduğu sonuçlar şunları kanıtlar:
 
 | Sonuç | Anlam |
 |---|---|
-| Ralli resmi sayıdan az | En az aradaki fark kadar ralli kaçtı ya da başka bir ralliyle birleşti. Hakem rallisiz bir sayı verdiyse (ceza) fark bundan da doğabilir. |
-| Ralli resmi sayıdan çok | En az aradaki fark kadar ralli fazladır, bölünmüştür ya da tekrarlanmıştır. Tekrarlanan ralli kurala uygun bir rallidir ve sayı getirmez. |
+| Ralli resmi sayıdan az | En az aradaki fark kadar ralli kaçtı ya da başka bir ralliyle birleşti. Hakem rallisiz bir sayı verdiyse (ceza) fark bundan da doğabilir. Set satırında üçüncü bir neden daha vardır: Kişinin yazdığı aralık ya da rallinin sınırı kaymışsa komut o ralliyi setin dışında sayar. |
+| Ralli resmi sayıdan çok | En az aradaki fark kadar ralli fazladır, bölünmüştür ya da tekrarlanmıştır. Tekrarlanan ralli kurala uygun bir rallidir ve sayı getirmez. Video altın set gibi resmi sonucun anlatmadığı bir oyun da gösterebilir. Set satırındaki fazla ralli, aralığı kayan başka bir sete de ait olabilir. |
 | Ralli resmi sayıya eşit | Yalnız adet tutar. Kaçan bir ralli ile fazla bir ralli birbirini yine de götürebilir. |
+| Ralli hiçbir sete düşmüyor | Resmi sonuç bu ralliyi anlatmaz. Bir setin başına ya da sonuna yakın duran ralli yine de o sete ait olabilir, çünkü yazılan aralık ya da rallinin sınırı kaymış olabilir. |
+
+Komut maç toplamının anlamını yalnız toplam adetten çıkarır. Toplam tutuyor ve setler tutmuyorsa komut bunu maç satırında ayrıca söyler. Bir setin rallisi eksikse ve setlerin dışında ralli varsa komut o sete en yakın ralliyi ve aradaki süreyi yazar. Kullanıcı böylece set sonrası sevincin uzattığı bir ralliyi ya da erken yazılmış bir set sonunu bulabilir.
 
 Komut rallinin doğru yerde başlayıp bittiğini hiçbir sonuçta kanıtlamaz. Bu ölçüm gold etiket ister ve `evaluate` komutu onu yapar. Komut hiçbir örneklem büyüklüğünde oran yazmaz ve yalnız ham sayıları (`18/20` gibi) verir.
 
@@ -300,28 +303,30 @@ Komut rallinin doğru yerde başlayıp bittiğini hiçbir sonuçta kanıtlamaz. 
 }
 ```
 
-- `source` alanı skorun okunduğu adresi ve günü taşır. Komut bu alan olmadan çalışmaz, çünkü kaynağı bilinmeyen bir skor hiçbir şey kanıtlamaz.
+- `source` alanı skorun okunduğu adresi ve günü taşır. Komut bu alan olmadan çalışmaz, çünkü kaynağı bilinmeyen bir skor hiçbir şey kanıtlamaz. Komut gelecekteki bir okuma gününü reddeder ve saat dilimi farkı için yalnız yarını kabul eder. Komut 1991'den önceki bir günü de reddeder, çünkü web 1991'de herkese açıldı.
 - `home` ve `away` setin son skorudur. Dosyadaki `HOME` ile tahmin dosyasındaki `HOME` aynı takım olmalıdır. Komut takım adı okumaz ve bunu denetleyemez.
 - `points` alanı setin sayılarını oynanış sırasıyla `H` ve `A` harfleriyle yazar. Kaynak sırayı yayımlamadıysa kullanıcı `null` yazar.
-- `startMs` setin ilk servisinin, `endMs` son topunun videodaki zamanıdır. Kişi iki zamanı videoyu izlerken yazar. Kişi aralığı yalnız videonun baştan sona gösterdiği set için yazar, öbür sette iki alana da `null` yazar.
+- `startMs` setin ilk servisinin, `endMs` son topunun videodaki zamanıdır. Kişi iki zamanı videoyu izlerken yazar. Kişi aralığı yalnız videonun baştan sona gösterdiği set için yazar, öbür sette iki alana da `null` yazar. İki zaman da milisaniyedir. Aralık sayı başına 1000 ms'den kısaysa komut dosyayı reddeder ve zamanların saniye olarak yazılıp yazılmadığını sorar.
 - `videoHoldsWholeMatch` alanı videonun maçın bütün rallilerini gösterip göstermediğini söyler. Komut bunu dosyalardan anlayamaz, bu yüzden bir kişi beyan eder. Değer `false` ise komut yalnız aralığı olan setleri karşılaştırır. Hiçbir setin aralığı yoksa komut `2` koduyla çıkar.
 - `rules` alanı ve içindeki her değer isteğe bağlıdır. Komut eksik değer yerine FIVB kuralını (3, 25, 15) kullanır.
 
-Komut gerçek bir sonuç olamayacak dosyayı reddeder ve her hatayı ayrı bir satırda yazar: kurala göre bitmemiş bir set, maç kazanıldıktan sonra gelen bir set, kimsenin kazanmadığı bir maç, skoru tutmayan ya da set bittikten sonra süren bir sayı dizisi, çakışan ya da sırası bozuk set aralıkları, videonun süresini aşan bir aralık ve bilinmeyen bir alan. Şema `schemas/OFFICIAL_RESULT_V1.json` dosyasındadır. Bu şema bu depoya aittir ve devir paketinde yer almaz.
+Komut gerçek bir sonuç olamayacak dosyayı reddeder ve her hatayı ayrı bir satırda yazar: kurala göre bitmemiş bir set, maç kazanıldıktan sonra gelen bir set, kimsenin kazanmadığı bir maç, skoru tutmayan ya da set bittikten sonra süren bir sayı dizisi, çakışan ya da sırası bozuk set aralıkları, sayılarına göre çok kısa bir aralık, videonun süresini aşan bir aralık, 999'u aşan bir skor ve bilinmeyen bir alan. Şema `schemas/OFFICIAL_RESULT_V1.json` dosyasındadır. Bu şema bu depoya aittir ve devir paketinde yer almaz.
+
+CEV kupalarının iki maçlı turlarında ikinci maçın ardından oynanabilen altın set maçın resmi skoruna girmez. Kullanıcı altın seti maçın sonuç dosyasına yazmaz. Her setin aralığı yazılıysa komut altın setin rallilerini setlerin dışında sayar ve set satırları bundan etkilenmez. Komut maç toplamına altın setin rallilerini de katar, bu yüzden maç satırı fazla ralli gösterebilir. Kullanıcı altın seti ikinci bir sonuç dosyasıyla karşılaştırabilir: `setsToWin` değerini 1, `setTarget` ve `decidingSetTarget` değerlerini 15 yazar, altın setin aralığını verir ve `videoHoldsWholeMatch` alanına `false` yazar. Komut o dosyayla yalnız bu aralığı karşılaştırır.
 
 `--pred` seçeneği iki dosyadan birini alır:
 
 - **`segment` çıktısı.** Komut `videoId` değerinin iki dosyada aynı olmasını ister.
-- **Sunucunun ralli listesi.** Kullanıcı `GET /v1/analyses/{jobId}/rallies` yanıtının tamamını bir dosyaya kaydeder. Bu yanıt bugün `videoId` taşımaz. Komut bu yüzden listenin bu maça ait olup olmadığını denetleyemediğini yazar. Komut `REJECTED` durumundaki ralliyi saymaz. Kullanıcı kazananı seçtiyse komut onun kararını, seçmediyse analizörün `HOME` ya da `AWAY` önerisini kazanan sayar. Komut kaç kazananın kişiden, kaçının analizörden geldiğini ayrı yazar, çünkü kişinin doğru yanıtı analizör hakkında bir şey söylemez. Liste hangi rallinin taşındığını ya da birleştirildiğini göstermez. Bir kişi listede çalıştıysa komut sayımın listeyi anlattığını söyler.
+- **Sunucunun ralli listesi.** Kullanıcı `GET /v1/analyses/{jobId}/rallies` yanıtının tamamını bir dosyaya kaydeder. Bu yanıt bugün `videoId` taşımaz. Komut bu yüzden listenin bu maça ait olup olmadığını denetleyemediğini yazar. Komut `REJECTED` durumundaki ralliyi saymaz. Kullanıcı kazananı seçtiyse komut onun kararını, seçmediyse analizörün `HOME` ya da `AWAY` önerisini kazanan sayar. Komut kaç kazananın kişiden, kaçının analizörden geldiğini ayrı yazar, çünkü kişinin doğru yanıtı analizör hakkında bir şey söylemez. Liste hangi rallinin taşındığını ya da birleştirildiğini göstermez. Bir kişi listede çalıştıysa komut sayımın listeyi anlattığını söyler. Listenin sürümü ilerlemiş ve listede kişinin başka bir izi kalmamışsa komut nedeni bilemediğini yazar: Kişi bir ralli taşımış ya da yalnız maç kuralını değiştirmiş olabilir. `--json` çıktısı bu bilgiyi `personWorkedOnList` alanında verir ve komut nedeni bilemiyorsa alan `null` olur. Komut boş listeyi reddeder ve 0 ralli saymaz, çünkü sunucu bitmemiş, düşmüş ya da iptal edilmiş analiz için boş liste döner.
 
-Komut iki biçimde de mock analizörün çıktısını reddeder.
+Komut iki biçimde de mock analizörün çıktısını reddeder. Komut zamanı çakışan iki ralliyi de reddeder, çünkü iki kez yazılmış bir ralli kaçan bir rallinin yerini doldurur. Komut aynı alanı iki kez taşıyan JSON nesnesini iki girdide de reddeder, çünkü JSON okuyucusu yalnız son değeri tutar. Video kimliği, analizör adı, analizör sürümü ya da `status` alanı satır sonu gibi yazdırılamayan bir karakter taşıyorsa komut dosyayı yine reddeder.
 
 Komut şu kuralları uygular:
 
 - Maçın tamamını gösteren videoda komut toplamı her zaman karşılaştırır. Komut setleri yalnız her setin aralığı varsa tek tek karşılaştırır. Aralık yoksa komut farklı setlerdeki hataların birbirini götürebileceğini yazar.
 - Bir ralli, orta noktasını içeren sete aittir. Komut hiçbir sete düşmeyen rallileri ayrı sayar ve maç toplamına katar.
 - Komut takım başına kazanılan ralliyi yalnız sayılan her rallinin kazananı belliyse resmi skorla karşılaştırır.
-- Komut sırayı yalnız sayı dizisi varsa, her rallinin kazananı belliyse ve ralli ile sayı adedi eşitse karşılaştırır. Komut uzunluğu farklı iki diziyi tahminle hizalamaz.
+- Komut sırayı yalnız sayı dizisi varsa, her rallinin kazananı belliyse ve ralli ile sayı adedi eşitse karşılaştırır. Maç toplamında her setin adedi de tutmalıdır. Komut uzunluğu farklı iki diziyi tahminle hizalamaz.
 - Komut karşılaştırmadığı değerin nedenini yazar. `--json` çıktısı bu değere `null` yazar ve hiçbir zaman 0 yazmaz.
 - Karşılaştırılan her değer tutuyorsa komut `0`, bir değer tutmuyorsa `1`, bir girdi kullanılamıyorsa `2` koduyla çıkar.
 

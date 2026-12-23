@@ -89,6 +89,11 @@ def test_minimums_of_the_schema_apply():
     assert "$.rallies[0].endMs: must be at least 1, found 0" in errors
 
 
+def test_a_maximum_applies_to_numbers_only():
+    schema = {"type": "object", "properties": {"a": {"maximum": 3}, "b": {"maximum": 3}, "c": {"maximum": 3}}}
+    assert labels.structure_problems({"a": 3, "b": 4, "c": "9999"}, schema) == ["$.b: must be at most 3, found 4"]
+
+
 def test_action_fields_are_checked():
     broken = document(rally("R1", 0, 5000, reviewStatus="DONE", uncertaintyReason=5, actions=[
         {"actionId": "A1", "actionType": "SPIKE", "teamSide": "HOME"},
@@ -105,8 +110,8 @@ def test_action_fields_are_checked():
 
 
 def test_schema_with_an_unknown_keyword_is_refused():
-    with pytest.raises(ValueError, match="unsupported schema keyword.*maximum"):
-        labels._reject_unsupported({"type": "object", "properties": {"x": {"maximum": 3}}}, "#")
+    with pytest.raises(ValueError, match="unsupported schema keyword.*multipleOf"):
+        labels._reject_unsupported({"type": "object", "properties": {"x": {"multipleOf": 3}}}, "#")
     with pytest.raises(ValueError, match="unsupported type"):
         labels._reject_unsupported({"type": "date"}, "#")
     with pytest.raises(ValueError, match="#/properties/x: additionalProperties is supported as false only"):
