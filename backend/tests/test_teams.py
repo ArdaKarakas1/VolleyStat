@@ -1,8 +1,8 @@
 """Teams: creation, reading, settings, the tag and the creation limits (docs/API_V1.md, section 10, Takımlar;
 design v5.1 sections 3.6, 4.1, 4.4 and 9.3; ADR-0120).
 
-B4 has no join, so the members a test needs are seeded straight into SQLite (tests.helpers.seed_member).
-Every team name and username below is made up by the tests.
+The members a test needs are seeded straight into SQLite (tests.helpers.seed_member). How people join, and what that
+does to a team, stands in test_join_teams.py. Every team name and username below is made up by the tests.
 """
 import sqlite3
 import threading
@@ -23,6 +23,9 @@ DAY = 24 * 3600
 TEAM_KEYS = {"id", "poolId", "name", "tag", "schedule", "logo", "myRole", "mySeat", "myJersey", "newJoins", "members",
              "seats", "invite"}
 MEMBER_KEYS = {"userId", "displayName", "jersey", "role", "seat", "joinedAt"}
+# An invite as its own routes show it, and the part of it that every later Team answer carries.
+INVITE_KEYS = {"kind", "state", "closedReason", "expiresAt", "seats", "signupLimitReached"}
+SHORT_INVITE_KEYS = ("state", "closedReason", "expiresAt")
 
 
 def put_team(caller, body, team_id=None):
@@ -56,7 +59,10 @@ def test_any_account_creates_a_team_without_a_code(storage, monkeypatch):
             assert team["seats"] == {"starter": {"seats": 6, "taken": 1, "left": 5, "deciding": 0},
                                      "substitute": {"seats": 2, "taken": 0, "left": 2, "deciding": 0},
                                      "waiting": 0}
-            assert (team["invite"], team["logo"], team["schedule"], team["newJoins"]) == (None, None, None, 0)
+            assert (team["logo"], team["schedule"], team["newJoins"]) == (None, None, 0)
+            # The first invite comes with the team, and only this answer holds its token and its code.
+            assert set(team["invite"]) == INVITE_KEYS | {"token", "code", "url"}
+            assert (team["invite"]["kind"], team["invite"]["state"], team["invite"]["url"]) == ("TEAM_INVITE", "LIVE", None)
             assert len(team["tag"]) == 4 and set(team["tag"]) <= set(accounts.CODE_ALPHABET)
             assert [set(member) for member in team["members"]] == [MEMBER_KEYS]
             assert team["members"][0] == {"userId": me["id"], "displayName": me["displayName"], "jersey": None,
@@ -79,10 +85,12 @@ def test_a_repeat_by_the_creator_answers_200_and_changes_nothing(client, storage
     assert (created.json()["schedule"], created.json()["myJersey"]) == ({"weekday": 2, "time": "20:00"}, 7)
     assert created.json()["seats"]["substitute"]["seats"] == 3
     before = snapshot(storage)
+    # The server keeps no token and no code, so a repeat shows the invite without them. The rest is the same.
+    invite = {key: created.json()["invite"][key] for key in SHORT_INVITE_KEYS}
     # The client lost the answer and repeats; or it repeats with another body. Neither changes the team.
     for again in (body, {"name": "Başka Ad", "substituteSeats": 0, "jersey": 99}):
         repeated = put_team(client, again, team_id)
-        assert repeated.status_code == 200 and repeated.json() == created.json()
+        assert repeated.status_code == 200 and repeated.json() == {**created.json(), "invite": invite}
     assert snapshot(storage) == before
 
 
@@ -464,7 +472,7 @@ def test_settings_change_the_name_and_the_schedule_and_only_the_captain_may(clie
         {"name": "Güney Spor", "match_weekday": None, "match_time": None}]
 
 
-def test_the_team_payload_shows_new_joins_and_waiting_to_the_captain_only(client, storage, clock):
+def test_the_team_payload_shows_new_joins_waiting_and_the_invite_to_the_captain_only(client, storage, clock):
     team = create_team(client, name="Kuzey Spor")
     # A member who joined at the captain's mark is not new; members who joined later are.
     seed_member(storage, team["id"], "test.eski", joined_at=team["members"][0]["joinedAt"])
@@ -474,11 +482,12 @@ def test_the_team_payload_shows_new_joins_and_waiting_to_the_captain_only(client
     seed_member(storage, team["id"], "test.yedek", seat="SUBSTITUTE")
     captains = client.get(f"/v1/teams/{team['id']}").json()
     assert (captains["newJoins"], captains["seats"]["waiting"]) == (2, 0)
+    assert captains["invite"] == {"state": "LIVE", "closedReason": None, "expiresAt": team["invite"]["expiresAt"]}
     members = as_account(client, storage, "test.yeni").get(f"/v1/teams/{team['id']}").json()
-    assert (members["newJoins"], members["seats"]["waiting"]) == (None, None)
+    assert (members["newJoins"], members["seats"]["waiting"], members["invite"]) == (None, None, None)
     assert (members["myRole"], members["mySeat"], members["myJersey"]) == ("MEMBER", "STARTER", 9)
     # Everything else is the same for both, in joining order.
-    personal = ("myRole", "mySeat", "myJersey", "newJoins", "seats")
+    personal = ("myRole", "mySeat", "myJersey", "newJoins", "seats", "invite")
     assert {key: value for key, value in members.items() if key not in personal} == {
         key: value for key, value in captains.items() if key not in personal}
     assert [(member["displayName"], member["role"], member["seat"]) for member in captains["members"]] == [

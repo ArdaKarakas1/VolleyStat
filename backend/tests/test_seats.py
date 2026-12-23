@@ -16,7 +16,7 @@ from app import accounts, links
 from app.db import connector, new_id
 from app.jointypes import JoinSettings, Moment
 from app.seats import claim
-from tests.helpers import as_account, create_team, join_rows, rows, seed_link, seed_member, session_for, user_id_of
+from tests.helpers import as_account, create_team, join_rows, rows, seed_member, session_for, user_id_of
 from tests.test_access import refused_as, snapshot
 from tests.test_api import create_match
 
@@ -256,7 +256,6 @@ def test_lowering_the_substitute_count_below_its_holders_answers_seats_below_hol
 
 def test_a_seat_somebody_decides_on_can_not_be_taken_away(client, storage):
     team, _starting, waiting = team_with(client, storage, starters=5, substitutes=1, substitute_seats=3)
-    seed_link(storage, team["poolId"])
     assert claim_seat(storage, team["poolId"], "test.karar")["seat"] == "SUBSTITUTE"
     before = snapshot(storage)
     error = refused_as(seats_of(client, team["id"], 1), 409, "SEATS_IN_USE")
@@ -271,7 +270,6 @@ def test_a_seat_somebody_decides_on_can_not_be_taken_away(client, storage):
 
 def test_a_decision_whose_time_is_over_no_longer_keeps_the_seat(client, storage):
     team, _starting, _waiting = team_with(client, storage, starters=5, substitutes=1)
-    seed_link(storage, team["poolId"])
     claim_seat(storage, team["poolId"], "test.karar", ago=60.0)
     assert seats_of(client, team["id"], 1).status_code == 200
     [attempt] = join_rows(storage, team["poolId"])
