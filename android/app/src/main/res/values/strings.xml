@@ -305,8 +305,15 @@
     <string name="record_resume">Kaydı sürdür</string>
     <string name="record_switch">Kamerayı değiştir</string>
     <string name="record_paused">Duraklamada</string>
-    <string name="record_free_space">Boş alan: %1$s</string>
-    <string name="record_low_space">Telefonda az yer kaldı. Telefon kaydı yarıda kesebilir.</string>
+    <string name="record_room_space">Telefondaki boş alan yaklaşık %1$d dakikalık kayda yeter.</string>
+    <string name="record_room_size">Bir kayıt yaklaşık %1$d dakikada 4 GB sınırına ulaşır ve biter.</string>
+    <string name="record_room_short">Telefondaki boş alan yaklaşık %1$d dakikalık kayda yeter. Maç daha uzun sürerse kayıt yarıda kalır. Başlamadan önce telefonda yer aç.</string>
+    <string name="record_room_none">Telefonda kayıt için yer kalmadı. Başlamadan önce telefonda yer aç.</string>
+    <string name="record_left">Kamera yaklaşık %1$d dakika daha kaydedebilir.</string>
+    <string name="record_left_size">Kayıt yaklaşık %1$d dakika sonra 4 GB sınırına ulaşır ve biter. Set aralarında kaydı duraklatırsan maça daha çok yer kalır.</string>
+    <string name="record_left_space">Telefondaki boş alan yaklaşık %1$d dakika sonra dolar ve kayıt biter. Set aralarında kaydı duraklatırsan maça daha çok yer kalır.</string>
+    <string name="record_ending_size">Kayıt birazdan 4 GB sınırına ulaşır ve biter.</string>
+    <string name="record_ending_space">Telefondaki boş alan birazdan dolar ve kayıt biter.</string>
     <string name="record_rotate">Telefonu yatay çevir. Dikey çekimde saha kadraja sığmayabilir.</string>
     <string name="record_error">Kamera kaydı sürdüremedi. Kamera o ana kadar çektiği bölümü sakladı.</string>
     <string name="record_no_camera">Uygulama kamerayı açamadı.</string>

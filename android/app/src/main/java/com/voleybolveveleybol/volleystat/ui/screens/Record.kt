@@ -82,25 +82,28 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.voleybolveveleybol.volleystat.R
+import com.voleybolveveleybol.volleystat.model.MAX_RECORDING_BYTES
+import com.voleybolveveleybol.volleystat.model.RecordingMeter
+import com.voleybolveveleybol.volleystat.model.RecordingRoom
+import com.voleybolveveleybol.volleystat.model.RoomLimit
+import com.voleybolveveleybol.volleystat.model.roomAhead
+import com.voleybolveveleybol.volleystat.model.roomLeft
 import com.voleybolveveleybol.volleystat.ui.components.Notice
 import com.voleybolveveleybol.volleystat.ui.components.PrimaryButton
 import com.voleybolveveleybol.volleystat.ui.components.SecondaryButton
 import com.voleybolveveleybol.volleystat.ui.components.Tone
-import com.voleybolveveleybol.volleystat.ui.formatBytes
 import com.voleybolveveleybol.volleystat.ui.formatClock
 import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
 import kotlinx.coroutines.delay
 import java.io.File
-
-/** Below this the recording may be cut short; a 1080p match needs several gigabytes. */
-private const val LOW_SPACE_BYTES = 1_500_000_000L
 
 /** What the recording screen shows. Everything here comes from the camera or the file system. */
 data class RecordUi(
     val recording: Boolean = false,
     val paused: Boolean = false,
     val elapsedMs: Long = 0,
-    val freeBytes: Long? = null,
+    /** How long the recorder can go on, or a new recording could. Null while nobody can say it: a recording has just begun. */
+    val room: RecordingRoom? = null,
     val failed: Boolean = false,
     val cameraUnavailable: Boolean = false,
     /** The phone feels that it is held upright. Null while it can not tell: the shape of the display then speaks for it. */
@@ -144,12 +147,31 @@ private fun TimerChip(ui: RecordUi) {
     }
 }
 
+/** Before a recording only the space on the phone is worth a warning. The person can do something about it then. */
+private fun RecordingRoom.warns(recording: Boolean): Boolean = short && (recording || limit == RoomLimit.SPACE)
+
+@Composable
+private fun roomText(room: RecordingRoom, recording: Boolean): String {
+    val space = room.limit == RoomLimit.SPACE
+    val gone = room.minutes < 1
+    val text = when {
+        !recording && !space -> R.string.record_room_size
+        !recording && gone -> R.string.record_room_none
+        !recording -> if (room.short) R.string.record_room_short else R.string.record_room_space
+        gone -> if (space) R.string.record_ending_space else R.string.record_ending_size
+        !room.short -> R.string.record_left
+        else -> if (space) R.string.record_left_space else R.string.record_left_size
+    }
+    return stringResource(text, room.roundMinutes)
+}
+
 @Composable
 private fun RecordMessages(ui: RecordUi, portrait: Boolean, modifier: Modifier = Modifier) {
     Column(modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (ui.cameraUnavailable) Notice(stringResource(R.string.record_no_camera), Tone.NEGATIVE)
         if (ui.failed) Notice(stringResource(R.string.record_error), Tone.CAUTION)
-        if (ui.freeBytes != null && ui.freeBytes < LOW_SPACE_BYTES) Notice(stringResource(R.string.record_low_space), Tone.CAUTION)
+        val warned = ui.room?.takeIf { it.warns(ui.recording) }
+        if (warned != null) Notice(roomText(warned, ui.recording), Tone.CAUTION)
         if (!ui.recording) {
             // The guide asks for a landscape picture; the hint appears only while it can still be followed. The display can
             // lie on its side while the phone stands upright, and the other way round where rotation is locked.
@@ -160,9 +182,9 @@ private fun RecordMessages(ui: RecordUi, portrait: Boolean, modifier: Modifier =
                 modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
-        if (ui.freeBytes != null) {
+        if (ui.room != null && warned == null) {
             Text(
-                stringResource(R.string.record_free_space, formatBytes(ui.freeBytes)), style = MaterialTheme.typography.bodySmall, color = Color.White,
+                roomText(ui.room, ui.recording), style = MaterialTheme.typography.bodySmall, color = Color.White,
                 modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
@@ -318,6 +340,7 @@ fun RecordRoute(
     onUseGallery: () -> Unit,
     onBack: () -> Unit,
     videoCapture: VideoCapture<Recorder> = remember { matchVideo() },
+    maxBytes: Long = MAX_RECORDING_BYTES,
 ) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
@@ -354,6 +377,7 @@ fun RecordRoute(
     var failed by remember { mutableStateOf(false) }
     var cameraUnavailable by remember { mutableStateOf(false) }
     var freeBytes by remember { mutableStateOf<Long?>(null) }
+    var meter by remember { mutableStateOf(RecordingMeter()) }
     var confirmExit by remember { mutableStateOf(false) }
 
     DisposableEffect(backCamera) {
@@ -420,16 +444,20 @@ fun RecordRoute(
 
     RecordOverlay(
         RecordUi(
-            recording != null, paused, elapsedMs, freeBytes, failed, cameraUnavailable,
+            recording != null, paused, elapsedMs, if (recording != null) roomLeft(meter, freeBytes, maxBytes) else roomAhead(freeBytes, maxBytes), failed, cameraUnavailable,
             heldUpright = held?.let { rotation -> view.display?.let { !isWide(rotation, it.naturallyWide) } },
         ),
         onStart = {
             failed = false
             elapsedMs = 0
-            recording = videoCapture.output.prepareRecording(context, FileOutputOptions.Builder(prepareFile()).build())
+            meter = RecordingMeter()
+            recording = videoCapture.output.prepareRecording(context, FileOutputOptions.Builder(prepareFile()).setFileSizeLimit(maxBytes).build())
                 .start(ContextCompat.getMainExecutor(context)) { event ->
                     when (event) {
-                        is VideoRecordEvent.Status -> elapsedMs = event.recordingStats.recordedDurationNanos / 1_000_000
+                        is VideoRecordEvent.Status -> {
+                            elapsedMs = event.recordingStats.recordedDurationNanos / 1_000_000
+                            meter = meter.read(elapsedMs, event.recordingStats.numBytesRecorded)
+                        }
                         is VideoRecordEvent.Pause -> paused = true
                         is VideoRecordEvent.Resume -> paused = false
                         is VideoRecordEvent.Finalize -> {

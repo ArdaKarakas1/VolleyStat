@@ -67,8 +67,10 @@ import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.PlayerLine
+import com.voleybolveveleybol.volleystat.model.RecordingRoom
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
+import com.voleybolveveleybol.volleystat.model.RoomLimit
 import com.voleybolveveleybol.volleystat.model.SetScore
 import com.voleybolveveleybol.volleystat.model.Settings
 import com.voleybolveveleybol.volleystat.model.StatValue
@@ -139,7 +141,8 @@ class ScreenshotTest {
         android.provider.Settings.Global.putFloat(ApplicationProvider.getApplicationContext<Context>().contentResolver, global, 0f)
     }
 
-    private val video = LocalVideo("/data/kayit.mp4", VideoSource.CAMERA, "kayit-1731400000.mp4", 1_240_000_000, "video/mp4", 4_980_000, 1920, 1080, null)
+    /** 83 minutes at the rate the app asks its recorder for. */
+    private val video = LocalVideo("/data/kayit.mp4", VideoSource.CAMERA, "kayit-1731400000.mp4", 3_110_000_000, "video/mp4", 4_980_000, 1920, 1080, null)
     private val accepted = VideoCheck("v1", VideoCheck.READY, null, 1920, 1080, 30.0, 4_980_000, "h264", emptyList())
     private val players = listOf(Player("p1", "Birinci Oyuncu", 4), Player("p2", "İkinci Oyuncu", 7), Player("p3", "", 9), Player("p4", "Dördüncü Oyuncu", 12))
     private val teams = listOf(Team("t1", "A Takımı", players), Team("t2", "B Takımı", listOf(Player("p5", "Beşinci Oyuncu", 3))))
@@ -147,7 +150,7 @@ class ScreenshotTest {
     private fun match(id: String, check: VideoCheck? = accepted, analysis: AnalysisSummary? = null, name: String? = null, session: UploadSession = UploadSession()) =
         MatchRecord(id, "A Takımı", "B Takımı", 1_731_400_000_000, video, name, "2026-11-12", "Örnek Salon", MatchKind.TRAINING, "t1", "t2", session, check, 1_731_403_000_000, analysis)
 
-    private val uploading = match("m1", check = null, session = UploadSession("abc", "srv", "up", 533_000_000))
+    private val uploading = match("m1", check = null, session = UploadSession("abc", "srv", "up", 1_337_000_000))
     private val reviewing = match("m2", analysis = AnalysisSummary("j1", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 11, reviewTotal = 18), name = "Hazırlık Maçı")
     private val finished = match("m3", analysis = AnalysisSummary("j2", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 42))
     private fun teamMember(id: String, name: String, seat: Seat, jersey: Int?, role: TeamRole = TeamRole.MEMBER, joined: String = "2026-11-20T10:00:00Z") =
@@ -181,7 +184,7 @@ class ScreenshotTest {
         serverTeams = TeamsUi(teams = listOf(captainTeam, memberTeam)),
         matches = listOf(uploading, reviewing, finished), teams = teams, settings = Settings(welcomeSeen = true, accountSeen = true, legacyHandled = true),
         account = AccountUi(user = AccountUser("user-1", "deneme", "Deneme")),
-        upload = UploadProgress("m1", UploadPhase.SENDING, 533_000_000, 1_240_000_000, running = true),
+        upload = UploadProgress("m1", UploadPhase.SENDING, 1_337_000_000, 3_110_000_000, running = true),
     )
 
     private fun job(state: String, mock: Boolean = true, open: Int = 11, done: Long? = null, total: Long? = null, failure: String? = null) =
@@ -423,12 +426,29 @@ class ScreenshotTest {
 
     @Test fun s06_record() {
         val preview: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF3A3F4B), Color(0xFF8A6A45))))) }
-        shot("06_mac_kaydi") { RecordOverlay(RecordUi(recording = true, elapsedMs = 756_000, freeBytes = 22_400_000_000), {}, {}, {}, {}, {}, preview = preview) }
-        shot("06_mac_kaydi_hazir") { RecordOverlay(RecordUi(freeBytes = 1_100_000_000), {}, {}, {}, {}, {}, preview = preview) }
+        val running = RecordUi(recording = true, elapsedMs = 756_000, room = RecordingRoom(94, RoomLimit.SIZE, short = false))
+        val sizeEnds = RecordUi(recording = true, elapsedMs = 5_310_000, room = RecordingRoom(17, RoomLimit.SIZE, short = true))
+        val spaceEnds = RecordUi(recording = true, elapsedMs = 756_000, room = RecordingRoom(43, RoomLimit.SPACE, short = true))
+        val ready = RecordUi(room = RecordingRoom(107, RoomLimit.SIZE, short = false))
+        val short = RecordUi(room = RecordingRoom(43, RoomLimit.SPACE, short = true))
+        val record: @Composable (RecordUi) -> Unit = { RecordOverlay(it, {}, {}, {}, {}, {}, preview = preview) }
+        shot("06_mac_kaydi") { record(running) }
+        shot("06_mac_kaydi_az_kaldi") { record(sizeEnds) }
+        shot("06_mac_kaydi_hazir") { record(ready) }
+        shot("06_mac_kaydi_hazir_az_yer") { record(short) }
         shot("06_kamera_izni") { RecordPermissionScreen(denied = true, {}, {}, {}, {}) }
         // A match is filmed with the phone on its side, so this is the layout that matters most.
-        shotOn("06_mac_kaydi_yatay", "+w891dp-h411dp-land") { RecordOverlay(RecordUi(recording = true, elapsedMs = 756_000, freeBytes = 22_400_000_000), {}, {}, {}, {}, {}, preview = preview) }
-        shotOn("06_mac_kaydi_hazir_yatay", "+w891dp-h411dp-land") { RecordOverlay(RecordUi(freeBytes = 1_100_000_000), {}, {}, {}, {}, {}, preview = preview) }
+        val wide = "+w891dp-h411dp-land"
+        shotOn("06_mac_kaydi_yatay", wide) { record(running) }
+        shotOn("06_mac_kaydi_az_kaldi_yatay", wide) { record(sizeEnds) }
+        shotOn("06_mac_kaydi_az_kaldi_yatay_koyu", wide, dark = true) { record(sizeEnds) }
+        shotOn("06_mac_kaydi_yer_bitiyor_yatay", wide) { record(spaceEnds) }
+        shotOn("06_mac_kaydi_birazdan_biter_yatay", wide) { record(spaceEnds.copy(room = RecordingRoom(0, RoomLimit.SPACE, short = true))) }
+        shotOn("06_mac_kaydi_hazir_yatay", wide) { record(ready) }
+        shotOn("06_mac_kaydi_hazir_yer_var_yatay", wide) { record(RecordUi(room = RecordingRoom(98, RoomLimit.SPACE, short = false))) }
+        shotOn("06_mac_kaydi_hazir_az_yer_yatay", wide) { record(short) }
+        shotOn("06_mac_kaydi_hazir_az_yer_yatay_koyu", wide, dark = true) { record(short) }
+        shotOn("06_mac_kaydi_hazir_yer_yok_yatay", wide) { record(RecordUi(room = RecordingRoom(0, RoomLimit.SPACE, short = true))) }
     }
 
     @Test fun smallPhoneAndLargeText() {
@@ -460,8 +480,8 @@ class ScreenshotTest {
             UploadProgress("m1", failure = UploadFailure.SERVER_REFUSED, serverCode = code, refusal = refusal)
         val (quotaMatch, quota) = refused(UploadRefusal.PersonalQuota(6 * gib, 8 * gib), "QUOTA_EXCEEDED")
         val (poolMatch, pool) = refused(UploadRefusal.ServerQuota(40 * gib), "QUOTA_EXCEEDED")
-        val (diskMatch, disk) = refused(UploadRefusal.StorageFull(10 * gib), "STORAGE_FULL", sent = 533_000_000)
-        val (strangerMatch, stranger) = refused(UploadRefusal.NoAccess, "NOT_A_MEMBER", sent = 533_000_000)
+        val (diskMatch, disk) = refused(UploadRefusal.StorageFull(10 * gib), "STORAGE_FULL", sent = 1_337_000_000)
+        val (strangerMatch, stranger) = refused(UploadRefusal.NoAccess, "NOT_A_MEMBER", sent = 1_337_000_000)
         shot("07_yukleme_kota", content = screen(quotaMatch, quota, AnalysisUi()))
         shot("07_yukleme_kota_koyu", dark = true, content = screen(quotaMatch, quota, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_yukleme_kota", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(quotaMatch, quota, AnalysisUi()))

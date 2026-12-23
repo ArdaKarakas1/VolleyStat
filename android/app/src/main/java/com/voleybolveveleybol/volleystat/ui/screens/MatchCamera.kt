@@ -14,10 +14,12 @@ import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
+import com.voleybolveveleybol.volleystat.model.TARGET_VIDEO_BIT_RATE
 
-/** The recorder of a match: Full HD when the phone offers it, the next lower quality otherwise. */
+/** The recorder of a match: Full HD when the phone offers it, the next lower quality otherwise, at a rate that lets a match fit into one file. */
 internal fun matchVideo(): VideoCapture<Recorder> = VideoCapture.withOutput(
-    Recorder.Builder().setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.FHD, Quality.HD, Quality.SD), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build()
+    Recorder.Builder().setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.FHD, Quality.HD, Quality.SD), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+        .setTargetVideoEncodingBitRate(TARGET_VIDEO_BIT_RATE).build()
 )
 
 /** The picture on the screen. CameraX prefers 4:3 for it unless it is asked for the shape of the recording. */

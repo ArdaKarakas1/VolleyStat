@@ -74,6 +74,8 @@ class MatchCameraTest {
         }
     }
 
+    @Test fun theRecorderAsksForTheRateThatFitsAMatch() = assertEquals(5_000_000, matchVideo().output.targetVideoEncodingBitRate)
+
     @Test fun aPhoneThatFilmsOnlyHdShowsItsPicture() {
         chosen(StandInCamera.HD).let { (screen, file) ->
             assertEquals(Size(1280, 720), file.resolution)

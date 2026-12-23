@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -39,6 +40,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.SensorEventBuilder
 import org.robolectric.shadows.ShadowSensor
+import org.robolectric.shadows.ShadowStatFs
 import java.io.File
 
 /** The camera screen with a camera CameraX can open. The camera delivers no picture, so a recording runs and never gets a byte. */
@@ -123,6 +125,23 @@ class RecordRouteTest {
         upright()
         assertEquals(Surface.ROTATION_0, video.targetRotation)
         assertTrue(shown(R.string.record_rotate))
+    }
+
+    private fun freeSpace(bytes: Long) = ShadowStatFs.registerStats(context.filesDir.path, (bytes / 4096).toInt(), (bytes / 4096).toInt(), (bytes / 4096).toInt())
+
+    @Test fun theFreeSpaceIsMinutesBeforeARecording() {
+        freeSpace(40_000_000_000)
+        show()
+        assertTrue(compose.onAllNodesWithText(context.getString(R.string.record_room_size, 105)).fetchSemanticsNodes().isNotEmpty())
+        // Another app fills the phone while the camera screen is open.
+        freeSpace(1_500_000_000)
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithText(context.getString(R.string.record_room_short, 30)).fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
+        compose.waitForIdle()
+        assertTrue("the recording runs", compose.onAllNodesWithContentDescription(text(R.string.record_stop)).fetchSemanticsNodes().isNotEmpty())
+        assertFalse("no number before the recorder wrote enough", compose.onAllNodesWithText("yaklaşık", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test fun aRecordingThatRunsKeepsItsRotation() {

@@ -57,6 +57,8 @@ import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.PlayerLine
 import com.voleybolveveleybol.volleystat.model.Rally
+import com.voleybolveveleybol.volleystat.model.RecordingRoom
+import com.voleybolveveleybol.volleystat.model.RoomLimit
 import com.voleybolveveleybol.volleystat.model.RallyList
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
@@ -269,12 +271,12 @@ class SmallScreenTest {
 
     // ----- 06: the record screen -----
 
-    private val low = RecordUi(freeBytes = 1_200_000_000)
+    private val low = RecordUi(room = RecordingRoom(24, RoomLimit.SPACE, short = true))
     @Composable private fun Overlay(ui: RecordUi, onStart: () -> Unit = {}, onStop: () -> Unit = {}) = RecordOverlay(ui, onStart, onStop, {}, {}, {}) { Box(Modifier.fillMaxSize()) }
 
     @Test fun noMessageTakesTheRoomOfTheRecordButton() {
         val states = mapOf(
-            "ready" to RecordUi(freeBytes = 40_000_000_000), "low space" to low, "stopped by itself" to low.copy(failed = true),
+            "ready" to RecordUi(room = RecordingRoom(107, RoomLimit.SIZE, short = false)), "low space" to low, "stopped by itself" to low.copy(failed = true),
             "no camera" to low.copy(cameraUnavailable = true), "running" to low.copy(recording = true, elapsedMs = 5_400_000),
         )
         listOf(smallest, large, largest, narrowLargest, Phone(568, 320, 1f), Phone(568, 320, 2f)).forEach { phone ->
@@ -293,7 +295,7 @@ class SmallScreenTest {
         listOf(largest, narrowLargest, Phone(568, 320, 1.5f), Phone(568, 320, 2f)).forEach { phone ->
             on(phone, content = { Overlay(low.copy(failed = true)) }) {
                 reach("the error on $phone", word(text(R.string.record_error)))
-                reach("the space that is left on $phone", compose.onNode(hasText(text(R.string.record_free_space, "").trim(), substring = true), useUnmergedTree = true))
+                reach("the space that is left on $phone", compose.onNode(hasText(text(R.string.record_room_short, 20), substring = true), useUnmergedTree = true))
             }
         }
     }

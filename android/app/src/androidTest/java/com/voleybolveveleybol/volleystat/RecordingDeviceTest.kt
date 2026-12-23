@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import com.voleybolveveleybol.volleystat.model.MAX_RECORDING_BYTES
 import com.voleybolveveleybol.volleystat.ui.formatClock
 import com.voleybolveveleybol.volleystat.ui.screens.RecordRoute
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
@@ -43,44 +44,69 @@ class RecordingDeviceTest {
         screen.waitUntil(30_000) { screen.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
     }
 
-    @Test fun theCameraRecordsAVideoFileThePlatformCanRead() {
+    /** Opens the recording screen and starts a recording. [maxBytes] stands in for the 4 GB nobody records in a test. */
+    private fun record(file: File, maxBytes: Long = MAX_RECORDING_BYTES) {
         turnDisplay()
         val context = screen.activity
         assumeTrue("this device has no camera", context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
-        val file = File(context.cacheDir, "recording-device-test.mp4").apply { delete() }
-        var finished = false
         screen.setContent {
-            VolleyStatTheme { RecordRoute(prepareFile = { file }, onRecorded = { finished = true }, onUseGallery = {}, onBack = {}) }
+            VolleyStatTheme { RecordRoute(prepareFile = { file }, onRecorded = { finished = true }, onUseGallery = {}, onBack = {}, maxBytes = maxBytes) }
         }
         val start = context.getString(R.string.record_start)
-        val stop = context.getString(R.string.record_stop)
-
         screen.waitUntil(30_000) { screen.onAllNodesWithContentDescription(start).fetchSemanticsNodes().isNotEmpty() }
         screen.onNodeWithContentDescription(start).performClick()
-        // The clock on the screen is the recorder's own count of recorded time, so reaching
-        // three seconds proves that frames are being written, not only that a button was pressed.
-        screen.waitUntil(60_000) { (3L..30L).any { second -> screen.onAllNodesWithText(formatClock(second * 1000)).fetchSemanticsNodes().isNotEmpty() } }
-        screen.onNodeWithContentDescription(stop).performClick()
-        screen.waitUntil(30_000) { finished }
+    }
 
+    private var finished = false
+    private fun recording(name: String) = File(screen.activity.cacheDir, name).apply { delete() }
+
+    /** What the platform reads from the file: its length in milliseconds. */
+    private fun read(file: File, more: (MediaMetadataRetriever) -> Unit = {}): Long {
         assertTrue("the recording is empty", file.length() > 0)
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(file.path)
             assertEquals("yes", retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
-            // The app records no sound.
-            assertEquals(null, retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
             assertNotNull(duration)
-            assertTrue("recorded $duration ms", duration!! >= 2_000)
-            // The picture a player shows: on its side, and 16:9 as the preview.
-            val stored = listOf(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).map { retriever.extractMetadata(it)!!.toInt() }
-            val turned = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)!!.toInt() % 180 != 0
-            val (width, height) = if (turned) stored.reversed() else stored
-            assertEquals("the picture is $width x $height", 16.0 / 9, width.toDouble() / height, 0.05)
+            more(retriever)
+            return duration!!
         } finally {
             retriever.release()
-            file.delete()
         }
+    }
+
+    @Test fun theCameraRecordsAVideoFileThePlatformCanRead() {
+        val file = recording("recording-device-test.mp4")
+        record(file)
+        // The clock on the screen is the recorder's own count of recorded time, so reaching
+        // three seconds proves that frames are being written, not only that a button was pressed.
+        screen.waitUntil(60_000) { (3L..30L).any { second -> screen.onAllNodesWithText(formatClock(second * 1000)).fetchSemanticsNodes().isNotEmpty() } }
+        screen.onNodeWithContentDescription(screen.activity.getString(R.string.record_stop)).performClick()
+        screen.waitUntil(30_000) { finished }
+
+        val duration = read(file) { video ->
+            // The app records no sound.
+            assertEquals(null, video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            // The picture a player shows: on its side, and 16:9 as the preview.
+            val stored = listOf(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).map { video.extractMetadata(it)!!.toInt() }
+            val turned = video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)!!.toInt() % 180 != 0
+            val (width, height) = if (turned) stored.reversed() else stored
+            assertEquals("the picture is $width x $height", 16.0 / 9, width.toDouble() / height, 0.05)
+        }
+        assertTrue("recorded $duration ms", duration >= 2_000)
+        file.delete()
+    }
+
+    /** Nobody presses stop here: the recorder reaches its size limit, and the file it leaves is whole. */
+    @Test fun aRecordingThatReachesItsSizeLimitLeavesAReadableFile() {
+        val limit = 2_000_000L
+        val file = recording("size-limit-test.mp4")
+        record(file, maxBytes = limit)
+        screen.waitUntil(120_000) { finished }
+
+        assertTrue("${file.length()} bytes with a limit of $limit", file.length() <= limit)
+        assertTrue("the file holds a picture that moves", read(file) > 0)
+        file.delete()
     }
 }
