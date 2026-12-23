@@ -427,9 +427,15 @@ def source_of(request: Request) -> str:
     return str(address)
 
 
+# The scopes that count requests. The others count wrong passwords and codes.
+REQUEST_SCOPES = ("RATE", "INVITES")
+
+
 def too_many(wait: tuple[int, str]) -> None:
     seconds, scope = wait
-    fail_with_headers("TOO_MANY_ATTEMPTS", "Too many failed attempts; wait before trying again", 429,
+    message = ("Too many requests" if scope in REQUEST_SCOPES
+               else "Too many failed attempts; wait before trying again")
+    fail_with_headers("TOO_MANY_ATTEMPTS", message, 429,
                       {"Retry-After": str(seconds)}, retryAfterSeconds=seconds, scope=scope)
 
 
@@ -607,6 +613,31 @@ def still_signed_in(db, hashed: str, moment: datetime):
     if row is None:
         not_signed_in()
     return row
+
+
+def session_in(db, hashed: str, moment: datetime):
+    """The session's user read inside the caller's write transaction, or 401, with the hourly last_used_at.
+
+    For the routes that write in the order of their arrival. They hold their place in the line of writers, so they
+    read the session once, in the transaction that place belongs to. signed_in opens transactions of its own.
+    """
+    row = still_signed_in(db, hashed, moment)
+    if moment - parse_time(row["last_used_at"]) >= SESSION_TOUCH:
+        db.execute("UPDATE sessions SET last_used_at=? WHERE token_hash=?", (iso(moment), hashed))
+    return row
+
+
+async def session_key(request: Request,
+                      _credentials: HTTPAuthorizationCredentials | None = Security(SESSION_SCHEME)) -> str:
+    """The token hash of the request, or 401 for a missing or malformed header. It reads no database.
+
+    The dependency of the routes that read the session with session_in. It runs on the event loop: a hop to a
+    thread here would let requests change places before they take their place in the line.
+    """
+    token = bearer_token(request)
+    if token is None:
+        not_signed_in()
+    return digest(token)
 
 
 @dataclass(frozen=True, eq=False)
