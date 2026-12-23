@@ -87,13 +87,12 @@ class Joiner:
         return next(row for row in join_rows(self.club.storage, self.club.pool_id) if row["id"] == self.id)
 
 
-class SlowDecision:
-    """A decision whose headers are in the server while its body is still on the way, until finish() sends it."""
+class SlowPost:
+    """A POST whose headers are in the server while its body is still on the way, until finish() sends it."""
 
-    def __init__(self, joiner, decision):
-        self.client, self.path = joiner.club.client, f"{joiner.url}/decision"
-        self.body = json.dumps({"decision": decision}).encode()
-        self.headers = {**joiner.caller.headers, "Content-Type": "application/json", "Content-Length": str(len(self.body))}
+    def __init__(self, client, path, body, headers):
+        self.client, self.path, self.body = client, path, json.dumps(body).encode()
+        self.headers = {**headers, "Content-Type": "application/json", "Content-Length": str(len(self.body))}
         self.arrived, self.sent = threading.Event(), []
         self.answer = self.client.portal.start_task_soon(self._ask)
         assert self.arrived.wait(5)
@@ -121,6 +120,10 @@ class SlowDecision:
             self.client.portal.call(self.rest.set)
         self.answer.result(timeout=10)
         return self.sent[0]["status"], json.loads(self.sent[1]["body"])
+
+
+def slow_decision(joiner, decision) -> SlowPost:
+    return SlowPost(joiner.club.client, f"{joiner.url}/decision", {"decision": decision}, joiner.caller.headers)
 
 
 @pytest.fixture
@@ -259,10 +262,14 @@ def test_a_change_that_the_first_settle_made_reaches_the_polls(club, waiting, tr
     assert (holder.stored()["state"], holder.stored()["reason"]) == ("EXPIRED", "NO_DECISION")
 
 
-def test_a_poll_keeps_the_place_of_its_person_only(club, storage):
+@pytest.mark.parametrize("sign", ["a poll", "a repeated claim"])
+def test_a_sign_of_life_keeps_the_place_of_its_person_only(club, sign):
     _holder, second, third = club.claims("test.bir", "test.iki", "test.uc")
     club.clock.advance(11)
-    second.poll(wait=0)
+    if sign == "a poll":
+        second.poll(wait=0)
+    else:
+        assert claim(second.caller, club.token).json()["queue"] == {"ahead": 0}
     # Somebody else who knows the id of the attempt keeps nobody in the queue.
     assert club.person("test.yabanci").get(third.url).status_code == 403
     club.clock.advance(20)
@@ -475,12 +482,39 @@ def test_a_full_team_gets_no_invite_and_loses_no_place_of_the_limit(served, stor
 def test_an_accept_that_came_before_the_renewal_still_joins(club):
     """The two requests cross. The ACCEPT reaches the server first, and its body only after the captain renewed."""
     [holder] = club.claims("test.bir")
-    decision = SlowDecision(holder, "ACCEPT")
+    decision = slow_decision(holder, "ACCEPT")
     club.clock.advance(1)
     invite_of(club.client, club.id)
     assert holder.poll()["state"] == "HOLDING"
     status, answer = decision.finish()
     assert (status, answer["state"]) == (200, "JOINED")
+
+
+def test_an_accept_that_came_after_the_renewal_does_not_join(club):
+    """The renewal counts from its arrival too, although the ACCEPT is in the server before the new invite is made."""
+    [holder] = club.claims("test.bir")
+    renewal = SlowPost(club.client, f"/v1/teams/{club.id}/invite", {}, bearer(session_for(club.storage)))
+    club.clock.advance(1)
+    decision = slow_decision(holder, "ACCEPT")
+    club.clock.advance(1)
+    assert renewal.finish()[0] == 201
+    status, answer = decision.finish()
+    assert (status, answer["error"]["code"], answer["error"]["details"]) == (409, "ATTEMPT_CLOSED", {
+        "state": "CLOSED", "reason": "LINK_RENEWED", "lateAccept": False, "acceptArrivedInTime": False})
+
+
+def test_an_invite_that_could_not_be_stored_takes_no_place_of_the_limit(club, monkeypatch):
+    def broken(*_arguments, **_options):
+        raise RuntimeError("the disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(links, "create", broken)
+        for _ in range(joins.NEW_INVITES[0]):
+            with pytest.raises(RuntimeError):
+                club.captain.post(f"/v1/teams/{club.id}/invite")
+    # The old invite is still the live one, and the captain can make a new one.
+    assert club.person("test.bir").post("/v1/links/resolve", json={"token": club.token}).status_code == 200
+    invite_of(club.client, club.id)
 
 
 def test_thirty_new_invites_an_hour_for_a_team(served, storage, fake_clock):
@@ -691,6 +725,18 @@ def test_an_ack_and_a_decision_need_the_right_state(club):
     assert holder.decide("REJECT").status_code == 200
 
 
+def test_the_end_of_the_countdown_gives_the_seat_away_at_once(club):
+    """The report left the phone in time and its body took longer than the ten seconds. It protects no decision: it says
+    that none comes."""
+    holder, second = club.claims("test.bir", "test.iki")
+    club.clock.advance(9.5)
+    report = slow_decision(holder, "TIMEOUT")
+    club.clock.advance(0.6)
+    status, answer = report.finish()
+    assert (status, answer["state"], answer["reason"]) == (200, "EXPIRED", "TIME_UP")
+    assert second.poll()["state"] == "OFFERED"
+
+
 def test_refusals_that_write_keep_their_writes(club):
     """An ack or an ACCEPT that came too late ends the attempt before the clock does. The answer is a refusal, and the
     end of the attempt and the offer to the next person stay."""
@@ -718,7 +764,7 @@ def test_refusals_that_write_keep_their_writes(club):
 
 def test_the_bodies_are_checked_after_the_session(club):
     [holder] = club.claims("test.bir")
-    nobody = As(club.client, NO_SESSION)
+    strangers = [As(club.client, NO_SESSION), As(club.client, bearer("made-up"))]
     decision, ack = f"{holder.url}/decision", f"{holder.url}/ack"
     refused = [
         ("/v1/join-attempts", None, ["body"]), ("/v1/join-attempts", [], ["body"]),
@@ -730,7 +776,8 @@ def test_the_bodies_are_checked_after_the_session(club):
         (decision, {"decision": "ACCEPT", "seat": "STARTER"}, ["body.seat"]), (ack, {"seat": "STARTER"}, ["body.seat"]),
     ]
     for url, body, fields in refused:
-        refused_as(nobody.post(url, json=body), 401, "AUTH_REQUIRED")
+        for nobody in strangers:
+            refused_as(nobody.post(url, json=body), 401, "AUTH_REQUIRED")
         error = refused_as(holder.caller.post(url, json=body), 422, "VALIDATION_ERROR")
         assert [field["location"] for field in error["details"]["fields"]] == fields, (url, body)
         club.clock.advance(0.5)
@@ -757,7 +804,7 @@ def test_five_requests_a_second(club):
 def test_a_decision_whose_body_never_comes_is_let_go(storage, fake_clock):
     with serve(storage, "none", clock=fake_clock, join=JoinSettings(protect_max=0.05)) as client:
         [holder] = Club(client, storage, fake_clock).claims("test.bir")
-        status, answer = SlowDecision(holder, "ACCEPT").finish(send_body=False)
+        status, answer = slow_decision(holder, "ACCEPT").finish(send_body=False)
         assert (status, answer["error"]["code"], answer["error"]["details"]) == (408, "BODY_TIMEOUT", {})
 
 
