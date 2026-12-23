@@ -1,0 +1,124 @@
+"""The sessions of the join routes: the cache that the polls read (app/joinlive.py), and the session that a writing
+route reads inside its own transaction (app/accounts.py)."""
+import asyncio
+from datetime import timedelta
+
+import pytest
+from fastapi import HTTPException, Request
+
+from app import accounts
+from app.db import connector
+from app.joinlive import SessionCache
+from tests.helpers import execute, rows, session_for, user_id_of
+
+DAY = 24 * 3600
+
+
+def test_an_entry_answers_for_a_minute_and_never_past_the_end_of_its_session():
+    cache = SessionCache()
+    cache.put("long", "u1", ends_at=1000 + DAY, now=1000)
+    cache.put("short", "u2", ends_at=1010, now=1000)
+    assert cache.get("long", 1000) == "u1" and cache.get("short", 1009.9) == "u2" and cache.get("other", 1000) is None
+    # The end of a session ends its polls at once.
+    assert cache.get("short", 1010) is None
+    # An operator who deletes a session from another process stops its polls within a minute.
+    assert cache.get("long", 1059.9) == "u1" and cache.get("long", 1060) is None
+    # The entry is gone, not only hidden from this moment.
+    assert cache.get("long", 1000) is None
+
+
+def test_a_clock_set_back_does_not_lengthen_the_trust():
+    cache = SessionCache()
+    cache.put("token", "u1", ends_at=1000 + DAY, now=1000)
+    assert cache.get("token", 400) is None
+
+
+def test_an_eviction_counts_at_once_and_leaves_the_others():
+    cache = SessionCache()
+    for token, user in (("a", "u1"), ("b", "u1"), ("c", "u1"), ("d", "u2")):
+        cache.put(token, user, ends_at=DAY, now=0)
+
+    def live():
+        return [token for token in "abcd" if cache.get(token, 1)]
+
+    cache.evict("a")
+    assert live() == ["b", "c", "d"]
+    # A password change keeps the session that made it, the end of an account keeps none.
+    cache.evict_user("u1", keep="c")
+    assert live() == ["c", "d"]
+    cache.evict_user("u1")
+    assert live() == ["d"]
+
+
+@pytest.mark.parametrize("evict", [lambda cache: cache.evict("token"), lambda cache: cache.evict_user("u1")],
+                         ids=["logout", "every session of the account"])
+def test_a_read_that_began_before_a_logout_is_not_stored(evict):
+    """The entry does not exist yet when the logout comes, so the eviction finds nothing. The read still loses."""
+    cache = SessionCache()
+    before = cache.generation()
+    evict(cache)
+    cache.put("token", "u1", ends_at=DAY, now=0, generation=before)
+    assert cache.get("token", 1) is None
+    cache.put("token", "u1", ends_at=DAY, now=0, generation=cache.generation())
+    assert cache.get("token", 1) == "u1"
+
+
+def test_old_entries_leave_the_memory():
+    cache = SessionCache()
+    cache.put("old", "u1", ends_at=DAY, now=0)
+    cache.put("ended", "u2", ends_at=90, now=50)
+    cache.put("new", "u3", ends_at=DAY, now=50)
+    cache.prune(100)
+    assert list(cache._entries) == ["new"]
+
+
+# --- the session of a route that writes in the order of its arrival -------------------------------------------
+
+def refusal(function, *arguments):
+    with pytest.raises(HTTPException) as refused:
+        function(*arguments)
+    return refused.value.status_code, refused.value.detail["code"]
+
+
+def test_the_key_of_a_session_comes_from_the_header_alone():
+    def key(*headers):
+        scope = {"type": "http", "headers": [(b"authorization", header) for header in headers]}
+        return asyncio.run(accounts.session_key(Request(scope)))
+
+    assert key(b"Bearer abc") == accounts.digest("abc") == key(b"bearer  abc ")
+    for wrong in ((), (b"",), (b"Bearer",), (b"Bearer ",), (b"Basic abc",), (b"Bearer " + b"a" * 101,)):
+        assert refusal(key, *wrong) == (401, "AUTH_REQUIRED")
+
+
+def test_a_session_is_read_inside_the_transaction_that_writes(storage, clock):
+    token = accounts.digest(session_for(storage))
+    connect = connector(storage / "volleystat.sqlite3")
+
+    def used():
+        [row] = rows(storage, "SELECT last_used_at FROM sessions")
+        return row["last_used_at"]
+
+    def read():
+        # One transaction: the session is no second write transaction behind the first, which would raise.
+        with connect(write=True) as db:
+            return accounts.session_in(db, token, accounts.now())["id"]
+
+    opened = used()
+    assert read() == user_id_of(storage)
+    clock.advance(minutes=59)
+    read()
+    assert used() == opened
+    clock.advance(minutes=1)
+    read()
+    assert used() == accounts.iso(clock.now)
+    # The time of the last use belongs to the caller's transaction and goes with it.
+    clock.advance(hours=2)
+    with pytest.raises(ValueError), connect(write=True) as db:
+        accounts.session_in(db, token, accounts.now())
+        raise ValueError("the route refuses")
+    assert used() == accounts.iso(clock.now - timedelta(hours=2))
+
+    clock.advance(days=30)
+    assert refusal(read) == (401, "AUTH_REQUIRED")
+    execute(storage, "DELETE FROM sessions")
+    assert refusal(read) == (401, "AUTH_REQUIRED")
