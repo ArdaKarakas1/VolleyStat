@@ -2,7 +2,7 @@
 
 **Tarih:** 12 Kasım 2026, güncelleme 23 Aralık 2026 · **Kaynaklar:** V4 devir raporu, `docs/API_V1.md`, `docs/GAP_ANALYSIS.md`, `ml/README.md`
 
-Bu belge maç videosunu istatistiğe çeviren yapay zekânın mühendislik planını anlatır. Belgenin iki okuru vardır: ürün sahibi ve işi sürdürecek mühendis. Depoda eğitilmiş model yoktur. Belgenin doğruluk sayıları yalnız bölüm 2.4'te ve bölüm 3'ün "Ön deneme" kısmında durur. O sayılar iki eski televizyon videosundan gelir. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Sayılar ürünün çekim biçimi, yani arka çizginin arkasında sabit duran telefon, hakkında bilgi vermez. Belgedeki eşikler V4 raporunun hedefleridir ve ölçüm sonucu değildir. Belge başka depoların kendi ölçüm sayılarını da aktarmaz, çünkü o sayılar başka görüntülerden gelir.
+Bu belge maç videosunu istatistiğe çeviren yapay zekânın mühendislik planını anlatır. Belgenin iki okuru vardır: ürün sahibi ve işi sürdürecek mühendis. Depoda eğitilmiş model yoktur. Belgedeki bütün doğruluk sayıları bölüm 2.4'teki ilk ölçümden ve bölüm 3'teki ön denemeden gelir. İkisi de aynı iki eski televizyon videosunu kullanır. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Sayılar ürünün çekim biçimi, yani arka çizginin arkasında sabit duran telefon, hakkında bilgi vermez. Belgedeki eşikler V4 raporunun hedefleridir ve ölçüm sonucu değildir. Belge başka depoların kendi ölçüm sayılarını da aktarmaz, çünkü o sayılar başka görüntülerden gelir.
 
 Lisans notlarındaki iki işaret şunu söyler:
 
