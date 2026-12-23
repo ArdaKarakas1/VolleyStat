@@ -301,6 +301,70 @@ def test_a_writer_waits_at_most_its_whole_wait_in_steps():
         pass
 
 
+def test_a_turn_that_comes_as_the_wait_ends_is_taken():
+    """The writer ahead lets go between the end of the last step and the last look at the gate. Nobody would open
+    the next gate if this writer left now."""
+    lock = WriterLock(wait=1.0, step=1.0)
+    ahead = lock.held()
+    ahead.__enter__()
+    ticket = lock.reserve()
+
+    class LateGate:
+        def __init__(self, gate):
+            self.gate = gate
+
+        def acquire(self, blocking=True, timeout=-1):
+            if blocking:
+                ahead.__exit__(None, None, None)
+                return False
+            return self.gate.acquire(blocking=False)
+
+        def release(self):
+            self.gate.release()
+
+    ticket.gate = LateGate(ticket.gate)
+    # The writer stands in another thread, as every second writer of the server does.
+    ran = []
+
+    def writer():
+        with lock.held(ticket):
+            ran.append("late")
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    thread.join(5)
+    assert ran == ["late"]
+    with lock.held():
+        pass
+
+
+def test_giving_back_a_ticket_in_use_changes_nothing():
+    """A request that ends early gives its ticket back while its thread still waits or writes. The writer keeps
+    its place, and nobody runs beside it."""
+    lock = WriterLock(wait=5.0, step=0.1)
+    with Holder(lock) as holder:
+        ticket, ran = lock.reserve(), []
+
+        def writer():
+            with lock.held(ticket):
+                lock.give_back(ticket)
+                other = lock.reserve()
+                ran.append(other.gate.acquire(blocking=False))
+                lock.give_back(other)
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while not ticket.used and time.monotonic() < deadline:
+            time.sleep(0.001)
+        lock.give_back(ticket)
+        holder.release.set()
+        thread.join(5)
+    assert ran == [False], "the writer lost its place, or a second one ran beside it"
+    with lock.held():
+        pass
+
+
 def test_an_interrupted_wait_lets_the_next_writer_run():
     """A signal ends the wait of a writer whose turn has just come. Nobody may stay behind its ticket."""
     lock = WriterLock(wait=1.0, step=1.0)
