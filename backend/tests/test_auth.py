@@ -391,7 +391,8 @@ def test_the_operator_code_is_stored_as_a_digest(gated, storage):
     assert rows(storage, "SELECT code_hash, kind FROM operator_codes") == [(hashlib.sha256(plain.encode()).hexdigest(), "SIGNUP")]
 
 
-def test_a_link_finds_no_invite_before_invites_exist(gated):
+def test_a_link_that_no_invite_has_opens_no_account(gated):
+    # What an invite opens stands in test_signup_links.py.
     for link in ({"token": "x" * 22}, {"code": "K7QF-2M9X"}):
         response = register(gated, link=link)
         assert (response.status_code, error(response)["code"]) == (404, "LINK_NOT_FOUND")

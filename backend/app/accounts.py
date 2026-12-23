@@ -520,6 +520,13 @@ class RegisterInput(BaseModel):
     link: LinkReference | None = None
     operatorCode: str | None = Field(default=None, max_length=64)
 
+    @model_validator(mode="after")
+    def one_way_in(self):
+        # Each of them says how the account opens and which quota it gets.
+        if self.link is not None and self.operatorCode is not None:
+            raise ValueError("A registration names a link or an operator code, not both")
+        return self
+
 
 class LoginInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -680,6 +687,8 @@ def current_user_dependency(connect) -> Callable[..., Caller]:
 def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: HashPool,
            current_user: Callable[..., Caller], files: deletion.MediaFiles, release: Callable[[str], None],
            uptime: Callable[[Any], float], queue: JoinQueue, link_key: LinkKey) -> APIRouter:
+    # Imported here: both modules import this one.
+    from . import joins, links
     routes = APIRouter()
 
     def open_session(db, user_id: str, moment: datetime) -> dict[str, str]:
@@ -709,6 +718,15 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
             return None
         return hashed
 
+    def refuse_unless_it_opens_accounts(db, link, at: float) -> None:
+        """410 for a link that ended, and 403 once it opened as many accounts as it may, or all the links of the
+        account that made it did."""
+        links.refuse_unless_live(db, link, at)
+        scope, until = links.signup_limit(db, link, at)
+        if scope is not None:
+            fail("SIGNUP_LINK_LIMIT", "This link opens no more accounts", 403, scope=scope,
+                 **({} if until is None else {"untilAt": links.iso_time(until)}))
+
     async def check_own_password(user, password: str, moment: datetime) -> None:
         """403 PASSWORD_WRONG on a wrong password, counted under the account's own key.
 
@@ -728,12 +746,18 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
     async def register(payload: RegisterInput, request: Request):
         """Open an account. The gate comes first, so nothing about the username leaks while it is closed."""
         moment = now()
-        # The gate: an invite link (later slices), an operator code, or nothing while sign-up is open (the
-        # default; the operator closes it with VOLLEYSTAT_SIGNUP=link). A wrong code never opens an OPEN account.
-        code_hash = None
+        # The gate: a link that people join by, an operator code, or nothing while sign-up is open (the default; the
+        # operator closes it with VOLLEYSTAT_SIGNUP=link). A wrong link or code never opens an OPEN account.
+        code_hash, signup_via = None, "OPEN"
         if payload.link is not None:
-            fail("LINK_NOT_FOUND", "No live link has this token or code", 404)
-        if payload.operatorCode is not None:
+            def kind_of_link() -> str:
+                with connect() as db:
+                    link = joins.find_link(db, link_key, limiter, payload.link, None)
+                    refuse_unless_it_opens_accounts(db, link, moment.timestamp())
+                    return link["kind"]
+
+            signup_via = "INVITE" if await run_in_threadpool(kind_of_link) == links.TEAM_INVITE else "OPEN_MATCH"
+        elif payload.operatorCode is not None:
             plain = normalize_operator_code(payload.operatorCode)
             code_hash = digest(plain) if plain is not None else None
 
@@ -745,6 +769,7 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
 
             if not await run_in_threadpool(code_is_live):
                 fail("SIGNUP_CODE_INVALID", "The operator code is not valid", 403)
+            signup_via = "SIGNUP_CODE"
         elif signup_mode != "OPEN":
             fail("SIGNUP_CLOSED", "Registration needs an invite link or an operator code", 403, reason="NO_LINK")
         # The fields, in the order the app shows them.
@@ -773,13 +798,22 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                     # Another registration used the code in the meantime. (Its expiry was checked at this
                     # request's moment above, so a check here would add nothing.)
                     fail("SIGNUP_CODE_INVALID", "The operator code is not valid", 403)
+                link, stored_at = None, now().timestamp()
+                if payload.link is not None:
+                    # Once more: while the hash ran, the link can have ended, and others can have taken the last place.
+                    # The code passed the gate, so it is no guess and takes no place among them.
+                    link = links.look_up(db, link_key, payload.link.token, payload.link.code)
+                    if link is None:
+                        fail("LINK_NOT_FOUND", "No live link has this token or code", 404)
+                    refuse_unless_it_opens_accounts(db, link, stored_at)
                 if db.execute("SELECT 1 FROM users WHERE username=?", (payload.username,)).fetchone():
                     fail("USERNAME_TAKEN", "The username is taken", 409)
                 user_id = new_id()
                 db.execute("INSERT INTO users(id, username, display_name, password_hash, created_at, password_changed_at,"
                            " signup_via) VALUES(?,?,?,?,?,?,?)",
-                           (user_id, payload.username, display_name, stored, iso(moment), iso(moment),
-                            "SIGNUP_CODE" if code_hash is not None else "OPEN"))
+                           (user_id, payload.username, display_name, stored, iso(moment), iso(moment), signup_via))
+                if link is not None:
+                    links.count_signup(db, link, user_id, stored_at)
                 session = open_session(db, user_id, moment)
                 device = remember_device(db, user_id, None, moment)
                 user = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
