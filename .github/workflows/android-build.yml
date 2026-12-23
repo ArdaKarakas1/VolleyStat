@@ -136,7 +136,7 @@ jobs:
           working-directory: android
           script: ./gradlew --no-daemon :app:connectedDebugAndroidTest
       - name: The device tests must have run, not skipped
-        run: python tools/require_tests_ran.py android/app/build/outputs/androidTest-results 4
+        run: python tools/require_tests_ran.py android/app/build/outputs/androidTest-results 5
       # A failed device run is diagnosed from this log: every request the app made and its status.
       - name: Backend log
         if: always()
