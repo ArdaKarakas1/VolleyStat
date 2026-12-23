@@ -801,6 +801,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** How long one question of the lists waits for its answer. A test waits less. */
+    @Volatile internal var refreshTimeoutMs = REFRESH_TIMEOUT_MS
+
     /** The time a running upload waits on. A test puts its own clock here. */
     @Volatile internal var uploadClock = WaitClock()
 
@@ -998,7 +1001,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val videoId = asked.check?.videoId ?: continue
                 val answer = withContext(Dispatchers.IO) {
                     try {
-                        Result.success(jobOf(api, videoId, startIfMissing = analyzer, timeoutMs = REFRESH_TIMEOUT_MS))
+                        Result.success(jobOf(api, videoId, startIfMissing = analyzer, timeoutMs = refreshTimeoutMs))
                     } catch (error: IOException) {
                         Result.failure(error)
                     } catch (error: JSONException) {

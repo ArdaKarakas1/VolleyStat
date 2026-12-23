@@ -3,6 +3,7 @@ package com.voleybolveveleybol.volleystat.data
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
+import okhttp3.mockwebserver.MockResponse
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -16,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import kotlin.concurrent.thread
 
 /** Runs under Robolectric only because org.json is an Android class. Bytes are generated, not real video. */
 @RunWith(RobolectricTestRunner::class)
@@ -166,11 +168,13 @@ class UploadEngineTest {
         assertEquals(0, opens)
     }
 
-    @Test fun aServiceThatIsNotThisApiIsReportedAsARefusalAndNotAsACrash() {
+    /** No word of the server came, so the app does not say that the server refused the upload. */
+    @Test fun aServiceThatIsNotThisApiIsNoServerAndNoCrash() {
         server.answersWithAPage = true
         val failure = assertThrows(UploadException::class.java) { run() }
-        assertEquals(UploadFailure.SERVER_REFUSED, failure.failure)
+        assertEquals(UploadFailure.SERVER_UNREACHABLE, failure.failure)
         assertEquals(0, opens)
+        assertEquals("the API was never heard, so a wrong address ends the run soon", 2_000L + 5_000 + 15_000, now)
     }
 
     @Test fun cancellingKeepsTheSessionForALaterResume() {
@@ -501,6 +505,127 @@ class UploadEngineTest {
         assertThrows(UploadException::class.java) { run() }
         assertEquals(0L, now)
         assertEquals(2, server.chunksReceived)
+    }
+
+    /** The server is busy or closes its doors and says so itself. A gateway's 503 has no envelope. */
+    @Test fun aBusyServerThatNamesItsReasonIsARefusal() {
+        server.refuseUpload = Triple(503, "SERVER_BUSY", JSONObject())
+        val failure = assertThrows(UploadException::class.java) { run() }
+        assertEquals(UploadFailure.SERVER_REFUSED to "SERVER_BUSY", failure.failure to failure.serverCode)
+        assertEquals(0L, now)
+        assertTrue(connection.isEmpty())
+    }
+
+    // An answer that no route of this API gives: a captive portal or a gateway speaks while the server is out of reach.
+
+    private fun page(status: Int = 200) = MockResponse().setResponseCode(status).setHeader("Content-Type", "text/html").setBody("<html>Sign in to this network</html>")
+    private val portals = mapOf(
+        "a page" to { page() }, "an empty answer" to { MockResponse() }, "a 404 of its own" to { page(404) }, "a 511" to { page(511) },
+        "a redirect" to { MockResponse().setResponseCode(302).setHeader("Location", "http://portal.example/login") },
+    )
+
+    @Test fun aPortalThatAnswersForTheServerIsALostConnectionAtEveryStep() {
+        val steps = mapOf<String, (FakeServer, String) -> Boolean>(
+            "the opening" to { _, request -> request != "GET /health" },
+            "the second chunk and all that follows it" to { server, _ -> server.stored.size() == (4 * mib).toInt() },
+            "the check" to { server, _ -> server.stored.size() == data.size },
+        )
+        portals.forEach { (name, answer) ->
+            steps.forEach { (step, reached) ->
+                now = 0
+                connection.clear()
+                FakeServer().use { behind ->
+                    behind.foreignAnswer = { request -> if (now < 600_000 && reached(behind, request)) answer() else null }
+                    assertEquals("$name at $step", VideoCheck.READY, run(api = ApiClient(behind.baseUrl)).status)
+                    assertArrayEquals(data, behind.stored.toByteArray())
+                    assertEquals("$name at $step: one match and one upload", 1 to 1, behind.matchesCreated to behind.uploadsCreated)
+                    assertEquals("$name at $step: no byte goes twice", 3, behind.chunksReceived)
+                    assertTrue("$name at $step", now >= 600_000 && connection.any { it.second })
+                }
+            }
+        }
+    }
+
+    /** The match request reads nothing from its answer. An empty page there must not pass for a match the server has. */
+    @Test fun aMatchThatOnlyAPortalHeardOfIsCreatedAgain() {
+        var portal = 1
+        server.foreignAnswer = { request -> if (request.startsWith("PUT /matches/") && portal-- > 0) MockResponse() else null }
+        assertEquals(VideoCheck.READY, run().status)
+        assertEquals(1, server.matchesCreated)
+        assertEquals(2_000L, now)
+    }
+
+    /** A gateway with a size limit of its own refuses the same chunk every time. */
+    @Test fun aChunkAGatewayFindsTooLargeEndsTheRun() {
+        server.foreignAnswer = { request -> if (isChunk(request)) page(413) else null }
+        val failure = assertThrows(UploadException::class.java) { run() }
+        assertEquals(UploadFailure.SERVER_REFUSED to "HTTP_413", failure.failure to failure.serverCode)
+        assertEquals(4, server.requests.count(isChunk))
+    }
+
+    /** The answer names JSON, so it may be this API in another version. More waiting would not make the app understand it. */
+    @Test fun anAnswerInJsonThatTheAppCanNotReadIsAskedForAFewTimesMore() {
+        var strange = 3
+        val other = { MockResponse().setHeader("Content-Type", "application/json").setBody("{\"ok\": true}") }
+        server.foreignAnswer = { request -> if (request == chunk(4 * mib) && strange-- > 0) other() else null }
+        assertEquals(VideoCheck.READY, run().status)
+        assertEquals(2_000L + 5_000 + 15_000, now)
+        assertTrue(connection.isEmpty())
+
+        listOf("GET /uploads/upload-1", "POST /uploads/upload-1/complete", "GET /videos/video-1").forEach { request ->
+            now = 0
+            val saved = sessions.last()
+            val asked = server.requests.size
+            server.status = if (request.startsWith("GET /videos")) "COMPLETED" else "UPLOADING"
+            server.foreignAnswer = { if (it == request) other() else null }
+            val failure = assertThrows(request, UploadException::class.java) { run(saved) }
+            assertEquals(request, UploadFailure.SERVER_REFUSED to "UNEXPECTED_ANSWER", failure.failure to failure.serverCode)
+            assertEquals(request, 4, server.requests.drop(asked).count { it == request })
+        }
+    }
+
+    /** A server that lost bytes is asked again after ever longer waits, and the time without a step goes on. */
+    @Test fun anOffsetTheServerMovedBackIsNoStepForward() {
+        val tries = mutableListOf<Long>()
+        server.offline = { request ->
+            val gone = isChunk(request) && now < 20_000 && (tries.isNotEmpty() || server.stored.size() > 0)
+            if (gone) {
+                tries += now
+                server.stored.reset()
+            }
+            gone
+        }
+        assertEquals(VideoCheck.READY, run().status)
+        assertArrayEquals(data, server.stored.toByteArray())
+        assertEquals(listOf(0L, 2_000L, 7_000L), tries)
+        assertTrue("the wait counts from the first loss", connection.any { (_, lost, since) -> lost && since == 7_000L })
+    }
+
+    /** A line that is slow and still moves. The whole chunk takes longer than the time a standing one gets. */
+    @Test fun aSlowBodyThatKeepsMovingArrives() {
+        val size = 4 * 1024 * 1024
+        java.net.ServerSocket().use { slow ->
+            slow.receiveBufferSize = 4096
+            slow.bind(java.net.InetSocketAddress("127.0.0.1", 0))
+            thread {
+                slow.accept().use { line ->
+                    val input = line.getInputStream()
+                    var head = ""
+                    while (!head.endsWith("\r\n\r\n")) head += input.read().toChar()
+                    var left = size
+                    while (left > 0) {
+                        left -= input.readNBytes(minOf(left, size / 40)).size
+                        Thread.sleep(50)
+                    }
+                    val answer = "{\"nextOffset\": $size}"
+                    line.getOutputStream().run { write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${answer.length}\r\n\r\n$answer".toByteArray()); flush() }
+                }
+            }
+            val api = ApiClient("http://127.0.0.1:${slow.localPort}/v1", writeStallMs = 700)
+            val started = System.nanoTime()
+            assertEquals(size.toLong(), api.putChunk("upload-1", 0, ByteArray(size), size))
+            assertTrue("the line was slow enough to tell", (System.nanoTime() - started) / 1_000_000 > 1_400)
+        }
     }
 
     /** A router that lost its own line takes no byte and breaks no connection either. */

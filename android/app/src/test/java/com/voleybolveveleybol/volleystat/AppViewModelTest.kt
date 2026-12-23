@@ -1685,6 +1685,23 @@ class AppViewModelTest {
         assertEquals(MatchStatus.REPORT_READY, vm.stateOf("A"))
     }
 
+    /** The server is on its way down or the line is bad. The next look at the lists does not wait for the last one for a whole minute. */
+    @Test fun aServerThatNeverAnswersHoldsTheListsUpForAMomentOnly() {
+        val answer = holding(latest("A")) { ok(job("jA", "video-A", "PROCESSING")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"), stored("B", "QUEUED"))))
+        assertEquals("nobody waits for these answers", 15_000, vm.refreshTimeoutMs)
+        vm.refreshTimeoutMs = 200
+        try {
+            vm.refreshMatches()
+            await("the first question") { latest("A") in requests }
+            // The JVM asks once more by itself when an answer does not come, so the count says when the first look ended.
+            await("the second look") { vm.refreshMatches(); requests.count { it == latest("A") } >= 3 }
+            assertFalse("without an answer the other matches wait", latest("B") in requests)
+        } finally {
+            answer.countDown()
+        }
+    }
+
     @Test fun aMatchRemovedDuringTheQuestionDoesNotComeBack() {
         val answer = holding(latest("A")) { ok(job("jA", "video-A", "PROCESSING")) }
         on(latest("B")) { ok(job("jB", "video-B", "PROCESSING")) }

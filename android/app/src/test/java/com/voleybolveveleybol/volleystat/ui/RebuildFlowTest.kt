@@ -296,6 +296,26 @@ class RebuildFlowTest {
         assertFalse(awake())
     }
 
+    /** Nobody films there: the app still asks for the camera, or the phone has none. */
+    @Test fun aCameraScreenWithoutACameraLetsTheDisplayGo() {
+        shadowOf(context).denyPermissions(Manifest.permission.CAMERA)
+        launch(StoredState(draft = draft))
+        toSource()
+        button(R.string.action_record).performClick()
+        waitFor(R.string.record_permission_title)
+        assertFalse("the question for the camera", awake())
+        systemBack()
+        waitFor(R.string.source_title)
+
+        slowCamera()
+        button(R.string.action_record).performClick()
+        until("the camera screen") { described(R.string.record_start) }
+        assertTrue("the camera may still come", awake())
+        cameraMayStart()
+        waitFor(R.string.record_no_camera)
+        assertFalse(awake())
+    }
+
     // ----- Home and Maçlar ask the server for the state of a match -----
 
     private val analysing = MatchRecord(

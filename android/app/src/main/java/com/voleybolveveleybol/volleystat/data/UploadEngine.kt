@@ -71,6 +71,8 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
         } catch (error: UploadCancelled) {
             throw error
         } catch (error: ApiException) {
+            // Whatever answers at this address, it is not the server. Nobody refused the upload.
+            if (error.answeredByAnother) throw UploadException(UploadFailure.SERVER_UNREACHABLE, error.code, error)
             throw UploadException(UploadFailure.SERVER_REFUSED, error.code, error)
         } catch (error: IOException) {
             throw UploadException(UploadFailure.SERVER_UNREACHABLE, cause = error)
@@ -140,13 +142,14 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
     /**
      * Decides after a failed step whether the run waits and goes on, and waits.
      *
-     * - No answer came (no connection, a reset, a timeout): the run goes on until the user ends it. A 502, 503 or 504
-     *   without the API's error envelope is the same case: something in front of the server answered in its place
-     *   because it could not reach it.
+     * - No answer came (no connection, a reset, a timeout): the run goes on until the user ends it. An answer that
+     *   something else gave in the server's place is the same case ([ApiException.answeredByAnother]): a gateway that could
+     *   not reach the server, or the login page of another network. This run heard the server before, so the address is right.
      * - Any other 5xx without the envelope: the server got the request and broke at it, a program fault or a server
      *   that somebody stopped by force. Every step can be repeated without harm, so the run tries a few times more.
      *   A fault that stays is one the user should hear of, and at the last step every try makes the server read the
-     *   whole file again, so this does not go on for ever.
+     *   whole file again, so this does not go on for ever. A success the app can not read counts here too, and so does
+     *   a stranger at the address before the server was heard once: the address itself can be wrong.
      * - Everything else is a refusal, a 507 STORAGE_FULL included, or a file the phone can not read. Waiting changes neither.
      *
      * A server that restarts during its check of the file drops the connection. The next round finds the upload
@@ -157,6 +160,7 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
         private var faults = 0
         private var lostAtMs: Long? = null
         private var lost = false
+        private var heard = false
 
         /** Runs [step] until the server answers it. */
         fun <T> untilAnswered(step: () -> T): T {
@@ -175,12 +179,12 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
         /** Waits until the step that failed with [error] is worth another try, or throws [error] when no wait can help. */
         fun waitAfter(error: IOException) {
             when {
-                error.lostConnection -> {
+                lostConnection(error) -> {
                     checkCancelled()
                     if (lostAtMs == null) lostAtMs = clock.nowMs()
                     report(true)
                 }
-                error is ApiException && error.status >= 500 && error.withoutEnvelope && faults < FAULT_TRIES -> {
+                error is ApiException && (error.withoutEnvelope || error.code == "UNEXPECTED_ANSWER") && faults < FAULT_TRIES -> {
                     faults++
                     // A broken answer is an answer: the connection is there again.
                     if (lost) report(false)
@@ -193,6 +197,7 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
 
         /** A step went through: the next loss starts with the short waits again. */
         fun movedOn() {
+            heard = true
             tries = 0
             faults = 0
             if (lostAtMs == null) return
@@ -204,18 +209,17 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
             this.lost = lost
             onConnection(lost, lostAtMs?.let { clock.nowMs() - it } ?: 0)
         }
-    }
 
-    private val ApiException.withoutEnvelope get() = code == "HTTP_$status"
-
-    /** No answer of the API came, and one may come later. An address the phone can not even read never answers. */
-    private val IOException.lostConnection
-        get() = when (this) {
-            is ApiException -> status in 502..504 && withoutEnvelope
+        /** No answer of the API came, and one may come later. An address the phone can not even read never answers. */
+        private fun lostConnection(error: IOException) = when (error) {
+            // 502 to 504 say in so many words that a server stands behind them. A gateway that finds a chunk too large (413) finds it
+            // so every time.
+            is ApiException -> error.answeredByAnother && (error.status in 502..504 || (heard && error.status != 413))
             is UploadException, is UploadCancelled, is SourceException -> false
-            is RequestNotSent -> cause !is MalformedURLException
+            is RequestNotSent -> error.cause !is MalformedURLException
             else -> true
         }
+    }
 
     /** Sleeps in short steps, so that a pause, a removal or a logout never waits for the end of a long one. */
     private fun pause(ms: Long, checkCancelled: () -> Unit) {
@@ -243,7 +247,8 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
             val status = try {
                 api.uploadStatus(saved)
             } catch (error: ApiException) {
-                if (error.status != 404) throw error
+                // Only the server's own 404 says that the upload is gone.
+                if (error.status != 404 || error.withoutEnvelope) throw error
                 null
             }
             when (status?.status) {

@@ -56,6 +56,8 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
     var loseAnswer: (String) -> Boolean = { false }
     /** An answer that something other than the API gives, as a gateway or a server that broke does: a status and no envelope. */
     var plainAnswer: (String) -> Int? = { null }
+    /** The whole answer of something that stands before the API, as a captive portal gives it. */
+    var foreignAnswer: (String) -> MockResponse? = { null }
     /**
      * What the check of the whole file does when a complete asks for it. True: the server is still at the check, so the
      * upload stands at FINALIZING and the answer is 409 UPLOAD_FINALIZING. False: this request gets the result.
@@ -82,6 +84,7 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
                     requests += key
                     if (offline(key)) return@synchronized dropped()
                     plainAnswer(key)?.let { return@synchronized MockResponse().setResponseCode(it).setHeader("Content-Type", "text/plain").setBody("no envelope") }
+                    foreignAnswer(key)?.let { return@synchronized it }
                     val answer = try {
                         route(request)
                     } catch (error: Exception) {

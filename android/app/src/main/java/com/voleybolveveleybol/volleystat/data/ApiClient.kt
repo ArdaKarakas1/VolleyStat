@@ -60,6 +60,22 @@ class ApiException(
      */
     val leavesOutcomeUnknown: Boolean
         get() = (status in 500..599 && status != 511 && code != "SERVER_BUSY") || (status in 200..299 && code == "UNEXPECTED_ANSWER" && namesJson(contentType))
+
+    /** An error status whose body carried no envelope of this API. Every error the API itself answers with has one, a wrong route included. */
+    val withoutEnvelope: Boolean get() = code == "HTTP_$status"
+
+    /**
+     * No route of this API answers so: something between the phone and the server spoke in its place, a gateway that can not reach
+     * it or a network that wants a login first. The server never saw the request, or its answer never came. A 5xx outside this list
+     * can be the server itself, broken at the request, and so can a success in JSON that the app can not read.
+     */
+    val answeredByAnother: Boolean
+        get() = when (status) {
+            in 200..299 -> code == "UNEXPECTED_ANSWER" && !namesJson(contentType)
+            in 300..399 -> true
+            in 400..499, 502, 503, 504, 511 -> withoutEnvelope
+            else -> false
+        }
 }
 
 /** Whether a Content-Type header names JSON, as the API's answers do: application/json, with any parameters. */
@@ -348,13 +364,18 @@ class ApiClient(
 
     /**
      * Creates the match under [matchId], an id this phone chose, or finds it already there.
-     * The call can be repeated: the server never creates a second match and never changes the first.
+     * The call can be repeated: the server never creates a second match and never changes the first. The call reads
+     * nothing from the answer but its Content-Type: an empty page of a captive portal is no match the server has.
      */
     fun putMatch(matchId: String, match: MatchInfo) {
         val body = JSONObject().put("homeTeamName", match.homeTeam).put("awayTeamName", match.awayTeam)
             .putOpt("name", match.name).putOpt("playedOn", match.playedOn).putOpt("venue", match.venue)
             .put("kind", match.kind).put("rules", rulesJson(match.rules))
-        request("PUT", "/matches/$matchId", body.toString().toByteArray())
+        val received = Received()
+        request("PUT", "/matches/$matchId", body.toString().toByteArray(), received = received)
+        if (!namesJson(received.contentType)) {
+            throw ApiException(received.status, "UNEXPECTED_ANSWER", "The answer is not JSON", JSONObject(), contentType = received.contentType)
+        }
     }
 
     /**
@@ -378,24 +399,37 @@ class ApiClient(
     fun createUpload(matchId: String, fileName: String, sizeBytes: Long, mimeType: String, sha256: String): UploadTicket {
         val body = JSONObject().put("fileName", fileName).put("sizeBytes", sizeBytes).put("mimeType", mimeType)
             .put("rightsAttested", true).put("allowTraining", false).put("clientSha256", sha256)
-        val json = request("POST", "/matches/$matchId/uploads", body.toString().toByteArray())
-        return UploadTicket(json.getString("uploadId"), json.getLong("nextOffset"), json.getInt("chunkSizeBytes"))
+        val received = Received()
+        return readable(received) {
+            val json = request("POST", "/matches/$matchId/uploads", body.toString().toByteArray(), received = received)
+            UploadTicket(json.getString("uploadId"), json.getLong("nextOffset"), json.getInt("chunkSizeBytes"))
+        }
     }
 
     fun uploadStatus(uploadId: String): UploadStatus {
-        val json = request("GET", "/uploads/$uploadId")
-        return UploadStatus(json.getLong("nextOffset"), json.getString("status"), json.optStringOrNull("videoId"))
+        val received = Received()
+        return readable(received) {
+            val json = request("GET", "/uploads/$uploadId", received = received)
+            UploadStatus(json.getLong("nextOffset"), json.getString("status"), json.optStringOrNull("videoId"))
+        }
     }
 
     /** Returns the offset the server expects next. */
-    fun putChunk(uploadId: String, offset: Long, buffer: ByteArray, length: Int): Long =
-        request("PUT", "/uploads/$uploadId/chunks?offset=$offset", buffer, length, "application/octet-stream").getLong("nextOffset")
+    fun putChunk(uploadId: String, offset: Long, buffer: ByteArray, length: Int): Long {
+        val received = Received()
+        return readable(received) { request("PUT", "/uploads/$uploadId/chunks?offset=$offset", buffer, length, "application/octet-stream", received = received).getLong("nextOffset") }
+    }
 
     /** The server hashes and probes the whole file here, so this call can take minutes. */
-    fun complete(uploadId: String): VideoCheck =
-        parseVideo(request("POST", "/uploads/$uploadId/complete", ByteArray(0), timeoutMs = 300_000))
+    fun complete(uploadId: String): VideoCheck {
+        val received = Received()
+        return readable(received) { parseVideo(request("POST", "/uploads/$uploadId/complete", ByteArray(0), timeoutMs = 300_000, received = received)) }
+    }
 
-    fun video(videoId: String): VideoCheck = parseVideo(request("GET", "/videos/$videoId"))
+    fun video(videoId: String): VideoCheck {
+        val received = Received()
+        return readable(received) { parseVideo(request("GET", "/videos/$videoId", received = received)) }
+    }
 
     /**
      * Removes the match and everything the server holds for it: uploads, videos, analyses and decisions.

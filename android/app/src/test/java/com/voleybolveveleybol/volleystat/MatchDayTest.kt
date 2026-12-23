@@ -13,6 +13,7 @@ import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.model.status
+import okhttp3.mockwebserver.MockResponse
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -275,6 +276,38 @@ class MatchDayTest {
         assertTrue(vm.state.value.matches.isEmpty())
         assertTrue(TestAccounts.space(context).store.load().matches.isEmpty())
         assertNull(vm.upload)
+    }
+
+    /** The person pauses while the server still reads the file. The file is accepted, and nothing more goes out by itself. */
+    @Test fun aPauseDuringTheCheckAsksForNoAnalysis() {
+        val arrived = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        server.before = { if (it.endsWith("/complete")) { arrived.countDown(); go.await(15, TimeUnit.SECONDS) } }
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("the check of the file") { arrived.count == 0L }
+        vm.pauseUpload()
+        settle()
+        go.countDown()
+        await("the check") { vm.match!!.check != null }
+        settle()
+        assertEquals(MatchStatus.FILE_ACCEPTED, vm.match!!.status)
+        assertEquals(0 to 0, asked(latest) to asked(start))
+        assertNull(vm.upload)
+    }
+
+    /** A captive portal answers every request in place of the server. */
+    @Test fun anAnswerThatIsNotTheServersKeepsTheUploadRunning() {
+        server.foreignAnswer = { request ->
+            if (server.stored.size() > 0 && request != "GET /health") MockResponse().setHeader("Content-Type", "application/octet-stream") else null
+        }
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("the loss of the connection") { vm.upload?.connectionLost == true }
+        assertNull(vm.upload!!.failure)
+        server.foreignAnswer = { null }
+        await("the end of the upload") { vm.match!!.check != null }
+        assertArrayEquals(film, server.stored.toByteArray())
     }
 
     @Test fun aPauseWhileTheAnalysisStartsTakesNothingBack() {
