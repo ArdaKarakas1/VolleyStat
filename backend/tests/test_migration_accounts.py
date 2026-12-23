@@ -508,7 +508,7 @@ def test_storage_of_an_earlier_b3_build_opens_and_its_unfinished_uploads_count_f
         swept = Sweep(client)
         assert rows(storage, "SELECT finalize_token FROM uploads WHERE id IN (?, ?)", taken, left) == [
             {"finalize_token": None}] * 2
-        assert swept.swept.run_once() == {"uploads": 1}
+        assert swept.swept.run_once() == {"uploads": 1, "attempts": 0, "links": 0, "signups": 0}
         assert rows(storage, "SELECT status FROM uploads WHERE id=?", before_accounts) == [{"status": "ABORTED"}]
         assert client.post(f"/v1/uploads/{taken}/complete").status_code == 200
         assert swept.run(DAY - 1) == 0
