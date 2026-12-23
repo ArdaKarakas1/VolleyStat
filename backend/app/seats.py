@@ -41,7 +41,7 @@ import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable, Mapping, NoReturn, Protocol
+from typing import Any, Collection, Iterable, Mapping, NoReturn, Protocol
 
 from . import links
 from .db import new_id
@@ -652,19 +652,20 @@ def flush_heartbeats(db, seen: Mapping[str, float], heartbeat: float) -> None:
                    " WHERE id = ?3 AND state = 'WAITING'", [(at, heartbeat, attempt) for attempt, at in seen.items()])
 
 
-def recover(db, moment: Moment) -> list[str]:
+def recover(db, moment: Moment, renewed: Collection[str] = ()) -> list[str]:
     """Move the deadlines of every open attempt after a pause of the server, and return the pools that have one.
 
     Nobody loses a place for a message that could not arrive: who waits gets a new half minute, an offer gets ten
     seconds, and a decision that was made during the pause gets two more seconds to arrive. The countdown on the phone
     kept running, so no hold gets longer than that. The upper bounds matter only when the computer's clock was set
-    back: without them a hold would last as long as the clock went back.
+    back: without them a hold would last as long as the clock went back. An offer in `renewed` keeps its deadline.
     """
     now, settings = moment.now, moment.settings
     pools = [row["pool_id"] for row in db.execute(f"SELECT DISTINCT pool_id FROM join_attempts WHERE {_IS_OPEN}")]
     db.execute("UPDATE join_attempts SET seen_at=?1, due_at=?1 + ?2 WHERE state='WAITING'", (now, settings.heartbeat))
-    db.execute("UPDATE join_attempts SET offered_at=?1, offer_deadline=?1 + ?2, due_at=?1 + ?2 WHERE state='OFFERED'",
-               (now, settings.recovery_offer))
+    offers = [row["id"] for row in db.execute("SELECT id FROM join_attempts WHERE state='OFFERED'")]
+    db.executemany("UPDATE join_attempts SET offered_at=?1, offer_deadline=?1 + ?2, due_at=?1 + ?2 WHERE id=?3",
+                   [(now, settings.recovery_offer, offer) for offer in offers if offer not in renewed])
     db.execute("UPDATE join_attempts SET expires_at=MIN(expires_at, ?1 + ?2),"
                " grace_until=MIN(MAX(grace_until, ?1 + ?3), ?1 + ?2 + ?3) WHERE state='HOLDING'",
                (now, settings.hold, settings.grace))

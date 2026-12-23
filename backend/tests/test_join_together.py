@@ -300,3 +300,92 @@ def test_a_person_alone_is_no_silence_when_somebody_else_just_left(club):
         assert await asyncio.to_thread(silent_after, 6.25)
 
     asyncio.run(asyncio.wait_for(scene(), 20))
+
+
+def an_offer_to_can(club):
+    """Two seats and four people. Ada joined and Berk said no, so Can has the offer and Deniz waits behind it."""
+    async def scene():
+        for who in ("ada", "berk", "can", "deniz"):
+            await club.claim(who)
+        assert await club.answer("ada", "ACCEPT") == 200 and await club.answer("berk", "REJECT") == 200
+
+    asyncio.run(asyncio.wait_for(scene(), 20))
+    assert club.views()["can"] == "OFFERED SUBSTITUTE until 8"
+
+
+def a_silence(club):
+    """Nobody calls for 6.25 seconds. Then Deniz's phone does."""
+    for _ in range(25):
+        club.clock.advance(0.25)
+        club.queue.beat()
+    assert club.queue.moment().silent
+    club.queue.arrive(None, None)
+
+
+def test_an_offer_to_a_phone_that_is_gone_ends_although_only_one_slow_phone_calls(club):
+    """Can has the offer and a dead phone. Deniz waits behind it on a slow line: each request comes five seconds after
+    the answer of a quiet round, which is after the silence began. A silence gives the offer new time once, and Deniz
+    gets the seat."""
+    an_offer_to_can(club)
+    for step in range(1, 20 * 4 + 1):
+        club.clock.advance(0.25)
+        if step % 32 == 0:
+            club.queue.arrive(None, None)
+            club.queue.heartbeat(club.attempts["deniz"], club.clock.time())
+        club.queue.beat()
+        club.queue.tick()
+        if step == 34:
+            # The first silence gave the offer its ten seconds.
+            assert club.views()["can"] == "OFFERED SUBSTITUTE until 18"
+    assert club.views()["can"] == "SKIPPED SUBSTITUTE" and club.views()["deniz"].startswith("OFFERED SUBSTITUTE")
+
+
+def test_a_pause_gives_an_offer_its_time_again_after_a_silence_did_and_a_second_silence_does_not(club):
+    an_offer_to_can(club)
+    a_silence(club)
+    club.queue.tick()
+    assert club.views()["can"] == "OFFERED SUBSTITUTE until 16.25"
+    club.clock.advance(60)
+    club.queue.beat()
+    club.queue.tick()
+    assert club.views()["can"] == "OFFERED SUBSTITUTE until 76.25"
+    # The pause was the server's. The way to Can's phone was cut a second time, and that gives nothing more.
+    a_silence(club)
+    club.queue.tick()
+    assert club.views()["can"] == "OFFERED SUBSTITUTE until 76.25"
+
+
+def test_the_next_person_gets_new_time_from_a_silence_although_the_one_before_had_it(club):
+    """The rule counts for each offer: Deniz's offer is another one than Can's."""
+    an_offer_to_can(club)
+    a_silence(club)
+    club.queue.tick()
+    for _ in range(11):
+        club.clock.advance(1)
+        club.queue.beat()
+        club.queue.arrive(None, None)
+        club.queue.tick()
+    assert club.views()["can"] == "SKIPPED SUBSTITUTE" and club.views()["deniz"] == "OFFERED SUBSTITUTE until 24.25"
+    asyncio.run(club.claim("ece"))
+    a_silence(club)
+    club.queue.tick()
+    assert club.views()["deniz"] == "OFFERED SUBSTITUTE until 33.5"
+
+
+def test_a_recovery_that_failed_is_done_again_as_what_it_was(club, monkeypatch):
+    """The second silence renews nothing, and it stays the second one when the database refuses its first recovery."""
+    an_offer_to_can(club)
+    a_silence(club)
+    club.queue.tick()
+    a_silence(club)
+    original = seats.recover
+
+    def refused(*_arguments):
+        monkeypatch.setattr(seats, "recover", original)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(seats, "recover", refused)
+    with pytest.raises(sqlite3.OperationalError):
+        club.queue.tick()
+    club.queue.tick()
+    assert club.views()["can"] == "OFFERED SUBSTITUTE until 16.25" and not club.queue.due()

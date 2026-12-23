@@ -72,7 +72,7 @@ class FakeEngine:
             open_people=frozenset(a.user_id for a in attempts if a.closed_at is None),
             link=None, target={}, team_id=pool["team_id"], captain_id=pool["captain"], new_joins=0)
 
-    def recover(self, db, moment):
+    def recover(self, db, moment, renewed=()):
         self.recoveries.append(moment)
         self.during_recovery()
         return list(self.open_pools)

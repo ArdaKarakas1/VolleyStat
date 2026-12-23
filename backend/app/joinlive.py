@@ -249,6 +249,10 @@ class JoinQueue:
         self._last_arrival = clock.monotonic()
         self._quiet_since: float | None = None
         self._silent = False
+        # How many of the recoveries that nobody answered yet follow a silence, and the open offers to which a silence
+        # already gave new time. `_running` and `_renewing` are what the recovery that runs now makes of them.
+        self._after_silence, self._running_silences = 0, 0
+        self._renewed, self._renewing = frozenset(), frozenset()
         self._pruned_at = clock.monotonic()
         self._stopping = False
         self._halt = threading.Event()
@@ -266,6 +270,7 @@ class JoinQueue:
                 # The phones reach the server again. What fell due in the meantime is put right first.
                 self._silent = False
                 self._wanted += 1
+                self._after_silence += 1
             if rate_key is not None and not self._within_rate(rate_key, monotonic):
                 return Arrival(wall, monotonic, None, refused=True)
             entry = None
@@ -597,18 +602,31 @@ class JoinQueue:
 
     def _due(self, now: float) -> bool:
         # The distance from the last beat counts as well: the first writer after a pause can be faster than the beat.
-        return self._wanted != self._ran or (
-            self._beat is not None and abs(now - self._beat[0]) > self.settings.pause_gap)
+        return self._wanted != self._ran or (self._beat is not None and self._far_from_beat(now))
+
+    def _far_from_beat(self, now: float) -> bool:
+        return abs(now - self._beat[0]) > self.settings.pause_gap
 
     def run(self, db: Connection) -> None:
         """The recovery, in a transaction of its own: the open attempts get their time back, and their pools are
-        settled and published. The heartbeats it found are answered by it, because it counts everybody as seen."""
+        settled and published. The heartbeats it found are answered by it, because it counts everybody as seen.
+
+        A silence gives one offer new time only once. On a server without other requests one slow phone ends a
+        silence every few seconds, and an offer to a phone that is gone would else keep its seat for ever. A pause of
+        the server gives every offer its time again: nobody could answer it.
+        """
         with self._lock:
-            self._running = self._wanted
+            self._running, self._running_silences = self._wanted, self._after_silence
             self._run_began = (self.clock.time(), self.clock.monotonic())
+            silence_only = (0 < self._after_silence == self._wanted - self._ran
+                            and (self._beat is None or not self._far_from_beat(self._run_began[0])))
+            offers = frozenset(attempt.id for snapshot in self._snapshots.values()
+                               for attempt in snapshot.attempts.values() if attempt.state == "OFFERED")
+            keep = self._renewed if silence_only else frozenset()
+            self._renewing = offers if silence_only else self._renewed & offers
             seen = dict(self._heartbeats)
         moment = self.moment()
-        for pool_id in seats.recover(db, moment):
+        for pool_id in seats.recover(db, moment, keep):
             self.finish(db, pool_id, moment)
         db.after_commit.append(lambda: self._forget_heartbeats(seen))
 
@@ -617,6 +635,8 @@ class JoinQueue:
         pause inside it shows and asks for another one. A beat that came later knows better and stays."""
         with self._lock:
             self._ran = self._running
+            self._after_silence -= self._running_silences
+            self._renewed = self._renewing
             if self._beat is not None and self._beat[1] <= self._run_began[1]:
                 self._beat = self._run_began
             self._silent, self._quiet_since = False, None
