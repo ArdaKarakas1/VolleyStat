@@ -427,6 +427,18 @@ def test_a_slow_read_never_brings_a_deleted_pool_back(world):
     assert world.queue._pool_of_attempt == {} and world.queue._pool_of_team == {}
 
 
+def test_a_deletion_that_rolls_back_leaves_the_pool_as_it_was(world):
+    """The mark that a pool is gone never goes away again, so it must not come from a write that did not happen."""
+    pool_id = world.pool(attempt("a1"))
+    present = world.queue.known(pool_id)
+    with pytest.raises(ValueError), world.connect(write=True) as db:
+        world.queue.gone(db, pool_id)
+        assert world.queue.known(pool_id) is present
+        raise ValueError
+    assert world.queue.known(pool_id) is present and world.queue.attempt("a1") is not None
+    assert world.finish(pool_id).version == present.version + 1 == world.queue.known(pool_id).version
+
+
 def test_a_team_made_again_under_the_same_id_finds_its_new_pool(world):
     old_pool = world.pool(attempt("a1"))
     team_id = world.team_of(old_pool)
