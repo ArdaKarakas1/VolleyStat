@@ -1,5 +1,5 @@
 """Command line: python -m volleystat_ml <segment|evaluate|evaluate-winner|agreement|check-result|
-validate-labels|make-splits|check-leakage>.
+check-scout|validate-labels|make-splits|check-leakage>.
 
 Exit codes: 0 success, 1 the check found problems, 2 the input could not be used.
 Input that can not be used is reported on standard error as "error: ..." without a
@@ -22,7 +22,7 @@ from typing import Any, Callable, NoReturn, Sequence
 
 import numpy as np
 
-from . import agreement, labels, metrics, official, segmenter, splits, winner
+from . import agreement, labels, metrics, official, scout, scout_check, segmenter, splits, winner
 
 EXIT_OK, EXIT_FOUND, EXIT_UNUSABLE = 0, 1, 2
 
@@ -50,6 +50,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_UNUSABLE
 
 
+# A day. Two uploads of one match differ by less.
+MAX_OFFSET_MS = 86_400_000
 # More resamples than this change no printed digit and would only make a run look hung.
 MAX_RESAMPLES = 1_000_000
 
@@ -194,6 +196,22 @@ def _parser() -> argparse.ArgumentParser:
                         help="print JSON instead of text; what was not compared is null, with the reason")
     result.set_defaults(run=_check_result)
 
+    scouted = commands.add_parser(
+        "check-scout",
+        help="compare the rallies found in a video, one by one, with the Data Volley scout file (.dvw) of that match")
+    scouted.add_argument("--scout", type=Path, required=True,
+                         help="scout file whose codes are linked to the video; no name in it is kept, printed or written")
+    scouted.add_argument("--pred", type=Path, required=True,
+                         help="JSON written by 'segment', or the saved answer of GET /v1/analyses/{jobId}/rallies")
+    scouted.add_argument("--offset-ms", type=_in_range(int, minimum=-MAX_OFFSET_MS, maximum=MAX_OFFSET_MS), default=0,
+                         help="added to every time of the scout file; measure it at a serve in the video, never by trying "
+                              "which value agrees best (default 0)")
+    scouted.add_argument("--out", type=Path,
+                         help="CSV to create with one row per scouted rally; an existing file is never overwritten")
+    scouted.add_argument("--json", action="store_true",
+                         help="print JSON instead of text; what was not compared is null, with the reason")
+    scouted.set_defaults(run=_check_scout)
+
     validate = commands.add_parser("validate-labels", help="check an annotation JSON file against schema V3 and the domain rules")
     validate.add_argument("file", type=Path)
     validate.add_argument("--duration-ms", type=_in_range(int, minimum=1),
@@ -224,6 +242,15 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _refuse_out_path(path: Path | None) -> None:
+    if path is None:
+        return
+    if path.is_dir():
+        raise InputError(f"--out {path}: is a directory, a file name is needed")
+    if not path.parent.is_dir():
+        raise InputError(f"--out {path}: the folder does not exist")
+
+
 def _segment(args: argparse.Namespace) -> int:
     try:
         params = segmenter.SegmenterParams(**{
@@ -231,12 +258,8 @@ def _segment(args: argparse.Namespace) -> int:
         })
     except ValueError as error:
         raise InputError(str(error)) from error
-    if args.out is not None:
-        # Found here and not after the whole video was decoded.
-        if args.out.is_dir():
-            raise InputError(f"--out {args.out}: is a directory, a file name is needed")
-        if not args.out.parent.is_dir():
-            raise InputError(f"--out {args.out}: the folder does not exist")
+    # Found here and not after the whole video was decoded.
+    _refuse_out_path(args.out)
     result = segmenter.segment_video(args.video, params, progress=None if args.quiet else _progress_printer())
     document = {
         "analyzer": {"id": segmenter.ALGORITHM_ID, "version": segmenter.ALGORITHM_VERSION, "kind": "BASELINE"},
@@ -513,11 +536,7 @@ def _agreement(args: argparse.Namespace) -> int:
     shared = sorted(set(first) & set(second))
     if not shared:
         raise InputError("no video id appears in the files of both annotators")
-    if args.out is not None:
-        if args.out.is_dir():
-            raise InputError(f"--out {args.out}: is a directory, a file name is needed")
-        if not args.out.parent.is_dir():
-            raise InputError(f"--out {args.out}: the folder does not exist")
+    _refuse_out_path(args.out)
     per_video = {video_id: agreement.compare(first[video_id], second[video_id], args.tolerance_ms)
                  for video_id in shared}
     total = agreement.pool(per_video.values())
@@ -848,11 +867,7 @@ def _file_digests(paths: Sequence[Path]) -> list[dict[str, str]]:
 def _evaluate_winner(args: argparse.Namespace) -> int:
     if args.expect_sha256 is not None and args.manifest is None:
         raise InputError("--expect-sha256 needs --manifest")
-    if args.out is not None:
-        if args.out.is_dir():
-            raise InputError(f"--out {args.out}: is a directory, a file name is needed")
-        if not args.out.parent.is_dir():
-            raise InputError(f"--out {args.out}: the folder does not exist")
+    _refuse_out_path(args.out)
     gold = _load_rallies(args.gold, _WINNER_GOLD)
     proposals, analyzer = _load_proposals(args.pred)
     # A gold file without a single rally is a placeholder, not an annotated video. So is one
@@ -1265,6 +1280,15 @@ def _refuse_overlaps(path: Path, rallies: Sequence[official.Rally], numbers: Seq
         raise InputError("\n".join(f"{path}: {problem}" for problem in overlaps))
 
 
+def _serving_side(where: str, rally: dict[str, Any]) -> str | None:
+    """The side that serves, under the name it has in the annotation schema. Neither 'segment' nor the
+    server writes one today."""
+    side = rally.get("servingSide")
+    if side not in (*winner.SIDES, winner.UNKNOWN, None):
+        raise InputError(f"{where}: servingSide must be HOME, AWAY, UNKNOWN or null, found {side!r}")
+    return side if side in winner.SIDES else None
+
+
 def _rallies_to_check(path: Path, document: Any) -> tuple[list[official.Rally], int | None, dict[str, Any]]:
     """Read the output of an analyzer or the rally list of the server. Returns the rallies that
     count, the duration of the video, and what the file says about where they come from."""
@@ -1274,8 +1298,9 @@ def _rallies_to_check(path: Path, document: Any) -> tuple[list[official.Rally], 
         for name, value in (("videoId", video_id), ("the id of the analyzer", analyzer and analyzer[0]),
                             ("the version of the analyzer", analyzer and analyzer[1]), ("status", status)):
             _printable(path, name, value)
-        rallies = [official.Rally(proposal.start_ms, proposal.end_ms, proposal.proposed_winner if proposal.automatic else None)
-                   for proposal in proposals]
+        rallies = [official.Rally(proposal.start_ms, proposal.end_ms, proposal.proposed_winner if proposal.automatic else None,
+                                  server=_serving_side(f"{path}: rallies[{index}]", document["rallies"][index]))
+                   for index, proposal in enumerate(proposals)]
         _refuse_overlaps(path, rallies, range(len(rallies)))
         return rallies, _duration(path, document, "durationMs"), {
             "kind": "ANALYZER_OUTPUT", "videoId": video_id,
@@ -1318,7 +1343,8 @@ def _rallies_to_check(path: Path, document: Any) -> tuple[list[official.Rally], 
             continue
         made += rally["origin"] == "USER"
         proposed = rally["proposedWinner"] if rally["proposedWinner"] in winner.SIDES else None
-        rallies.append(official.Rally(start, end, rally["winner"] or proposed, winner_from_person=rally["winner"] is not None))
+        rallies.append(official.Rally(start, end, rally["winner"] or proposed, winner_from_person=rally["winner"] is not None,
+                                      server=_serving_side(where, rally)))
         numbers.append(index)
     _checked([(rally.start_ms, rally.end_ms) for rally in rallies], str(path))
     _refuse_overlaps(path, rallies, numbers)
@@ -1328,6 +1354,38 @@ def _rallies_to_check(path: Path, document: Any) -> tuple[list[official.Rally], 
         # the match moves the version on as well (PUT /v1/matches/{id}/rules). None: the list does not tell.
         "personWorkedOnList": True if touched else None if version else False,
         "ralliesInFile": len(listed), "rejectedByPerson": rejected, "madeByPerson": made}
+
+
+def _count_rallies(prediction: dict[str, Any], rallies: Sequence[official.Rally]) -> None:
+    """Add to what a file says about itself how many of its rallies count, and where their winners come from."""
+    from_person = sum(rally.winner_from_person for rally in rallies)
+    unknown = sum(rally.winner is None for rally in rallies)
+    prediction.update(ralliesCounted=len(rallies), winners={
+        "fromPerson": from_person, "fromAnalyzer": len(rallies) - from_person - unknown, "unknown": unknown})
+
+
+def _print_prediction(prediction: dict[str, Any]) -> None:
+    if prediction["kind"] == "ANALYZER_OUTPUT":
+        analyzer, status = prediction["analyzer"], prediction["analyzerStatus"]
+        print("rallies: proposed by the analyzer " + (f"{analyzer['id']} {analyzer['version']}" if analyzer else "(not named)")
+              + (f", status {status}" if status is not None else ""))
+        print(f"rallies counted: {prediction['ralliesCounted']}")
+    else:
+        print(f"rallies: rally list of the server, version {prediction['rallyListVersion']}")
+        if prediction["videoId"] is None:
+            print("  the list names no video, so this command can not tell whether it belongs to this match")
+        print(f"rallies counted: {prediction['ralliesCounted']} of the {prediction['ralliesInFile']} in the list; "
+              f"{prediction['rejectedByPerson']} rejected by a person and left out, {prediction['madeByPerson']} made by a person")
+        if prediction["personWorkedOnList"]:
+            print("  a person worked on this list, and it does not say which rallies were moved or merged: "
+                  "its counts describe the list, not the analyzer alone")
+        elif prediction["personWorkedOnList"] is None:
+            print("  the version of this list moved on after the analysis, and the list does not say why: a person may have moved "
+                  "or merged rallies, taken an answer back, or changed only the rule of the match")
+    winners = prediction["winners"]
+    print(f"winners: {winners['fromPerson']} from a person, {winners['fromAnalyzer']} from the analyzer, {winners['unknown']} unknown")
+    if winners["fromPerson"]:
+        print("  where the winners of a person agree, that says nothing about the analyzer")
 
 
 def _check_result(args: argparse.Namespace) -> int:
@@ -1348,10 +1406,7 @@ def _check_result(args: argparse.Namespace) -> int:
         if late:
             refuse(late)
     check = official.compare(result, rallies)
-    from_person = sum(rally.winner_from_person for rally in rallies)
-    unknown = sum(rally.winner is None for rally in rallies)
-    prediction.update(ralliesCounted=len(rallies), winners={
-        "fromPerson": from_person, "fromAnalyzer": len(rallies) - from_person - unknown, "unknown": unknown})
+    _count_rallies(prediction, rallies)
     rules = result.rules
 
     if args.json:
@@ -1373,26 +1428,7 @@ def _check_result(args: argparse.Namespace) -> int:
           f"HOME first, read on {result.retrieved_on} at {result.source_url}")
     print(f"rules: {rules.sets_to_win} set(s) win the match; a set ends at {rules.set_target}, set {rules.deciding_set_number} "
           f"at {rules.deciding_set_target}, with a lead of {official.WIN_BY}")
-    if prediction["kind"] == "ANALYZER_OUTPUT":
-        analyzer, status = prediction["analyzer"], prediction["analyzerStatus"]
-        print("rallies: proposed by the analyzer " + (f"{analyzer['id']} {analyzer['version']}" if analyzer else "(not named)")
-              + (f", status {status}" if status is not None else ""))
-        print(f"rallies counted: {len(rallies)}")
-    else:
-        print(f"rallies: rally list of the server, version {prediction['rallyListVersion']}")
-        if prediction["videoId"] is None:
-            print("  the list names no video, so this command can not tell whether it belongs to this match")
-        print(f"rallies counted: {len(rallies)} of the {prediction['ralliesInFile']} in the list; "
-              f"{prediction['rejectedByPerson']} rejected by a person and left out, {prediction['madeByPerson']} made by a person")
-        if prediction["personWorkedOnList"]:
-            print("  a person worked on this list, and it does not say which rallies were moved or merged: "
-                  "its counts describe the list, not the analyzer alone")
-        elif prediction["personWorkedOnList"] is None:
-            print("  the version of this list moved on after the analysis, and the list does not say why: a person may have moved "
-                  "or merged rallies, taken an answer back, or changed only the rule of the match")
-    print(f"winners: {from_person} from a person, {len(rallies) - from_person - unknown} from the analyzer, {unknown} unknown")
-    if from_person:
-        print("  where the winners of a person agree, that says nothing about the analyzer")
+    _print_prediction(prediction)
 
     if check.outside is None:
         print(f"single sets: not compared, {check.sets[0].not_compared}")
@@ -1449,3 +1485,202 @@ def _print_comparison(title: str, comparison: official.Comparison) -> None:
         number, side, rally = order.first_difference
         print(f"    first difference at point {number}: officially {side}, but {rally.winner} in the rally from "
               f"{rally.start_ms} to {rally.end_ms} ms")
+
+
+# --- check-scout --------------------------------------------------------------------------
+
+# A file with more warnings than this repeats a few causes. --json gives all of them.
+MAX_PRINTED_WARNINGS = 20
+
+
+def _read_scout(path: Path) -> tuple[scout.Scout, dict[str, str]]:
+    """The scout file and the digest of its bytes. A scout file usually carries the names of the teams
+    in its own name, so no message and no output repeats the path."""
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise InputError(f"--scout: the file can not be read: {error.strerror}") from None
+    try:
+        return scout.read(data), {"sha256": hashlib.sha256(data).hexdigest()}
+    except scout.ScoutError as error:
+        raise InputError("\n".join(f"--scout: {problem}" for problem in error.problems)) from None
+
+
+def _check_scout(args: argparse.Namespace) -> int:
+    _refuse_out_path(args.out)
+    scouted, scout_digest = _read_scout(args.scout)
+    document, pred_digest = _read_json_once(args.pred)
+    rallies, duration_ms, prediction = _rallies_to_check(args.pred, document)
+    _count_rallies(prediction, rallies)
+    offset_ms = args.offset_ms
+    shift = scout_check.look_for_shift(scouted, rallies, offset_ms, duration_ms)
+    outside = _outside_the_video(scouted, offset_ms, duration_ms)
+    if outside is not None:
+        hint = "" if shift.suggested_offset_ms is None else (
+            f"; the starts of the predictions point to --offset-ms {shift.suggested_offset_ms}, which fits {shift.suggested_fits} of "
+            f"{shift.serves} serves, but only a serve that a person looks up in the video can confirm it")
+        raise InputError(f"--scout: {outside}. The file belongs to another video, its times are shifted, or the video shows only "
+                         f"a part of the match{hint}")
+    result = scout_check.compare(scouted, rallies, offset_ms)
+    suggested = None if shift.suggested_offset_ms is None else scout_check.compare(scouted, rallies, shift.suggested_offset_ms)
+    # Beside a given offset stands what the file says without it, so that nobody has to take the better of the two on trust.
+    without = without_reason = None
+    if offset_ms:
+        without_reason = _outside_the_video(scouted, 0, duration_ms)
+        without = None if without_reason else scout_check.compare(scouted, rallies)
+    if args.out is not None:
+        # Written before anything is printed: a refused file leaves no report that looks complete.
+        with open(args.out, "x", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(scout_check.COLUMNS)
+            writer.writerows(result.csv_rows())
+
+    if args.json:
+        print(json.dumps({
+            "scout": {"rallies": len(scouted.rallies), "pointsWithoutRally": scouted.points_without_rally,
+                      "cameraLines": scouted.camera_lines,
+                      "warnings": [{"line": finding.line, "text": finding.text} for finding in scouted.findings]},
+            "prediction": prediction,
+            "offsetMs": offset_ms,
+            "withoutOffset": None if without is None else without.summary(),
+            "withoutOffsetNotCompared": without_reason if offset_ms else "no offset was given",
+            **result.to_dict(),
+            "shift": {**shift.to_dict(), "withSuggestion": None if suggested is None else suggested.summary()},
+            "ralliesFile": None if args.out is None else str(args.out),
+            "inputs": {"scout": scout_digest, "pred": pred_digest},
+        }, indent=2))
+        return EXIT_OK if result.agrees else EXIT_FOUND
+
+    print("Check against a Data Volley scout file")
+    print(f"scout file: {len(scouted.rallies)} rallies in {len(scouted.sets)} set(s) "
+          f"({', '.join(f'{entry.home}-{entry.away}' for entry in scouted.sets)}); HOME is the team that the file marks with *")
+    print("  the file names no video id, so this command can not tell whether it belongs to this video")
+    if scouted.camera_lines:
+        print(f"  it holds the path of {scouted.camera_lines} video(s), which is not shown because a path can carry names")
+    if scouted.points_without_rally:
+        print(f"  {scouted.points_without_rally} point(s) of the score have no rally in the file")
+    if scouted.findings:
+        print(f"  warnings: {len(scouted.findings)}")
+        for finding in scouted.findings[:MAX_PRINTED_WARNINGS]:
+            print(f"    line {finding.line}: {finding.text}")
+        if len(scouted.findings) > MAX_PRINTED_WARNINGS:
+            print(f"    and {len(scouted.findings) - MAX_PRINTED_WARNINGS} more, all of them in the output of --json")
+    _print_prediction(prediction)
+    if not offset_ms:
+        print("offset: 0 ms, the times are used as the file gives them")
+    else:
+        print(f"offset: {offset_ms} ms, given on the command line and added to every time of the file")
+        print("  it counts only when a person measured it at a serve in the video; an offset that was chosen because it agrees "
+              "best proves nothing")
+        print("  without it: " + (f"not compared, {without_reason}" if without is None else _scout_summary(without)))
+    _print_scout_comparison(result)
+    _print_shift(shift, result, suggested)
+    if args.out is not None:
+        print(f"wrote {args.out}")
+
+    checks = result.checks()
+    differing = [name for name, agrees in checks.items() if not agrees]
+    print(f"result: {len(differing)} of the {len(checks)} comparisons that could be made differ: {', '.join(differing)}"
+          if differing else f"result: no difference in the {len(checks)} comparison(s) that could be made")
+    never = [name for name in ("starts", "winners", "servers") if name not in checks]
+    if never:
+        print(f"never compared: {', '.join(never)}")
+    print("No agreement here proves that a rally ends in the right place. 'evaluate' checks that against gold labels.")
+    return EXIT_OK if result.agrees else EXIT_FOUND
+
+
+def _outside_the_video(scouted: scout.Scout, offset_ms: int, duration_ms: int | None) -> str | None:
+    """Why an offset can not be right, or None. Rallies outside the video would only look like missed ones."""
+    before, after = scout_check.outside_video(scouted, offset_ms, duration_ms)
+    places = ([f"{before} of its {len(scouted.rallies)} rallies start before the video"] if before else []) + (
+        [f"{after} of its {len(scouted.rallies)} rallies are played after the end of the video ({duration_ms} ms)"] if after else [])
+    return f"with an offset of {offset_ms} ms " + " and ".join(places) if places else None
+
+
+def _scout_summary(result: scout_check.Comparison) -> str:
+    counts = result.summary()
+    limit = scout_check.START_LIMITS_MS[-1]
+    return (f"found {counts['found']}, missed {counts['missed']}, joined {counts['joined']}, split {counts['split']}, extra "
+            f"{counts['extra']}; {counts[f'startsWithin{limit}Ms']} of the found ones start within {limit} ms")
+
+
+def _print_scout_comparison(result: scout_check.Comparison) -> None:
+    document = result.to_dict()
+
+    def line(title: str, counts: dict[str, Any]) -> None:
+        median = counts["medianStartErrorMs"]
+        print(f"{title}: rallies {counts['rallies']}, found {counts['found']}, missed {counts['missed']}, joined {counts['joined']}, "
+              f"split {counts['split']}, " + (f"not compared {counts['notCompared']}, " if counts["notCompared"] else "")
+              + f"extra {counts['extra']}; median start error " + ("not available" if median is None else f"{median:+.0f} ms"))
+
+    for entry in document["sets"]:
+        line(f"set {entry['set']}, {entry['home']}-{entry['away']}", entry)
+    total, predictions, outside = document["total"], document["predictions"], document["predictions"]["extraOutsideSets"]
+    line("whole file", total)
+    print(f"predictions: {predictions['counted']}, of which {predictions['found']} found a rally")
+    if total["joined"]:
+        print(f"  joined: {predictions['joined']} prediction(s) run over {total['joined']} rallies")
+    if predictions["split"]:
+        print(f"  split: {predictions['split']} predictions are pieces of {total['split']} rall{'y' if total['split'] == 1 else 'ies'}")
+    if predictions["extra"]:
+        inside = predictions["extra"] - sum(outside.values())
+        print(f"  extra: {predictions['extra']} touch no rally: {inside} inside the sets, {outside[scout_check.BEFORE]} before the first "
+              f"serve, {outside[scout_check.BETWEEN]} between the sets, {outside[scout_check.AFTER]} after the last point")
+        if predictions["extraAfterLastContact"]:
+            print(f"    {predictions['extraAfterLastContact']} of them start after the last contact of a rally and before its point was written")
+    if predictions["unclear"]:
+        print(f"  unclear: {predictions['unclear']} lie where the file does not tell what was played, and are not counted as wrong")
+    if total["notCompared"]:
+        print(f"not compared: {total['notCompared']} rallies whose serve has no video second")
+
+    start, ends, found = document["startError"], document["ends"], total["found"]
+    if not found:
+        print("start error: not available, no rally was found")
+    else:
+        within = ", ".join(f"within {limit} ms {start[f'within{limit}Ms']}/{found}" for limit in scout_check.START_LIMITS_MS)
+        print(f"start error over {found} found rallies: median {_number(start['medianAbsMs'], 0)} ms, "
+              f"p90 {_number(start['p90AbsMs'], 0)} ms; {within}")
+        print(f"  the file gives whole seconds, so up to {start['fileResolutionMs']} ms of each error can come from the file")
+        print("ends: no error is given, because the file does not hold the end of a rally. "
+              f"Of the {found} found ones {ends['beforeLastContact']} end before the last contact and {ends['afterPointWritten']} after "
+              f"the point was written; for the other {ends['between'] + ends['pointTimeUnknown']} the file can not tell")
+    for name in ("winners", "servers"):
+        _print_sides(name, document[name])
+
+
+def _print_sides(name: str, sides: dict[str, Any]) -> None:
+    if sides["notCompared"] is not None:
+        print(f"{name}: not compared, {sides['notCompared']}")
+        return
+    shares = [(source, sides[key]) for source, key in (("a person", "fromPerson"), ("the analyzer", "fromAnalyzer")) if sides[key] is not None]
+    left_out = [f"{count} {why}" for count, why in ((sides["notPredicted"], f"without a predicted {name[:-1]}"),
+                                                    (sides["inDoubtInScoutFile"], "in doubt in the scout file")) if count]
+    print(f"{name} of the found rallies: "
+          + ", ".join(f"{share['agree']}/{share['compared']} from {source}" for source, share in shares) + " are those of the file"
+          + (f"; not compared: {', '.join(left_out)}" if left_out else ""))
+    if any(2 * share["agree"] < share["compared"] for _, share in shares):
+        print("  more differ than agree: check that HOME is the same team in both files")
+
+
+def _print_shift(shift: scout_check.Shift, result: scout_check.Comparison, suggested: scout_check.Comparison | None) -> None:
+    limit, far = scout_check.START_LIMITS_MS[-1], scout_check.FAR_MS
+    print(f"offset check: at {shift.offset_ms} ms {shift.fits} of {shift.serves} serves have a prediction that starts within {limit} ms")
+    if suggested is None:
+        print(f"  the best offset more than {far} ms away from it fits {shift.fits_elsewhere}, so "
+              + ("this one is no chance hit, and the starts point to no other" if shift.stands_out else
+                 "no offset stands out, and the starts do not show that the two files belong together: a file of another match, a video "
+                 "that was cut inside the match and an analysis with too few good starts all look like this"))
+        return
+    offset = shift.suggested_offset_ms
+    later = offset - shift.offset_ms
+    print(f"  the start errors point to a constant shift: --offset-ms {offset} fits {shift.suggested_fits}, and the best offset more "
+          f"than {far} ms away from it {shift.fits_elsewhere}")
+    if shift.sets_against:
+        print(f"  less than half of the serves of set(s) {', '.join(map(str, shift.sets_against))} follow it, so it is not one shift "
+              "for the whole file: the video may have been cut")
+    print(f"  now: {_scout_summary(result)}")
+    print(f"  with it: {_scout_summary(suggested)}")
+    print("  it was not applied. "
+          + (f"An analysis that starts every rally {abs(later)} ms {'late' if later > 0 else 'early'} looks the same as a shifted file. "
+             if abs(later) <= far else "")
+          + "Look up one serve early in the video and one near the end, and give the offset only if both show it")

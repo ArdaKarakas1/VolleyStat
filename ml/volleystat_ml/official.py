@@ -262,6 +262,8 @@ class Rally(NamedTuple):
     winner: str | None = None
     # A person chose the winner. Such a winner says nothing about the analyzer.
     winner_from_person: bool = False
+    # Not compared here, because an official result does not name it; scout_check.py compares it.
+    server: str | None = None
 
 
 class Order(NamedTuple):
