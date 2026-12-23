@@ -49,7 +49,8 @@ SHORT_KEY_WAIT = 1.0
 # --- the key of the codes -------------------------------------------------------------------------------
 
 class LinkKeyRefused(ValueError):
-    """The server can not start with this link key. The message names the file and never a byte of the key."""
+    """The server can not start with this link key, or knows no place for one. The message names the file, or the
+    variable that names one, and never a byte of the key."""
 
 
 def _home() -> Path:
