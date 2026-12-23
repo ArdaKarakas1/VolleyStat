@@ -318,10 +318,20 @@ def read_text(path: Path) -> str:
     try:
         return Path(path).read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as error:
-        # Decoded with a guessed encoding, an id or a split name could change silently.
-        raise SplitError([
-            f"the file is not UTF-8 text (byte {error.start}: {error.reason}); save it with UTF-8 encoding"
-        ]) from error
+        raise _not_utf8(error) from error
+
+
+def decode_text(data: bytes) -> str:
+    """read_text() for the bytes of a file that was read already."""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise _not_utf8(error) from error
+
+
+def _not_utf8(error: UnicodeDecodeError) -> SplitError:
+    # Decoded with a guessed encoding, an id or a split name could change silently.
+    return SplitError([f"the file is not UTF-8 text (byte {error.start}: {error.reason}); save it with UTF-8 encoding"])
 
 
 def read_csv(text: str) -> tuple[list[str], list[dict[str, str]], list[str]]:

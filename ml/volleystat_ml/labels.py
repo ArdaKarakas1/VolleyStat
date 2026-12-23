@@ -46,17 +46,24 @@ GROUND_TRUTH_STATUSES = ("SINGLE_HUMAN", "DOUBLE_AGREED", "ADJUDICATED", "UNRESO
 WINNER_EVIDENCE = ("VIDEO", "SCOREBOARD", "AUDIO", "RULE_CONSTRAINT", "EXTERNAL_NOTES")
 
 # Keywords the interpreter enforces, and the ones that carry no constraint.
-_ENFORCED = {"type", "required", "properties", "items", "enum", "const", "minimum", "minLength"}
+_ENFORCED = {"type", "required", "properties", "additionalProperties", "items", "enum", "const", "minimum", "maximum", "minLength"}
 _ANNOTATIONS = {"$schema", "title", "description"}
 _TYPE_NAMES = {"object", "array", "string", "integer", "number", "boolean", "null"}
 
 
-@lru_cache(maxsize=1)
-def load_schema() -> dict[str, Any]:
-    text = resources.files("volleystat_ml.schemas").joinpath(SCHEMA_FILE).read_text(encoding="utf-8")
+@lru_cache(maxsize=None)
+def load_schema(name: str = SCHEMA_FILE) -> dict[str, Any]:
+    text = resources.files("volleystat_ml.schemas").joinpath(name).read_text(encoding="utf-8")
     schema = json.loads(text)
     _reject_unsupported(schema, "#")
     return schema
+
+
+def structure_problems(document: Any, schema: dict[str, Any]) -> list[str]:
+    """Every place where a document breaks a schema that load_schema() returned, in document order."""
+    errors: list[str] = []
+    _check(document, schema, "$", errors)
+    return errors
 
 
 def validate_annotation_file(path: Path, video_duration_ms: int | None = None) -> list[str]:
@@ -71,8 +78,7 @@ def validate_annotation_file(path: Path, video_duration_ms: int | None = None) -
 
 def validate_annotation(document: Any, video_duration_ms: int | None = None) -> list[str]:
     """Return every problem found, in document order. An empty list means the file is valid."""
-    errors: list[str] = []
-    _check(document, load_schema(), "$", errors)
+    errors = structure_problems(document, load_schema())
     if isinstance(document, dict) and isinstance(document.get("rallies"), list):
         _check_rallies(document["rallies"], video_duration_ms, errors)
     return errors
@@ -90,6 +96,9 @@ def _reject_unsupported(schema: Any, where: str) -> None:
     for name in [declared] if isinstance(declared, str) else declared:
         if name not in _TYPE_NAMES:
             raise ValueError(f"{where}: unsupported type '{name}'")
+    if schema.get("additionalProperties", False) is not False:
+        # Its other form is a schema for the unnamed keys, which this interpreter does not read.
+        raise ValueError(f"{where}: additionalProperties is supported as false only")
     for key, child in schema.get("properties", {}).items():
         _reject_unsupported(child, f"{where}/properties/{key}")
     if "items" in schema:
@@ -139,6 +148,8 @@ def _check(value: Any, schema: dict[str, Any], path: str, errors: list[str]) -> 
         errors.append(f"{path}: must be one of {', '.join(map(str, schema['enum']))}, found {json.dumps(value)}")
     if "minimum" in schema and _has_type(value, "number") and value < schema["minimum"]:
         errors.append(f"{path}: must be at least {schema['minimum']}, found {value}")
+    if "maximum" in schema and _has_type(value, "number") and value > schema["maximum"]:
+        errors.append(f"{path}: must be at most {schema['maximum']}, found {value}")
     if "minLength" in schema and isinstance(value, str) and len(value) < schema["minLength"]:
         errors.append(f"{path}: must have at least {schema['minLength']} character(s)")
     if isinstance(value, dict):
@@ -148,6 +159,10 @@ def _check(value: Any, schema: dict[str, Any], path: str, errors: list[str]) -> 
         for key, child in schema.get("properties", {}).items():
             if key in value:
                 _check(value[key], child, f"{path}.{key}", errors)
+        if schema.get("additionalProperties") is False:
+            for key in value:
+                if key not in schema.get("properties", {}):
+                    errors.append(f"{path}: unknown field {key!r}")
     if isinstance(value, list) and "items" in schema:
         for index, item in enumerate(value):
             _check(item, schema["items"], f"{path}[{index}]", errors)
