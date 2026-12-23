@@ -23,6 +23,10 @@ Two kinds of breaks:
 - Finding, a warning with its line: the other rallies stay right. What the break puts in doubt is
   None, and a time about which the file does not tell what was played is a Stretch, so that nobody
   counts a prediction there as wrong.
+
+One point line belongs to one rally. Where lines are missing, two rallies can stand behind one point
+line, and a rally that ran from the first serve to the last contact would join them. The reader takes
+the serve that surely began the rally of the point, and gives the rally no place when no serve does.
 """
 from __future__ import annotations
 
@@ -39,6 +43,15 @@ OTHER = {HOME: AWAY, AWAY: HOME}
 
 # The scout types while the ball is in play, so lines that belong together can be this far out of order.
 SLACK_S = 2
+# More than this passes between the last contact of a rally and the next serve, and less between two lines
+# of one rally: in two files of real matches at least 16 s and at most 7 s. It tells one rally from two
+# where the score or the serves already say that a line is missing.
+PAUSE_S = 10
+# No two contacts of a rally are further apart than this, even where the scout did not code every touch.
+# The clock of the video jumped there, or lines are missing.
+MAX_GAP_S = 30
+# A match is won with this many sets, and a set after that is a golden set or training.
+SETS_TO_WIN = 3
 # More lines than this repeat one cause, such as a file of another program.
 MAX_PROBLEMS = 20
 
@@ -90,8 +103,9 @@ class Rally:
     point: int
     # The line of the serve.
     line: int
-    # None: the serve has no video second.
+    # None: the serve has no video second, or it can not be told which serve began the rally.
     start_s: int | None
+    # None in a rally with a start: the last contact has no usable second, so the length is not known.
     last_contact_s: int | None
     # When the point was written, always after the end of the rally.
     written_s: int | None
@@ -106,7 +120,7 @@ class Scout:
     sets: tuple[SetScore, ...]
     stretches: tuple[Stretch, ...]
     findings: tuple[Finding, ...]
-    # Points of the score that have no serve line: a sanction, or a rally that was not scouted.
+    # Points of the score that no rally ends with: a sanction, or a rally that was not scouted.
     points_without_rally: int
     camera_lines: int
 
@@ -162,7 +176,8 @@ def _final_scores(table: Sequence[tuple[int, str]]) -> dict[int, tuple[int, int,
     for set_number, (line, text) in enumerate(table, start=1):
         fields = text.split(";")
         final = _FINAL.fullmatch(fields[4]) if len(fields) > 4 else None
-        if final:
+        # A set that was not played can stand there as 0-0.
+        if final and (int(final[1]) or int(final[2])):
             scores[set_number] = line, int(final[1]), int(final[2])
     return scores
 
@@ -192,18 +207,22 @@ class _Match:
     def __init__(self, final_scores: dict[int, tuple[int, int, int]]):
         self.final_scores = final_scores
         self.problems: list[str] = []
+        # Which of the problems are serves whose times run backwards.
+        self.backwards: set[int] = set()
         self.findings: list[Finding] = []
         self.rallies: list[Rally] = []
         self.sets: list[_Set] = []
         self.stretches: list[Stretch] = []
         # Where a stretch began whose end is the next serve with a second.
         self.open: list[int | None] = []
-        self.points_without_rally = 0
         self.serves: list[_Serve] = []
         self.contacts: list[tuple[int, int | None]] = []
         # The latest second that the lines so far have given, and the last serve that had one.
         self.known: int | None = None
         self.last_start: tuple[int, int] | None = None
+        self.serve_seconds: list[int] = []
+        # The last contacts that have no second, one line for each rally.
+        self.untimed: list[int] = []
         self.video_files: dict[str, int] = {}
         self.unknown_codes: list[int] = []
         self.went_back_to: int | None = None
@@ -246,6 +265,8 @@ class _Match:
             return
         if serve:
             self.serves.append(_Serve(line, SIDE_OF[serve[1]], second))
+            if second is not None:
+                self.serve_seconds.append(second)
         elif contact:
             self.contacts.append((line, second))
         else:
@@ -293,12 +314,13 @@ class _Match:
         current.home, current.away, current.line = home, away, line
         expected, current.next_server = current.next_server, None
 
-        missing = 0
+        # A point line adds one point, so more of them were played when the score rises by more.
+        missing = max(sum(rise.values()) - 1, 0)
         doubt = None
         if min(rise.values()) < 0 or not any(rise.values()):
-            doubt = f"the score goes from {old} to {home}-{away}: a correction"
+            doubt = f"the score goes from {old} to {home}-{away}: a correction" + (
+                f", and {missing} point(s) before this one have no line" if missing else "")
         else:
-            missing = sum(rise.values()) - 1
             if missing:
                 self.note(line, f"the score goes from {old} to {home}-{away}: {missing} point(s) before this one have no line")
             if not rise[side]:
@@ -312,52 +334,102 @@ class _Match:
                 # Only the score was put right, between two rallies.
                 return
         if missing:
-            self.points_without_rally += missing
             self.open.append(self.known)
 
         if not serves:
             self.note(line, ("the rally of this point has no serve line, so its start is not known" if contacts else
                              "a point without a rally: a sanction, a correction, or a rally that was not scouted")
                       + "; it is not compared")
-            self.points_without_rally += 1
-            self.open.append(self.known)
-            if second is not None:
-                self._close(second)
-                self._saw(second)
+            self._leave_open(self.known, second)
             return
-        serve = self._serve_of(serves, contacts, expected)
+        current.next_server = winner
+        if missing or doubt:
+            # The last winner that is known is not the one who had to serve this rally.
+            expected = None
+        serve = self._serve_of(serves, contacts, expected, missing)
+        if serve is not None and (missing or doubt) and self._has_pause(serve, contacts, second, bool(missing)):
+            self.note(serve.line, (f"the score misses {missing} point(s) here" if missing else "the score is in doubt here") + ", and "
+                      + ("the point line has no video second" if second is None else f"more than {PAUSE_S} s pass between two lines of this rally")
+                      + ": its lines can belong to two rallies; it is not compared")
+            serve = None
+        if serve is None:
+            seconds = [entry.second for entry in serves]
+            self._leave_open(self.known if None in seconds else min(seconds), second)
+            self.rallies.append(Rally(current.number, home + away, serves[-1].line, None, None, second, None, winner))
+            return
         server: str | None = serve.side
-        # A corrected score, or a point without a line, says by itself why another side serves.
-        if expected not in (None, serve.side) and not doubt and not missing:
+        if expected not in (None, serve.side):
             self.note(serve.line, f"{serve.side} serves, but {expected} won the point before; the server here and the winner "
                                   "there are not used")
             server = None
             self._forget_last_winner(current.number)
-        current.next_server = winner
         self._add_rally(serve, contacts, line, second, server, winner)
 
     def _forget_last_winner(self, set_number: int) -> None:
         if self.rallies and self.rallies[-1].set_number == set_number:
             self.rallies[-1] = replace(self.rallies[-1], winner=None)
 
-    def _serve_of(self, serves: list[_Serve], contacts: list[tuple[int, int | None]], expected: str | None) -> _Serve:
-        """The serve that began the rally of a point. Serves that did not are reported.
+    def _serve_of(self, serves: list[_Serve], contacts: list[tuple[int, int | None]], expected: str | None,
+                  missing: int) -> _Serve | None:
+        """The serve that began the rally of a point, or None when that can not be told. The other serves are
+        reported, and `contacts` keeps those of this rally.
 
-        Without a point between them only the same side can serve again: the rally was replayed, or the
-        code was typed twice. A serve of the other side is a contact with a wrong letter."""
-        side = expected if any(serve.side == expected for serve in serves) else serves[0].side
-        own = [serve for serve in serves if serve.side == side]
+        Of one side the last serve counts: the rally was replayed, the code was typed twice, or the point
+        lines between the serves are missing. When both sides serve, one of the lines can be a contact with a
+        wrong letter. The side that won the point before tells them apart. Where that side is not known, only
+        a pause in front of the last serve does, because no contact follows a pause."""
+        def after_pause(serve: _Serve) -> bool:
+            earlier = [entry.second for entry in serves if entry.line < serve.line]
+            earlier += [second for line, second in contacts if line < serve.line and second is not None]
+            return serve.second is not None and None not in earlier and all(serve.second - second > PAUSE_S for second in earlier)
+
+        last = serves[-1]
+        others = [serve for serve in serves if serve.side != last.side]
+        began: _Serve | None = last
+        if others and any(serve.side == expected for serve in serves):
+            began = [serve for serve in serves if serve.side == expected][-1]
+            if any(after_pause(serve) for serve in serves if serve.line > began.line):
+                began = None
+        elif others and not any(after_pause(serve) for serve in serves if serve.line > others[-1].line):
+            began = None
+        if began is None:
+            self.note(last.line, f"both sides serve in this rally, first in line {serves[0].line}, and nothing tells which serve began it; it is "
+                                 "not compared")
+            return None
         for serve in serves:
-            if serve.side != side:
-                self.note(serve.line, f"a serve of {serve.side} in the rally that {side} served; it was read as another contact")
+            if serve.line > began.line:
+                self.note(serve.line, f"a serve of {serve.side} in the rally that {began.side} served; it was read as another contact")
                 contacts.append((serve.line, serve.second))
-        for serve in own[:-1]:
-            self.note(serve.line, f"a serve without a point before the serve of line {own[-1].line}: the rally was replayed, or the "
-                                  "line was written twice; it is not compared")
-            self.open.append(self.known if serve.second is None else serve.second)
-        # A contact before the last serve belongs to the replayed rally.
-        contacts[:] = sorted(contact for contact in contacts if contact[0] > own[-1].line or contact[0] < own[0].line)
-        return own[-1]
+            elif serve is not began:
+                if missing:
+                    self.note(serve.line, f"a serve without a point before the serve of line {began.line}, where the score misses {missing} point(s): it "
+                                          "began another rally; it is not compared")
+                elif serve.side == began.side:
+                    self.note(serve.line, f"a serve without a point before the serve of line {began.line}: the rally was replayed, or the "
+                                          "line was written twice; it is not compared")
+                else:
+                    self.note(serve.line, f"a serve of {serve.side} before the serve of line {began.line}, in the rally that {began.side} served; it "
+                                          "is not compared")
+                self.open.append(self.known if serve.second is None else serve.second)
+        # A contact between two serves belongs to the earlier one.
+        contacts[:] = sorted(contact for contact in contacts if contact[0] > began.line or contact[0] < serves[0].line)
+        return began
+
+    @staticmethod
+    def _has_pause(serve: _Serve, contacts: Sequence[tuple[int, int | None]], written: int | None, missing: bool) -> bool:
+        """Whether the lines of a rally hold a pause, so that they can come from two rallies."""
+        if serve.second is None:
+            return False
+        if written is None and missing:
+            # The wait for the point line would show a rally whose other lines are all gone.
+            return True
+        latest = serve.second
+        for second in [*(second for _, second in contacts), written]:
+            if second is not None:
+                if second - latest > PAUSE_S:
+                    return True
+                latest = max(latest, second)
+        return False
 
     def _add_rally(self, serve: _Serve, contacts: list[tuple[int, int | None]], point_line: int, written: int | None,
                    server: str | None, winner: str | None) -> None:
@@ -365,16 +437,17 @@ class _Match:
         last: int | None = None
         if start is None:
             self.note(serve.line, "the serve has no video second, so the rally is not compared")
-            self.open.append(self.known)
-            if written is not None:
-                self._close(written)
-                self._saw(written)
+            self._leave_open(self.known, written)
         else:
             if self.last_start is not None and start <= self.last_start[1]:
+                self.backwards.add(len(self.problems))
                 self.problems.append(f"line {serve.line}: the serve is at second {start} of the video, but the serve of line "
                                      f"{self.last_start[0]} before it is at second {self.last_start[1]}: the times run backwards")
             self.last_start = serve.line, start
             self._close(start)
+            # The time of a point ended a stretch, and a wrong one can lie behind this serve.
+            self.stretches = [stretch if stretch.end_s <= start else stretch._replace(end_s=start) for stretch in self.stretches
+                              if stretch.start_s is None or stretch.start_s < start]
             before = self.rallies[-1] if self.rallies else None
             if before is not None and before.written_s is not None and before.written_s > start:
                 self.note(serve.line, f"the serve is at second {start}, before second {before.written_s} of the point ahead of it; "
@@ -383,31 +456,43 @@ class _Match:
             if before is not None and before.last_contact_s is not None and before.last_contact_s >= start:
                 self.note(serve.line, f"the serve is at second {start}, and a contact ahead of it at second {before.last_contact_s}; "
                                       "the time of that contact is not used")
-                self.rallies[-1] = replace(before, last_contact_s=before.start_s)
+                self.rallies[-1] = replace(before, last_contact_s=None)
             if written is not None and written < start:
                 self.note(point_line, f"the point is at second {written}, before second {start} of its serve; its time is not used")
                 written = None
             last = self._last_contact(serve, contacts, written)
             self.known = start
-            self._saw(last)
-            if written is not None:
-                self._saw(written)
+            for second in (last, written):
+                if second is not None:
+                    self._saw(second)
         current = self.sets[-1]
         self.rallies.append(Rally(current.number, current.home + current.away, serve.line, start, last, written, server, winner))
 
-    def _last_contact(self, serve: _Serve, contacts: Sequence[tuple[int, int | None]], written: int | None) -> int:
-        """The second of the last contact line. It proves play up to there, so a contact in front of it
-        with a later second, which the scout added afterwards, does not count."""
-        last = serve.second
+    def _last_contact(self, serve: _Serve, contacts: Sequence[tuple[int, int | None]], written: int | None) -> int | None:
+        """The second of the last contact line, or None when that line has no second that can be used. The
+        time of the serve or of an earlier contact would then stand for a rally that went on.
+
+        A line in front of the last one with a later second, which the scout added afterwards, does not count."""
+        last: int | None = serve.second
+        before = serve.second
         for line, second in contacts:
+            last = None
             if second is None:
                 continue
             if second < serve.second - SLACK_S or written is not None and second > written + SLACK_S:
                 self.note(line, f"the contact is at second {second}, outside its rally; its time is not used")
                 continue
-            if second < last - SLACK_S:
-                self.note(line, f"the contact is at second {second}, after one at second {last}: the times run backwards")
-            last = second
+            if second - before > MAX_GAP_S:
+                self.note(line, f"the contact is at second {second}, {second - before} s after the line before it: the clock of the video jumped, "
+                                "lines are missing, or this time is wrong; how long the rally was played is not known")
+                return None
+            if second < before - SLACK_S:
+                self.note(line, f"the contact is at second {second}, after one at second {before}: the times run backwards")
+            last = before = second
+        if last is None:
+            if contacts[-1][1] is None:
+                self.untimed.append(contacts[-1][0])
+            return None
         # Within the slack a contact can lie before the serve or after the point, but play did not.
         last = max(last, serve.second)
         return last if written is None else min(last, written)
@@ -417,11 +502,20 @@ class _Match:
     def _saw(self, second: int) -> None:
         self.known = second if self.known is None else max(self.known, second)
 
-    def _close(self, second: int) -> None:
-        for start in self.open:
-            if start is None or start < second:
-                self.stretches.append(Stretch(start, second))
+    def _close(self, second: int | None) -> None:
+        """What is open ends at this second, or not at all."""
+        starts = [start for start in self.open if start is None or second is None or start < second]
+        if starts:
+            self.stretches.append(Stretch(None if None in starts else min(starts), second))
         self.open = []
+
+    def _leave_open(self, start: int | None, written: int | None) -> None:
+        """A rally without a place lies somewhere from `start` to its point, or to the next serve."""
+        self.open.append(start)
+        # A point time before what is known already is wrong, and then the next serve ends the doubt.
+        if written is not None and all(known is None or known <= written for known in self.open):
+            self._close(written)
+            self._saw(written)
 
     # --- the end ----------------------------------------------------------------------------
 
@@ -456,23 +550,40 @@ class _Match:
             elif not self.final_scores:
                 self.note(self.sets[-1].line, "the file has no set table, so it does not tell whether the match went on after this line")
                 self.open.append(self.known)
-        self.stretches += [Stretch(start, None) for start in self.open]
+        self._close(None)
+        placed = [rally for rally in self.rallies if rally.start_s is not None]
+        for rally, after in zip(placed, [*placed[1:], None]):
+            end = rally.written_s if rally.written_s is not None or after is None else after.start_s
+            if rally.last_contact_s is None and (end is None or end > rally.start_s):
+                self.stretches.append(Stretch(rally.start_s, end))
+        self.stretches.sort(key=lambda stretch: (stretch.start_s is not None, stretch.start_s))
+        if self.untimed:
+            self.note(self.untimed[0], f"the last contact of {len(self.untimed)} rally(s) has no video second, so the file does not tell how long they "
+                                       "were played")
         if self.unknown_codes:
             self.note(self.unknown_codes[0], f"a code that this reader does not know; {len(self.unknown_codes)} such line(s) were ignored")
         self._refuse()
         self.findings += _unlikely_scores([entry for entry in self.sets if entry.closed])
+        # Counted from the score: a point that was taken back has a line and a rally, and is no point of it.
+        ended = {(rally.set_number, rally.point) for rally in self.rallies}
+        without_rally = sum((entry.number, point) not in ended for entry in self.sets for point in range(1, entry.home + entry.away + 1))
         return Scout(tuple(self.rallies), tuple(SetScore(entry.number, entry.home, entry.away) for entry in self.sets),
-                     tuple(self.stretches), tuple(sorted(self.findings)), self.points_without_rally, camera_lines)
+                     tuple(self.stretches), tuple(sorted(self.findings)), without_rally, camera_lines)
 
     def _refuse(self) -> None:
         problems = self.problems
-        if not problems and not self.rallies:
+        if len(self.serve_seconds) > 1 and len(set(self.serve_seconds)) == 1:
+            # One reason, and not one break for each serve.
+            problems = [problem for index, problem in enumerate(problems) if index not in self.backwards] + [
+                f"holds no usable video time: each of its {len(self.serve_seconds)} serves is at second {self.serve_seconds[0]} of the video"]
+        elif not problems and not self.rallies:
             problems = ["holds no rally: no point line of it follows a serve line"]
         elif not problems and not self.timed:
             problems = ["holds no video time: no serve, contact or point of it is linked to a second of a video, so its rallies "
                         "have no place in the video"]
         elif not problems and all(rally.start_s is None for rally in self.rallies):
-            problems = ["holds no video time for any serve, so its rallies have no start"]
+            problems = ["holds no video time for any serve, so its rallies have no start" if not self.serve_seconds else
+                        "holds no rally with a place in the video: every serve has no video second or is in doubt"]
         if len(self.video_files) > 1:
             # The second file starts at 0 again, and the lines do not say how long the first one was.
             problems = problems + [f"line {line}: the times of this line belong to another video file than those before it, and this "
@@ -492,10 +603,17 @@ def _unlikely_scores(sets: Sequence[_Set]) -> Iterator[Finding]:
     if not sets:
         return
     wins = [entry.home > entry.away for entry in sets]
-    last = sets[-1]
-    decides = (last.number > 1 and [entry.number for entry in sets] == list(range(1, last.number + 1))
-               and 2 * sum(wins[:-1]) == last.number - 1)
-    regular = sets[:-1] if decides else sets
+    # The deciding set is shorter in most competitions, and so is a golden set that follows a match which
+    # is already won. Nothing in the file tells by how much.
+    shorter = set()
+    count = len(sets)
+    if [entry.number for entry in sets] == list(range(1, count + 1)):
+        if max(sum(wins[:-1]), count - 1 - sum(wins[:-1])) >= SETS_TO_WIN:
+            shorter.add(count)
+            count -= 1
+        if count > 1 and 2 * sum(wins[:count - 1]) == count - 1:
+            shorter.add(count)
+    regular = [entry for entry in sets if entry.number not in shorter]
 
     def is_final(entry: _Set, target: int) -> bool:
         return official.Rules(set_target=target, deciding_set_target=target).is_final(entry.number, entry.home, entry.away)
@@ -503,8 +621,7 @@ def _unlikely_scores(sets: Sequence[_Set]) -> Iterator[Finding]:
     targets = sorted({max(entry.home, entry.away) for entry in regular}, reverse=True)
     target = min(targets, key=lambda points: sum(not is_final(entry, points) for entry in regular))
     for entry in sets:
-        # The deciding set is shorter in most competitions, and nothing in the file tells by how much.
-        possible = range(1, target + 1) if decides and entry is last else [target]
+        possible = range(1, target + 1) if entry.number in shorter else [target]
         if not any(is_final(entry, points) for points in possible):
             yield Finding(entry.line, f"set {entry.number} ends {entry.home}-{entry.away}, which is not a final score where a set goes to "
                                       f"{target} points with a lead of {official.WIN_BY}")

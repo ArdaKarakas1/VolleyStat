@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from scout_files import full_match
+from scout_files import Match, full_match, line
 from volleystat_ml import scout_check
 from volleystat_ml.official import Rally as Prediction
 from volleystat_ml.scout import AWAY, HOME, Rally, Scout, SetScore, Stretch, read
@@ -39,7 +39,7 @@ def test_a_right_analysis_finds_every_rally():
     result = compare(THREE, spans((100_200, 111_000), (140_400, 142_000), (171_500, 187_000)))
     assert statuses(result) == ([FOUND] * 3, [FOUND] * 3)
     assert result.start_errors() == [200, 400, 1_500]
-    assert result.checks() == {"rallies": True, "extra predictions": True, "starts": True} and result.agrees
+    assert result.checks() == {"rallies": True, "extra predictions": True, "starts": True, "ends": True} and result.agrees
 
 
 def test_the_order_of_the_predictions_in_the_file_does_not_matter():
@@ -107,6 +107,12 @@ def test_the_pairing_shares_as_much_time_as_possible():
     the first rally would give one more pair and two starts that are far off."""
     result = compare(scouted((100, 110, 114), (120, 130, 134)), spans((110_000, 129_000), (129_500, 134_000)))
     assert statuses(result) == ([JOINED, JOINED], [JOINED, SPLIT])
+    # The second prediction is a piece of the second rally, and that one is joined as well.
+    document = result.to_dict()
+    assert (document["total"]["split"], document["predictions"]["split"]) == (0, 1)
+    assert (document["predictions"]["splitRallies"], document["predictions"]["splitRalliesAlsoJoined"]) == (1, 1)
+    alone = compare(THREE, spans((100_000, 104_000), (105_000, 111_000), (140_000, 142_000), (170_000, 186_000))).to_dict()["predictions"]
+    assert (alone["split"], alone["splitRallies"], alone["splitRalliesAlsoJoined"]) == (2, 1, 0)
 
 
 def test_every_rally_and_every_prediction_is_counted_once():
@@ -151,6 +157,8 @@ def test_a_prediction_where_the_file_is_silent_is_not_called_wrong():
     result = compare(match, spans((50_000, 60_000), (100_000, 111_000), (130_000, 140_000), (159_001, 170_000), (200_000, 211_000), (300_000, 310_000)))
     assert statuses(result)[1] == [UNCLEAR, FOUND, UNCLEAR, EXTRA, FOUND, UNCLEAR]
     assert result.checks()["extra predictions"] is False
+    # A short prediction counts with all of its length.
+    assert statuses(compare(match, spans((130_000, 130_500), (159_600, 160_100))))[1] == [UNCLEAR, EXTRA]
     # The offset moves the stretches as well.
     assert statuses(compare(match, spans((160_001, 171_000)), 1_000))[1] == [EXTRA]
     assert statuses(compare(match, spans((160_000, 171_000)), 1_000))[1] == [UNCLEAR]
@@ -164,6 +172,158 @@ def test_a_rally_without_a_start_is_not_compared_and_not_missed():
     assert result.csv_rows()[1] == [1, 2, "", "", "NOT_COMPARED", "", "", "", HOME]
 
 
+def test_an_extra_prediction_belongs_to_a_set_up_to_its_last_point():
+    """The last contact of set 1 is at 145 s and its last point at 150 s."""
+    match = scouted((100, 110, 114, 1), (140, 145, 150, 1), (400, 410, None, 2))
+    result = compare(match, spans((147_000, 150_500), (150_600, 151_400), (151_500, 152_000), (411_100, 411_400)))
+    assert [seen.where for seen in result.seen] == [1, 1, BETWEEN, AFTER]
+
+
+def test_the_place_of_a_prediction_is_exact_at_any_size():
+    far = 10**320
+    result = compare(THREE, [*spans((100_000, 111_000)), Prediction(300_000, far), Prediction(far + 1, far + 2)])
+    assert [seen.where for seen in result.seen] == [None, AFTER, AFTER]
+    # The middle of the first one is half a millisecond in front of the first serve.
+    assert [seen.where for seen in compare(THREE, spans((90_000, 90_999), (99_000, 99_999))).seen] == [BEFORE, BEFORE]
+    match = scouted((100, 110, 114, 1), (400, 410, 415, 2))
+    assert [seen.where for seen in compare(match, spans((114_990, 115_010))).seen] == [1]
+    assert [seen.where for seen in compare(match, spans((114_990, 115_011))).seen] == [BETWEEN]
+
+
+def test_what_starts_in_the_second_of_the_point_line_still_follows_the_last_contact():
+    result = compare(THREE, spans((114_999, 116_000), (144_000, 145_000)))
+    assert [seen.after_last_contact for seen in result.seen] == [True, False]
+
+
+# --- files with lines that are missing or have no time -------------------------------------
+
+def perfect(match):
+    """What an analysis reports that finds every rally from its serve to a second after its last contact."""
+    return spans(*((rally["start"] * 1_000 + 300, (rally["last"] + 2) * 1_000) for rally in match.rallies))
+
+
+def joining(match, index):
+    """The same analysis, except that it runs from this rally on into the next one."""
+    good = perfect(match)
+    return [*good[:index], Prediction(good[index].start_ms, good[index + 1].end_ms), *good[index + 2:]]
+
+
+def test_a_missing_point_line_blames_the_file_and_not_the_analysis():
+    match = Match("HAHH", "HHH")
+    good, joined = perfect(match), joining(match, 1)
+    del match.lines[match.rallies[1]["point"]:match.rallies[1]["point"] + 2]
+    result = compare(read(match.data()), good)
+    assert result.agrees and (result.count(FOUND), result.predicted(UNCLEAR)) == (6, 1)
+    # The analysis that did join the two rallies does not get away with it.
+    result = compare(read(match.data()), joined)
+    assert not result.agrees and result.checks()["starts"] is False
+
+
+def test_many_missing_point_lines_blame_the_file_and_not_the_analysis():
+    match = full_match()
+    good = perfect(match)
+    gone = [index for index, (rally, after) in enumerate(zip(match.rallies, match.rallies[1:]))
+            if index % 5 == 0 and rally["set"] == after["set"] and index]
+    for index in reversed(gone):
+        del match.lines[match.rallies[index]["point"]:match.rallies[index]["point"] + 2]
+    result = compare(read(match.data()), good)
+    assert len(gone) > 30 and result.agrees
+    assert (result.count(FOUND), result.predicted(UNCLEAR), len(result.rows)) == (206 - len(gone), len(gone), 206 - len(gone))
+
+
+def test_lines_missing_through_the_next_serve_blame_nobody():
+    match = full_match()
+    good, joined = perfect(match), joining(match, 20)
+    del match.lines[match.rallies[20]["serve"] + 1:match.rallies[21]["serve"] + 1]
+    result = compare(read(match.data()), good)
+    assert result.agrees and (result.count(FOUND), result.count(NOT_COMPARED), result.predicted(UNCLEAR)) == (204, 1, 2)
+    result = compare(read(match.data()), joined)
+    assert (result.count(FOUND), result.count(NOT_COMPARED), result.predicted(UNCLEAR)) == (204, 1, 1)
+
+
+def test_two_sides_that_serve_first_in_a_set_blame_nobody():
+    match = Match("HAHH", "HHH")
+    good, joined = perfect(match), joining(match, 0)
+    match.lines.insert(match.rallies[0]["serve"], line("a05SM-", 1, 34))
+    result = compare(read(match.data()), good)
+    assert result.agrees and (result.count(FOUND), result.count(NOT_COMPARED), result.predicted(UNCLEAR)) == (6, 1, 1)
+    assert not compare(read(match.data()), joined).agrees
+
+
+def untimed(match, keep=lambda rally: False):
+    """Take the second from every line between a serve and its point."""
+    for rally in match.rallies:
+        for index in range(rally["serve"] + 1, rally["point"]):
+            if not keep(rally):
+                match.change(index, second="")
+    return read(match.data())
+
+
+def test_contacts_without_a_second_do_not_make_a_late_analysis_miss_the_rallies():
+    match = full_match()
+    good = perfect(match)
+    late = [Prediction(entry.start_ms + 2_400, entry.end_ms) for entry in good if entry.end_ms > entry.start_ms + 2_400]
+    timed = compare(read(match.data()), late)
+    assert (timed.count(FOUND), timed.count(MISSED), timed.predicted(EXTRA)) == (144, 62, 40)
+    scout_file = untimed(match)
+    result = compare(scout_file, late)
+    assert (result.count(FOUND), result.predicted(EXTRA)) == (0, 0)
+    assert result.predicted(UNCLEAR) == len(late) == 184 and result.count(UNCLEAR) + result.count(MISSED) == 206
+    assert not any(seen.after_last_contact for seen in result.seen)
+    # No prediction starts near a serve, whatever it found, so the starts differ.
+    assert result.checks()["starts"] is False and result.start_errors() == []
+    right = compare(scout_file, good)
+    assert right.agrees and right.count(FOUND) == 206
+    counted = right.to_dict()["ends"]
+    assert counted["lastContactUnknown"] == sum(rally.last_contact_s is None for rally in scout_file.rallies) > 150
+
+
+def test_a_rally_of_unknown_length_is_missed_only_when_nothing_lies_in_it():
+    """The serve is at 100 s, the last contact has no second, and the point was written at 112 s or has no second either."""
+    def rows(written, *predictions):
+        match = scouted((100, None, written), (140, 150, 154), stretches=[Stretch(100, written or 140)])
+        result = compare(match, spans(*predictions, (140_000, 151_000)))
+        return statuses(result)[0][0], statuses(result)[1][0], result.checks()["rallies"]
+
+    assert rows(112, (101_900, 110_000)) == (FOUND, FOUND, True)
+    assert rows(112, (102_700, 110_000)) == (UNCLEAR, UNCLEAR, True)
+    assert rows(112, (111_000, 116_000)) == (UNCLEAR, UNCLEAR, True)
+    assert rows(112, (111_001, 116_000)) == (MISSED, EXTRA, False)
+    assert rows(112, (111_100, 111_900)) == (UNCLEAR, UNCLEAR, True)
+    assert rows(None, (111_001, 116_000)) == (UNCLEAR, UNCLEAR, True)
+    assert rows(None, (70_000, 80_000)) == (MISSED, EXTRA, False)
+    last = Scout((Rally(1, 1, 1, 100, None, None, HOME, HOME),), (SetScore(1, 1, 0),), (Stretch(100, None),), (), 0, 0)
+    assert statuses(compare(last, spans((900_000, 910_000)))) == ([UNCLEAR], [UNCLEAR])
+    assert compare(last, spans((900_000, 910_000))).csv_rows() == [[1, 1, "0:01:40", 100_000, "UNCLEAR", "", "", "", HOME]]
+    assert compare(last, spans((900_000, 910_000))).to_dict()["sets"][0]["unclear"] == 1
+    assert statuses(compare(last, [])) == ([MISSED], [])
+    assert scout_check.outside_video(last, 0, 99_000) == (0, 0) and scout_check.outside_video(last, 0, 98_999) == (0, 1)
+
+
+def test_a_jump_of_the_clock_hides_neither_a_false_alarm_nor_a_missed_rally():
+    match = full_match()
+    number, rally = next((index, rally) for index, rally in enumerate(match.rallies) if index > 60 and rally["point"] - rally["serve"] > 6)
+    good = perfect(match)
+    for index in range(rally["serve"] + 3, len(match.lines)):
+        text = match.lines[index].split(";")[12]
+        if text:
+            match.change(index, second=int(text) + 600)
+    good = [*good[:number + 1], *(Prediction(entry.start_ms + 600_000, entry.end_ms + 600_000) for entry in good[number + 1:])]
+    hole = spans(*((rally["last"] * 1_000 + 20_000 + 100_000 * index, rally["last"] * 1_000 + 30_000 + 100_000 * index) for index in range(5)))
+    result = compare(read(match.data()), good + hole)
+    assert (result.count(FOUND), result.predicted(UNCLEAR), result.predicted(SPLIT)) == (206, 5, 0)
+    result = compare(read(match.data()), [*good[:number], *good[number + 1:], hole[0]])
+    assert (result.count(FOUND), result.count(UNCLEAR), result.predicted(UNCLEAR)) == (205, 1, 1) and not result.agrees
+
+
+def test_predictions_after_a_match_whose_table_names_sets_without_points_are_extra():
+    match = Match("HAHH", "HHH")
+    end = match.rallies[-1]["written"] * 1_000
+    data = match.data().replace(b"[3PLAYERS-H]", b"True;0-0;0-0;0-0;0-0;0;\r\n" * 3 + b"[3PLAYERS-H]")
+    result = compare(read(data), perfect(match) + spans(*((end + 60_000 * index, end + 60_000 * index + 20_000) for index in range(1, 6))))
+    assert (result.predicted(EXTRA, AFTER), result.predicted(UNCLEAR)) == (5, 0) and not result.agrees
+
+
 # --- errors, ends, sides ------------------------------------------------------------------
 
 def test_start_errors_are_counted_against_both_limits():
@@ -173,15 +333,46 @@ def test_start_errors_are_counted_against_both_limits():
     start = result.to_dict()["startError"]
     assert (start["within1000Ms"], start["within2000Ms"], start["compared"]) == (2, 4, 5)
     assert (start["medianMs"], start["medianAbsMs"], start["p90AbsMs"]) == (0.0, 1_001.0, pytest.approx(2_000.6))
-    assert result.checks() == {"rallies": True, "extra predictions": True, "starts": False}
+    assert result.checks() == {"rallies": True, "extra predictions": True, "starts": False, "ends": True}
 
 
 def test_the_ends_say_only_what_the_file_proves():
     match = scouted((100, 110, 114), (140, 150, 154), (180, 190, 194), (220, 230, 234), (260, 270, None))
     result = compare(match, spans((100_000, 109_999), (140_000, 150_000), (180_000, 195_000), (220_000, 235_001), (260_000, 290_000)))
-    assert result.to_dict()["ends"] == {"beforeLastContact": 1, "afterPointWritten": 1, "between": 2, "pointTimeUnknown": 1}
-    # An end that is proven wrong is reported and does not decide, because most ends can not be judged.
+    assert result.to_dict()["ends"] == {"beforeLastContact": 1, "afterPointWritten": 1, "between": 2, "pointTimeUnknown": 1,
+                                        "lastContactUnknown": 0, "beyondTolerance": 0, "toleranceMs": 2_000}
+    # The scout types a contact a moment after it, so an end that is wrong by a millisecond does not decide.
     assert result.agrees
+
+
+@pytest.mark.parametrize("end, beyond", [(108_000, 0), (107_999, 1), (117_000, 0), (117_001, 1)])
+def test_an_end_that_is_proven_wrong_by_more_than_the_tolerance_decides(end, beyond):
+    """The last contact is in second 110, and the point was written in second 114."""
+    result = compare(scouted((100, 110, 114)), spans((100_000, end)))
+    assert statuses(result)[0] == [FOUND] and result.ends()["beyondTolerance"] == beyond
+    assert result.checks()["ends"] is not bool(beyond) and result.agrees is not bool(beyond)
+    # The offset moves both limits.
+    assert compare(scouted((100, 110, 114)), spans((105_000, end + 5_000)), 5_000).ends() == result.ends()
+
+
+def test_an_end_is_compared_only_with_what_the_file_tells():
+    match = scouted((100, None, 114), (140, 150, None), (180, None, None), stretches=[Stretch(100, 114), Stretch(180, None)])
+    result = compare(match, spans((100_000, 100_500), (140_000, 170_000), (180_000, 900_000)))
+    assert result.to_dict()["ends"] == {"beforeLastContact": 0, "afterPointWritten": 0, "between": 0, "pointTimeUnknown": 2,
+                                        "lastContactUnknown": 1, "beyondTolerance": 0, "toleranceMs": 2_000}
+    assert compare(match, spans((100_000, 118_000), (140_000, 147_000))).ends()["beyondTolerance"] == 2
+    # A file that knows neither limit of any found rally leaves nothing to compare.
+    assert "ends" not in compare(match, spans((180_000, 900_000))).checks()
+
+
+def test_a_blip_at_every_serve_and_one_unbroken_rally_do_not_agree():
+    blips = spans(*((rally.start_s * 1_000, rally.start_s * 1_000 + 1) for rally in FULL.rallies))
+    result = compare(FULL, blips)
+    assert result.count(FOUND) == 206 and result.ends()["beyondTolerance"] > 100 and not result.agrees
+    starts = [rally.start_s * 1_000 for rally in FULL.rallies]
+    result = compare(FULL, spans(*zip(starts, [*(start - 1 for start in starts[1:]), starts[-1] + 60_000])))
+    assert result.count(FOUND) == 206 and result.ends()["afterPointWritten"] == 206 and not result.agrees
+    assert [name for name, agrees in result.checks().items() if not agrees] == ["ends"]
 
 
 def test_winners_of_a_person_and_of_the_analyzer_are_counted_apart():
@@ -208,6 +399,12 @@ def test_servers_are_compared_only_where_the_prediction_names_one():
     assert "servers" not in without.checks()
     named = compare(THREE, [Prediction(100_000, 111_000, server=HOME), Prediction(140_000, 142_000, server=AWAY), *spans((170_000, 186_000))])
     assert named.to_dict()["servers"]["fromAnalyzer"] == {"agree": 1, "compared": 2} and named.checks()["servers"] is False
+
+
+def test_a_server_is_never_said_to_come_from_a_person():
+    """A person chooses winners. Whoever serves was named by the analyzer, whoever chose the winner."""
+    result = compare(THREE, [Prediction(100_000, 111_000, HOME, True, HOME), Prediction(140_000, 142_000, AWAY, True, AWAY)])
+    assert result.sides("winner")[:2] == ((1, 2), None) and result.sides("server")[:2] == (None, (1, 2))
 
 
 def test_a_winner_that_the_file_leaves_in_doubt_is_no_disagreement():
@@ -318,6 +515,77 @@ def test_a_video_that_was_cut_has_no_single_offset():
     # Two sets on one side and three on the other: neither offset is twice as good as the other.
     shift = look_for_shift(FULL, cut_before(4), 0)
     assert (shift.suggested_offset_ms, shift.stands_out) == (None, False) and shift.fits_elsewhere > 60
+
+
+def test_a_set_that_does_not_follow_the_offset_in_use_is_named():
+    """The file fits the video up to set 4, and the clock is a minute off in set 5. An added shift of 5 s
+    makes no difference to that once it is given."""
+    for offset in (0, 5_000):
+        predictions = [Prediction(entry.start_ms + 60_000 * (rally.set_number == 5), entry.end_ms + 60_000 * (rally.set_number == 5))
+                       for entry, rally in zip(noisy(FULL, offset), FULL.rallies)]
+        shift = look_for_shift(FULL, predictions, offset)
+        assert (shift.suggested_offset_ms, shift.stands_out, shift.sets_against_offset) == (None, True, (5,))
+        assert shift.to_dict()["setsAgainstOffset"] == [5] and shift.to_dict()["setsAgainstSuggestion"] is None
+    # Beside a suggestion both are given: set 5 fits the offset in use, and the others the suggested one.
+    predictions = [Prediction(entry.start_ms + 60_000 * (rally.set_number < 5), entry.end_ms + 60_000 * (rally.set_number < 5))
+                   for entry, rally in zip(noisy(FULL), FULL.rallies)]
+    shift = look_for_shift(FULL, predictions, 0)
+    assert (shift.suggested_offset_ms, shift.sets_against, shift.sets_against_offset) == (60_000, (5,), (1, 2, 3, 4))
+    assert look_for_shift(FULL, noisy(FULL), 0).sets_against_offset == ()
+    assert look_for_shift(FULL, [], 0).sets_against_offset == (1, 2, 3, 4, 5)
+
+
+@pytest.mark.parametrize("size, named", [(4, ()), (5, (2,))])
+def test_a_small_set_is_not_named(size, named):
+    first, second = FULL.rallies[:40], FULL.rallies[45:45 + size]
+    match = Scout((*first, *second), FULL.sets[:2], (), (), 0, 0)
+    predictions = [Prediction(entry.start_ms + 60_000 * (rally.set_number == 2), entry.end_ms + 60_000 * (rally.set_number == 2))
+                   for entry, rally in zip(noisy(match, 5_000), match.rallies)]
+    shift = look_for_shift(match, predictions, 0)
+    assert (shift.suggested_offset_ms, shift.sets_against) == (5_000, named)
+    assert look_for_shift(match, predictions, 5_000).sets_against_offset == named
+
+
+def test_exactly_half_of_a_set_is_enough():
+    match = Scout((*FULL.rallies[:40], *FULL.rallies[45:51]), FULL.sets[:2], (), (), 0, 0)
+    predictions = [entry for index, entry in enumerate(noisy(match)) if index < 43]
+    assert look_for_shift(match, predictions, 0).sets_against_offset == ()
+    assert look_for_shift(match, predictions[:-1], 0).sets_against_offset == (2,)
+
+
+def test_a_suggestion_must_fit_far_more_serves_than_the_offset_in_use():
+    """Every start is about 2 s late. An offset of 2 s fits all of them, and none fits more than two thirds."""
+    late = look_for_shift(FULL, noisy(FULL, 2_000, late=(-800, 300)), 0)
+    assert 3 * late.fits > 2 * 206 and (late.suggested_offset_ms, late.stands_out) == (None, True)
+    late = look_for_shift(FULL, noisy(FULL, 2_000, late=(-500, 500)), 0)
+    assert 3 * late.fits < 2 * 206 and late.suggested_offset_ms == 2_000
+
+
+@pytest.mark.parametrize("early", [100, 0])
+def test_a_shift_of_two_seconds_is_the_smallest_one(early):
+    """At 2.0 s the starts fit no serve at the offset in use when they are a hair later than that."""
+    predictions = [Prediction(entry.start_s * 1_000 + 2_001 - early, (entry.last_contact_s + 3) * 1_000) for entry in FULL.rallies]
+    assert look_for_shift(FULL, predictions, 0).suggested_offset_ms == (None if early else 2_000)
+
+
+def test_nine_serves_prove_no_offset_even_when_no_other_one_comes_near():
+    """The pauses grow, so no far offset fits more than a few of these serves."""
+    starts = [100 + 20 * index + 3 * index * index for index in range(10)]
+    for count, suggested in ((9, None), (10, 5_000)):
+        match = scouted(*((start, start + 5, start + 8) for start in starts[:count]))
+        shift = look_for_shift(match, noisy(match, 5_000), 0)
+        assert shift.fits_elsewhere <= 4 and shift.suggested_offset_ms == suggested
+
+
+def test_an_offset_may_put_a_rally_a_second_outside_the_video():
+    """That is the resolution of the file. Its first serve is at 40 s."""
+    last = FULL.rallies[-1].last_contact_s
+    late = noisy(FULL, 20_000, late=(0, 400))
+    assert look_for_shift(FULL, late, 0, (last + 19) * 1_000).suggested_offset_ms == 20_000
+    # One millisecond less, and the middle of the starts lies at an offset that is not allowed. The one next to it fits them too.
+    assert look_for_shift(FULL, late, 0, (last + 19) * 1_000 - 1).suggested_offset_ms == 19_000
+    for seconds in (-41, -42):
+        assert look_for_shift(FULL, noisy(FULL, seconds * 1_000, late=(0, 400)), 0).suggested_offset_ms == -41_000
 
 
 def test_an_offset_that_puts_a_rally_outside_the_video_is_not_looked_at():

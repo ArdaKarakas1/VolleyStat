@@ -4,6 +4,9 @@ import csv
 import hashlib
 import json
 import os
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -84,12 +87,12 @@ def test_a_good_analysis_of_a_five_set_match(tmp_path, capsys):
         "servers: not compared, the predictions name no server",
         "offset check: at 0 ms 206 of 206 serves have a prediction that starts within 2000 ms",
         out.splitlines()[21],
-        "result: no difference in the 3 comparison(s) that could be made",
+        "result: no difference in the 4 comparison(s) that could be made",
         "never compared: winners, servers",
         "No agreement here proves that a rally ends in the right place. 'evaluate' checks that against gold labels.",
     ]
     assert out.splitlines()[21].startswith("  the best offset more than 10000 ms away from it fits ")
-    assert out.splitlines()[21].endswith(", so this one is no chance hit, and the starts point to no other")
+    assert out.splitlines()[21].endswith(", so this one is no chance hit, and no other single offset fits the whole file better")
     assert "%" not in out
 
 
@@ -112,7 +115,7 @@ def test_every_kind_of_error_is_counted_in_its_set(tmp_path, capsys):
     assert lines[where + 1:where + 4] == [
         "  joined: 1 prediction(s) run over 2 rallies", "  split: 2 predictions are pieces of 1 rally",
         "  extra: 2 touch no rally: 1 inside the sets, 1 before the first serve, 0 between the sets, 0 after the last point"]
-    assert "result: 2 of the 3 comparisons that could be made differ: rallies, extra predictions" in lines
+    assert "result: 2 of the 4 comparisons that could be made differ: rallies, extra predictions" in lines
 
 
 def test_a_shift_is_suggested_with_what_speaks_against_it(tmp_path, capsys):
@@ -152,12 +155,104 @@ def test_a_set_that_does_not_follow_the_shift_is_named(tmp_path, capsys):
     moved = [(start + 60_000 * (rally["set"] == 5), end + 60_000 * (rally["set"] == 5)) for rally, (start, end) in zip(match.rallies, spans(match, 5_000))]
     code, out, _ = check(capsys, scout_file(tmp_path, match), write_json(tmp_path / "pred.json", segment_document(moved)))
     assert code == 1 and "less than half of the serves of set(s) 5 follow it, so it is not one shift for the whole file" in out
+    # With the suggested offset the first four sets agree, and the output still names the fifth one.
+    code, out, _ = check(capsys, scout_file(tmp_path, match), tmp_path / "pred.json", "--offset-ms", 5_000)
+    lines = out.splitlines()
+    where = next(number for number, text in enumerate(lines) if text.startswith("offset check: at 5000 ms "))
+    assert code == 1 and lines[where + 1] == ("  less than half of the serves of set(s) 5 do: the video may have been cut inside the match, or the "
+                                              "analysis found little there")
+    assert lines[where + 2].endswith(", so this one is no chance hit, and no other single offset fits the whole file better")
+    shift = as_json(capsys, scout_file(tmp_path, match), tmp_path / "pred.json", "--offset-ms", 5_000, code=1)["shift"]
+    assert (shift["setsAgainstOffset"], shift["setsAgainstSuggestion"], shift["applied"], shift["caution"]) == ([5], None, None, None)
 
 
 def test_a_file_of_another_match_does_not_stand_out(tmp_path, capsys):
     pred = write_json(tmp_path / "pred.json", segment_document(spans(full_match(seed=99, start=75))))
     code, out, _ = check(capsys, scout_file(tmp_path, full_match()), pred)
     assert code == 1 and "no offset stands out, and the starts do not show that the two files belong together" in out
+
+
+def test_ends_that_the_file_proves_wrong_are_a_difference(tmp_path, capsys):
+    """Every start is right. One list has a blip at each serve, and the other one has a rally that never ends."""
+    match = full_match()
+    scouted = scout_file(tmp_path, match)
+    starts = [rally["start"] * 1_000 for rally in match.rallies]
+    late = zip(starts, [*(start - 1 for start in starts[1:]), starts[-1] + 60_000])
+    for name, intervals, before, after in (("blips", [(start, start + 1) for start in starts], True, False), ("endless", list(late), False, True)):
+        pred = write_json(tmp_path / f"{name}.json", segment_document(intervals))
+        code, out, _ = check(capsys, scouted, pred)
+        lines = out.splitlines()
+        assert code == 1 and "result: 1 of the 4 comparisons that could be made differ: ends" in lines
+        ends = as_json(capsys, scouted, pred, code=1)["ends"]
+        assert (ends["beforeLastContact"] > 100, ends["afterPointWritten"] == 206) == (before, after)
+        assert (f"  of the ends that are proven wrong, {ends['beyondTolerance']} are off by more than 2000 ms, and only those count as a difference") in lines
+    # A few ends that are a second early are named and do not decide.
+    pred = write_json(tmp_path / "near.json", segment_document([(start, end - 3_000 if end - start > 5_000 else end) for start, end in spans(match)]))
+    code, out, _ = check(capsys, scouted, pred)
+    assert code == 0 and "  of the ends that are proven wrong, 0 are off by more than 2000 ms, and only those count as a difference" in out.splitlines()
+
+
+def test_pieces_of_a_rally_that_is_joined_as_well_are_counted(tmp_path, capsys):
+    """The prediction of a short rally swallows the long rally after it, except for its last second."""
+    match = full_match()
+    good, predictions, swallowed, index = spans(match), [], 0, 0
+    while index < len(good):
+        rally, after = match.rallies[index], match.rallies[min(index + 1, 205)]
+        if after["last"] - after["start"] > rally["last"] - rally["start"] + 5:
+            predictions += [(good[index][0], after["last"] * 1_000), (after["last"] * 1_000, good[index + 1][1])]
+            swallowed, index = swallowed + 1, index + 2
+        else:
+            predictions.append(good[index])
+            index += 1
+    scouted, pred = scout_file(tmp_path, match), write_json(tmp_path / "pred.json", segment_document(predictions))
+    code, out, _ = check(capsys, scouted, pred)
+    document = as_json(capsys, scouted, pred, code=1)
+    counts, total = document["predictions"], document["total"]
+    assert code == 1 and swallowed > 20
+    assert (total["split"], counts["split"], counts["splitRallies"], counts["splitRalliesAlsoJoined"]) == (0, *[swallowed] * 3)
+    assert f"  split: {swallowed} predictions are pieces of {swallowed} rallies, {swallowed} of them joined with another one as well" in out.splitlines()
+
+
+def test_a_late_analysis_of_a_file_whose_contacts_have_no_second(tmp_path, capsys):
+    match = full_match()
+    for rally in match.rallies:
+        for index in range(rally["serve"] + 1, rally["point"]):
+            match.change(index, second="")
+    late = [(start + 2_400, end) for start, end in spans(match) if end > start + 2_400]
+    scouted, pred = scout_file(tmp_path, match), write_json(tmp_path / "pred.json", segment_document(late))
+    code, out, _ = check(capsys, scouted, pred)
+    total = as_json(capsys, scouted, pred, code=1)["total"]
+    lines = out.splitlines()
+    assert code == 1 and total["found"] == total["extra"] == 0 and total["unclear"] > 150
+    assert "starts after the last contact" not in out and "start after the last contact" not in out
+    assert f"whole file: rallies 206, found 0, missed {total['missed']}, joined 0, split 0, unclear {total['unclear']}, extra 0; median start error not available" in lines
+    assert (f"unclear rallies: {total['unclear']} have no prediction that starts within 2000 ms of their serve. One lies where they may still have been "
+            "played, and the file does not tell whether it found them late or follows them") in lines
+    assert "result: 2 of the 3 comparisons that could be made differ: rallies, starts" in lines
+    assert "never compared: ends, winners, servers" in lines
+
+
+def test_a_file_without_point_times_says_for_how_many_ends_it_can_not_tell(tmp_path, capsys):
+    match = full_match()
+    for rally in match.rallies:
+        match.change(rally["point"], second="")
+    code, out, _ = check(capsys, scout_file(tmp_path, match), write_json(tmp_path / "pred.json", segment_document(spans(match))))
+    assert code == 0 and "0 end before the last contact and 0 after the point was written; for the other 206 the file can not tell" in out
+
+
+def test_without_a_duration_the_end_of_the_video_is_not_checked(tmp_path, capsys):
+    """The video ends after set 1, and nothing in the rally list says so."""
+    match = full_match()
+    scouted, first = scout_file(tmp_path, match), [span for span, rally in zip(spans(match), match.rallies) if rally["set"] == 1]
+    pred = write_json(tmp_path / "pred.json", segment_document(first, durationMs=None))
+    said = "the rally list gives no video duration, so rallies after the end of the video can not be told from missed ones"
+    code, out, _ = check(capsys, scouted, pred)
+    assert code == 1 and f"  {said}" in out.splitlines()
+    document = as_json(capsys, scouted, pred, code=1)
+    assert (document["videoDurationMs"], document["videoEndNotCompared"]) == (None, said)
+    pred = write_json(tmp_path / "pred.json", segment_document(spans(match)))
+    document = as_json(capsys, scouted, pred)
+    assert (document["videoDurationMs"], document["videoEndNotCompared"]) == (20_000_000, None) and said not in check(capsys, scouted, pred)[1]
 
 
 def test_warnings_are_printed_with_their_lines_and_do_not_stop_the_check(tmp_path, capsys):
@@ -185,7 +280,7 @@ def test_many_warnings_are_cut_in_the_text_and_complete_in_json(tmp_path, capsys
     code, out, _ = check(capsys, scouted, pred)
     assert code == 0 and out.count("    line ") == 20 and "    and 10 more, all of them in the output of --json" in out
     assert "whole file: rallies 206, found 176, missed 0, joined 0, split 0, not compared 30, extra 0;" in out
-    assert "not compared: 30 rallies whose serve has no video second" in out
+    assert "not compared: 30 rallies, because the file does not tell when they started; the warnings name the lines" in out
     assert len(as_json(capsys, scouted, pred)["scout"]["warnings"]) == 30
 
 
@@ -205,7 +300,7 @@ def test_the_rally_list_of_the_server_is_read_as_check_result_reads_it(tmp_path,
             "rallies counted: 205 of the 206 in the list; 1 rejected by a person and left out, 0 made by a person",
             "winners: 203 from a person, 1 from the analyzer, 1 unknown", "  where the winners of a person agree, that says nothing about the analyzer",
             "winners of the found rallies: 202/203 from a person, 1/1 from the analyzer are those of the file; not compared: 1 without a predicted winner",
-            "result: 2 of the 4 comparisons that could be made differ: rallies, winners"):
+            "result: 2 of the 5 comparisons that could be made differ: rallies, winners"):
         assert expected in out.splitlines()
     assert "whole file: rallies 206, found 205, missed 1," in out
 
@@ -218,6 +313,12 @@ def test_swapped_sides_are_pointed_out(tmp_path, capsys):
     code, out, _ = check(capsys, scout_file(tmp_path, match), pred)
     assert code == 1 and "0/7 from a person are those of the file" in out
     assert "  more differ than agree: check that HOME is the same team in both files" in out
+    # Exactly half is not more.
+    match = Match("HAHH", "HHHA")
+    pred = write_json(tmp_path / "half.json", server_list(listed(match, **{
+        f"r{index}": {"winner": other[rally["winner"]]} for index, rally in enumerate(match.rallies) if index % 2})))
+    code, out, _ = check(capsys, scout_file(tmp_path, match), pred)
+    assert code == 1 and "4/8 from a person are those of the file" in out and "more differ than agree" not in out
 
 
 def test_a_server_is_compared_where_the_prediction_names_one(tmp_path, capsys):
@@ -233,6 +334,22 @@ def test_a_server_is_compared_where_the_prediction_names_one(tmp_path, capsys):
     assert_unusable(check(capsys, scouted, write_json(tmp_path / "pred.json", document)), "rallies[2]: servingSide must be HOME, AWAY, UNKNOWN or null")
 
 
+def test_the_server_is_read_from_the_list_of_the_server_too(tmp_path, capsys):
+    match = small()
+    scouted = scout_file(tmp_path, match)
+    rallies = listed(match, **{f"r{index}": {"servingSide": rally["server"]} for index, rally in enumerate(match.rallies)}, r7={})
+    code, out, _ = check(capsys, scouted, write_json(tmp_path / "list.json", server_list(rallies)))
+    # A person chose the winners. The servers are still the analyzer's.
+    assert code == 0 and "servers of the found rallies: 7/7 from the analyzer are those of the file" in out
+    assert "winners of the found rallies: 7/7 from a person are those of the file" in out
+    rallies[3]["servingSide"] = {"HOME": "AWAY", "AWAY": "HOME"}[rallies[3]["servingSide"]]
+    code, out, _ = check(capsys, scouted, write_json(tmp_path / "list.json", server_list(rallies)))
+    assert code == 1 and "6/7 from the analyzer" in out and out.count("differ: servers") == 1
+    rallies[3]["servingSide"] = "left"
+    assert_unusable(check(capsys, scouted, write_json(tmp_path / "list.json", server_list(rallies))),
+                    "rallies[3]: servingSide must be HOME, AWAY, UNKNOWN or null, found 'left'")
+
+
 # --- JSON and CSV -------------------------------------------------------------------------
 
 def test_json_holds_the_same_facts(tmp_path, capsys):
@@ -241,7 +358,7 @@ def test_json_holds_the_same_facts(tmp_path, capsys):
     document = as_json(capsys, scouted, pred, code=1)
     assert document["scout"] == {"rallies": 206, "pointsWithoutRally": 0, "cameraLines": 1, "warnings": []}
     assert (document["offsetMs"], document["withoutOffset"], document["withoutOffsetNotCompared"]) == (0, None, "no offset was given")
-    assert (document["agrees"], document["differences"]) == (False, ["rallies", "extra predictions", "starts"])
+    assert (document["agrees"], document["differences"]) == (False, ["rallies", "extra predictions", "starts", "ends"])
     assert [(entry["set"], entry["home"], entry["away"], entry["rallies"]) for entry in document["sets"]] == [
         (1, 25, 20, 45), (2, 23, 25, 48), (3, 25, 17, 42), (4, 19, 25, 44), (5, 15, 12, 27)]
     assert (document["winners"]["fromPerson"], document["winners"]["fromAnalyzer"], document["winners"]["notCompared"]) == (
@@ -249,6 +366,11 @@ def test_json_holds_the_same_facts(tmp_path, capsys):
     shift = document["shift"]
     assert (shift["serves"], shift["startsThatFit"], shift["suggestedOffsetMs"], shift["startsThatFitSuggested"]) == (206, 0, 5_000, 205)
     assert shift["withSuggestion"] == {"found": 205, "missed": 1, "joined": 0, "split": 0, "extra": 0, "startsWithin2000Ms": 205}
+    # Whoever reads only the JSON gets the caution of the text as well.
+    assert shift["applied"] is False and shift["setsAgainstOffset"] == [1, 2, 3, 4, 5]
+    assert shift["caution"] == (
+        "it was not applied. An analysis that starts every rally 5000 ms late looks the same as a shifted file. Look up one serve early "
+        "in the video and one near the end, and give the offset only if both show it")
     # The name of a scout file is usually made of the names of the teams, so only its digest is given.
     assert document["inputs"] == {"scout": {"sha256": hashlib.sha256(match.data()).hexdigest()},
                                   "pred": {"file": str(pred), "sha256": hashlib.sha256(pred.read_bytes()).hexdigest()}}
@@ -317,6 +439,34 @@ def test_no_name_comes_out(tmp_path, capsys):
         assert name not in text and name.encode("cp1254").decode("latin-1") not in text
 
 
+def test_a_scout_path_in_the_wrong_place_does_not_come_out(tmp_path, capsys):
+    """A path with a space and no quotes falls apart, and a scout file can be given for another option."""
+    match = small()
+    pred = write_json(tmp_path / "pred.json", segment_document(spans(match)))
+    scouted = scout_file(tmp_path, match, "Zorlu - KUMSAL.DVW")
+    pieces = str(scouted).split(" ")
+    for options, reason in (
+            (("--scout", *pieces, "--pred", pred), "check-scout was given 2 argument(s) that belong to no option; put a path that holds a space in quotes"),
+            (("--scout", scouted, "--pred", scouted), "--pred: is a scout file (.dvw), but the rally list belongs here"),
+            (("--scout", scouted, "--pred", pred, "--out", scouted), "--out: is a scout file (.dvw), but a CSV file is written here")):
+        result = run(capsys, "check-scout", *options)
+        assert_unusable(result, f"error: {reason}")
+        assert not any(name in result[2] for name in ("Zorlu", "KUMSAL"))
+    assert scouted.read_bytes() == match.data()
+    # Other commands go on naming what they do not know.
+    assert_unusable(run(capsys, "validate-labels", pred, "KUMSAL.json"), "error: unrecognized arguments: KUMSAL.json")
+
+
+def test_no_scout_file_can_be_committed():
+    """The repository is public, and the programs write the ending in both cases."""
+    root = Path(__file__).resolve().parents[2]
+    if not (root / ".git").exists() or not shutil.which("git"):
+        pytest.skip("not a git work tree")
+    for name in ("a.dvw", "A.DVW", "b/c d.Dvw"):
+        assert subprocess.run(["git", "-C", root, "check-ignore", "-q", "--no-index", f"ml/{name}"], check=False).returncode == 0
+    assert subprocess.run(["git", "-C", root, "check-ignore", "-q", "--no-index", "ml/dvw.py"], check=False).returncode == 1
+
+
 # --- input that can not be used -----------------------------------------------------------
 
 def test_a_file_without_video_times_is_refused(tmp_path, capsys):
@@ -366,6 +516,16 @@ def test_predictions_are_refused_as_in_check_result(tmp_path, capsys):
             ([], "expected an object with videoId and rallies[]")):
         assert_unusable(check(capsys, scouted, write_json(tmp_path / "pred.json", document)), reason)
     assert_unusable(check(capsys, scouted, tmp_path / "missing.json"), "No such file")
+
+
+def test_a_time_that_fits_no_float_is_no_crash(tmp_path, capsys):
+    match = small()
+    good = spans(match)
+    for far in (10**320, 10**4000):
+        pred = write_json(tmp_path / "pred.json", segment_document([*good, (good[-1][1] + 1, far), (far + 1, far + 2)]))
+        code, out, err = check(capsys, scout_file(tmp_path, match), pred)
+        assert (code, err) == (1, "") and "  extra: 2 touch no rally: 0 inside the sets, 0 before the first serve, 0 between the sets, 2 after the last point" in out
+        assert as_json(capsys, scout_file(tmp_path, match), pred, code=1)["predictions"]["extra"] == 2
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")

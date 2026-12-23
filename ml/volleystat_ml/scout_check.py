@@ -14,7 +14,13 @@ the scout wrote the point (see scout.py), so no line gives its end. From this fo
 - A prediction that touches nothing is extra, unless it lies in a stretch about which the file does not
   tell what was played.
 - Only the start has an error. For the end the file proves two things: a prediction that ends before
-  the last contact ends too early, and one that ends after the point was written ends too late.
+  the last contact ends too early, and one that ends after the point was written ends too late. By more
+  than ENDS_TOLERANCE_MS such an end differs, or a list of blips at the serves would agree, and so would
+  one rally that never ends.
+- The file can know the serve of a rally and not its length, because the last contact has no second. Then
+  play is proven only for the second of the serve. A prediction somewhere between the serve and the point
+  is unclear, and so is the rally: nobody can tell a late start from the celebration after a rally that
+  was missed. Both are wrong, so the starts differ.
 
 The shift. The times of the file can be those of another upload of the video. A wrong offset can make
 a bad analysis look good, because whoever tries many offsets finds one that fits by chance. So:
@@ -46,6 +52,8 @@ BEFORE, BETWEEN, AFTER = "beforeFirstServe", "betweenSets", "afterLastPoint"
 SECOND_MS = 1_000  # the resolution of the file
 TOUCH_MS = 1_000
 START_LIMITS_MS = (1_000, 2_000)
+# The scout types a contact up to a second or two after it.
+ENDS_TOLERANCE_MS = 2_000
 
 # An offset is suggested when it fits at least this many serves and half of all, twice as many as any
 # offset further away than FAR_MS, and half as many again as the offset in use. Without the half, an
@@ -64,16 +72,26 @@ class _Placed(NamedTuple):
     """A scout rally on the timeline of the predictions."""
     row: int
     start: int
-    # The end of the second of the last contact: up to here the file proves play.
+    # The end of the second of the last contact: up to here the file proves play. Without a second for that
+    # contact it is the end of the second of the serve.
     play_end: int
     # The end of the second in which the point was written, or None.
     written: int | None
+    # None, or how long the rally can have lasted when its last contact has no second.
+    open_until: float | None
 
 
 def _place(scout: Scout, offset_ms: int) -> list[_Placed]:
-    return [_Placed(row, rally.start_s * SECOND_MS + offset_ms, (rally.last_contact_s + 1) * SECOND_MS + offset_ms,
-                    None if rally.written_s is None else (rally.written_s + 1) * SECOND_MS + offset_ms)
-            for row, rally in enumerate(scout.rallies) if rally.start_s is not None]
+    rows = [(row, rally) for row, rally in enumerate(scout.rallies) if rally.start_s is not None]
+    placed = []
+    for (row, rally), after in zip(rows, [*(rally.start_s for _, rally in rows[1:]), None]):
+        proven, open_until = rally.last_contact_s, None
+        if proven is None:
+            latest = after if rally.written_s is None else rally.written_s
+            proven, open_until = rally.start_s, math.inf if latest is None else latest * SECOND_MS + offset_ms
+        placed.append(_Placed(row, rally.start_s * SECOND_MS + offset_ms, (proven + 1) * SECOND_MS + offset_ms,
+                              None if rally.written_s is None else (rally.written_s + 1) * SECOND_MS + offset_ms, open_until))
+    return placed
 
 
 def outside_video(scout: Scout, offset_ms: int, duration_ms: int | None) -> tuple[int, int]:
@@ -85,11 +103,13 @@ def outside_video(scout: Scout, offset_ms: int, duration_ms: int | None) -> tupl
 
 class Row(NamedTuple):
     rally: Rally
-    # On the timeline of the predictions; None: the serve has no video second.
+    # On the timeline of the predictions; None: the file does not tell when the rally started.
     start_ms: int | None
     status: str
     # The one paired with the rally, or for a joined rally the one that covers most of it.
     prediction: Prediction | None
+    # Whether a prediction lies in it that is paired with no rally, so that it is in pieces. A joined rally can be that too.
+    in_pieces: bool = False
 
     @property
     def start_error_ms(self) -> int | None:
@@ -142,17 +162,16 @@ class Comparison:
 
     def ends(self) -> dict[str, int]:
         """What the file proves about the ends of the found rallies."""
-        counts = dict.fromkeys(("beforeLastContact", "afterPointWritten", "between", "pointTimeUnknown"), 0)
+        counts = dict.fromkeys(("beforeLastContact", "afterPointWritten", "between", "pointTimeUnknown", "lastContactUnknown", "beyondTolerance"), 0)
         for row in self.rows:
             if row.status != FOUND:
                 continue
             end, rally = row.prediction.end_ms - self.offset_ms, row.rally
-            if end < rally.last_contact_s * SECOND_MS:
-                counts["beforeLastContact"] += 1
-            elif rally.written_s is None:
-                counts["pointTimeUnknown"] += 1
-            else:
-                counts["afterPointWritten" if end > (rally.written_s + 1) * SECOND_MS else "between"] += 1
+            early = 0 if rally.last_contact_s is None else rally.last_contact_s * SECOND_MS - end
+            late = 0 if rally.written_s is None else end - (rally.written_s + 1) * SECOND_MS
+            counts["beforeLastContact" if early > 0 else "afterPointWritten" if late > 0 else "pointTimeUnknown" if rally.written_s is None
+                   else "lastContactUnknown" if rally.last_contact_s is None else "between"] += 1
+            counts["beyondTolerance"] += max(early, late) > ENDS_TOLERANCE_MS
         return counts
 
     def sides(self, field: str) -> Sides:
@@ -173,10 +192,13 @@ class Comparison:
 
     def checks(self) -> dict[str, bool]:
         """Every comparison that could be made, and whether it agrees."""
-        made = {"rallies": all(row.status in (FOUND, NOT_COMPARED) for row in self.rows), "extra predictions": not self.predicted(EXTRA)}
-        errors = self.start_errors()
-        if errors:
-            made["starts"] = self.starts_within(START_LIMITS_MS[-1]) == len(errors)
+        made = {"rallies": all(row.status in (FOUND, NOT_COMPARED, UNCLEAR) for row in self.rows), "extra predictions": not self.predicted(EXTRA)}
+        errors, unclear = self.start_errors(), self.count(UNCLEAR)
+        if errors or unclear:
+            # No prediction starts near the serve of an unclear rally.
+            made["starts"] = not unclear and self.starts_within(START_LIMITS_MS[-1]) == len(errors)
+        if any(row.status == FOUND and (row.rally.last_contact_s is not None or row.rally.written_s is not None) for row in self.rows):
+            made["ends"] = not self.ends()["beyondTolerance"]
         made.update((f"{field}s", agrees) for field in ("winner", "server") if (agrees := self.sides(field).agrees) is not None)
         return made
 
@@ -189,7 +211,7 @@ class Comparison:
         return {
             "rallies": sum(set_number in (None, row.rally.set_number) for row in self.rows),
             **{name: self.count(status, set_number) for name, status in (
-                ("found", FOUND), ("missed", MISSED), ("joined", JOINED), ("split", SPLIT), ("notCompared", NOT_COMPARED))},
+                ("found", FOUND), ("missed", MISSED), ("joined", JOINED), ("split", SPLIT), ("unclear", UNCLEAR), ("notCompared", NOT_COMPARED))},
             "extra": self.predicted(EXTRA, set_number), "medianStartErrorMs": _median(errors)}
 
     def summary(self) -> dict[str, int]:
@@ -216,6 +238,9 @@ class Comparison:
                 "counted": len(self.seen),
                 **{name: self.predicted(status) for name, status in (
                     ("found", FOUND), ("joined", JOINED), ("split", SPLIT), ("extra", EXTRA), ("unclear", UNCLEAR))},
+                # The rallies that "split" lie in. A joined one can be among them, and then it is not in the total of the split ones.
+                "splitRallies": sum(row.in_pieces for row in self.rows),
+                "splitRalliesAlsoJoined": sum(row.in_pieces and row.status == JOINED for row in self.rows),
                 "extraOutsideSets": {where: self.predicted(EXTRA, where) for where in (BEFORE, BETWEEN, AFTER)},
                 "extraAfterLastContact": sum(seen.after_last_contact for seen in self.seen)},
             "startError": {
@@ -223,7 +248,7 @@ class Comparison:
                 "p90AbsMs": float(np.percentile(errors, 90)) if len(errors) else None,
                 "medianMs": _median(self.start_errors()), "fileResolutionMs": SECOND_MS,
                 **{f"within{limit}Ms": self.starts_within(limit) if len(errors) else None for limit in START_LIMITS_MS}},
-            "ends": self.ends() if len(errors) else None,
+            "ends": {**self.ends(), "toleranceMs": ENDS_TOLERANCE_MS} if len(errors) else None,
             "winners": sides("winner"), "servers": sides("server"),
         }
 
@@ -264,8 +289,8 @@ def compare(scout: Scout, predictions: Sequence[Prediction], offset_ms: int = 0)
             status = JOINED if prediction in joining else SPLIT if index in split else FOUND
         else:
             prediction = max((other for touched, other in shared if touched == index), key=lambda other: shared[index, other], default=None)
-            status = MISSED if prediction is None else JOINED
-        rows[rally.row] = Row(scout.rallies[rally.row], rally.start, status, None if prediction is None else ordered[prediction])
+            status = JOINED if prediction is not None else UNCLEAR if _may_hold(rally, ordered) else MISSED
+        rows[rally.row] = Row(scout.rallies[rally.row], rally.start, status, None if prediction is None else ordered[prediction], index in split)
 
     touching = {prediction for _, prediction in shared}
 
@@ -277,7 +302,7 @@ def compare(scout: Scout, predictions: Sequence[Prediction], offset_ms: int = 0)
         if _in_stretch(prediction, scout, offset_ms):
             return Seen(prediction, UNCLEAR)
         return Seen(prediction, EXTRA, _where(prediction, scout, placed), any(
-            rally.written is not None and rally.play_end <= prediction.start_ms < rally.written for rally in placed))
+            rally.written is not None and rally.open_until is None and rally.play_end <= prediction.start_ms < rally.written for rally in placed))
 
     return Comparison(scout, offset_ms, tuple(rows), tuple(look_at(index, prediction) for index, prediction in enumerate(ordered)))
 
@@ -322,25 +347,35 @@ def _pair(rallies: int, predictions: int, shared: dict[tuple[int, int], int]) ->
     return pairs
 
 
+def _lies_in(prediction: Prediction, start: float, end: float) -> bool:
+    """Whether a prediction covers TOUCH_MS of a time, or lies in it with all of its own when it is shorter."""
+    return min(prediction.end_ms, end) - max(prediction.start_ms, start) >= min(TOUCH_MS, prediction.end_ms - prediction.start_ms)
+
+
+def _may_hold(rally: _Placed, ordered: Sequence[Prediction]) -> bool:
+    """Whether a prediction lies where a rally of unknown length may still have been played."""
+    return rally.open_until is not None and any(_lies_in(prediction, rally.start, rally.open_until) for prediction in ordered)
+
+
 def _in_stretch(prediction: Prediction, scout: Scout, offset_ms: int) -> bool:
-    return any(min(prediction.end_ms, math.inf if stretch.end_s is None else stretch.end_s * SECOND_MS + offset_ms)
-               - max(prediction.start_ms, -math.inf if stretch.start_s is None else stretch.start_s * SECOND_MS + offset_ms) >= TOUCH_MS
-               for stretch in scout.stretches)
+    return any(_lies_in(prediction, -math.inf if stretch.start_s is None else stretch.start_s * SECOND_MS + offset_ms,
+                        math.inf if stretch.end_s is None else stretch.end_s * SECOND_MS + offset_ms) for stretch in scout.stretches)
 
 
 def _where(prediction: Prediction, scout: Scout, placed: Sequence[_Placed]) -> int | str:
     """The set whose first serve and last point enclose the middle of a prediction."""
-    middle = (prediction.start_ms + prediction.end_ms) / 2
-    if middle < placed[0].start:
+    # Twice the middle, in whole numbers: a broken list can hold a time that fits no float.
+    middle = prediction.start_ms + prediction.end_ms
+    if middle < 2 * placed[0].start:
         return BEFORE
     ends: dict[int, tuple[int, int]] = {}
     for rally in placed:
         number = scout.rallies[rally.row].set_number
         ends[number] = ends.get(number, (rally.start,))[0], rally.written or rally.play_end
     for number, (start, end) in ends.items():
-        if start <= middle <= end:
+        if 2 * start <= middle <= 2 * end:
             return number
-    return BETWEEN if middle < placed[-1].start else AFTER
+    return BETWEEN if middle < 2 * placed[-1].start else AFTER
 
 
 @dataclass(frozen=True)
@@ -352,6 +387,8 @@ class Shift:
     fits: int
     # The best count at an offset more than FAR_MS away from the suggested one, or from the one in use.
     fits_elsewhere: int
+    # Sets of which less than half fit the offset in use.
+    sets_against_offset: tuple[int, ...]
     suggested_offset_ms: int | None = None
     suggested_fits: int | None = None
     # Sets of which less than half fit the suggested offset.
@@ -365,7 +402,7 @@ class Shift:
     def to_dict(self) -> dict[str, Any]:
         return {"serves": self.serves, "startsThatFit": self.fits, "startsThatFitElsewhere": self.fits_elsewhere,
                 "fitWithinMs": START_LIMITS_MS[-1], "standsOut": self.stands_out if self.suggested_offset_ms is None else False,
-                "suggestedOffsetMs": self.suggested_offset_ms, "startsThatFitSuggested": self.suggested_fits,
+                "setsAgainstOffset": list(self.sets_against_offset), "suggestedOffsetMs": self.suggested_offset_ms, "startsThatFitSuggested": self.suggested_fits,
                 "setsAgainstSuggestion": None if self.suggested_offset_ms is None else list(self.sets_against)}
 
 
@@ -376,12 +413,13 @@ def look_for_shift(scout: Scout, predictions: Sequence[Prediction], offset_ms: i
     rallies = [rally for rally in scout.rallies if rally.start_s is not None]
     serves = [rally.start_s * SECOND_MS for rally in rallies]
     starts = sorted(prediction.start_ms for prediction in predictions)
-    here = sum(error is not None for error in _fits(serves, starts, offset_ms))
+    fitting_here = _fits(serves, starts, offset_ms)
+    here, against_here = sum(error is not None for error in fitting_here), _sets_against(rallies, fitting_here)
     reach = START_LIMITS_MS[-1] // SECOND_MS
     # Filtered before numpy sees them: a broken list can hold a time that fits no integer type.
     gaps = [start - serve for start in starts for serve in serves if abs(start - serve) <= MAX_OFFSET_MS]
     if not gaps:
-        return Shift(offset_ms, len(serves), here, 0)
+        return Shift(offset_ms, len(serves), here, 0, against_here)
 
     seconds = np.rint(np.array(gaps) / SECOND_MS).astype(np.int64)
     lowest = int(seconds.min()) - reach
@@ -391,7 +429,7 @@ def look_for_shift(scout: Scout, predictions: Sequence[Prediction], offset_ms: i
     votes = np.convolve(np.bincount(seconds - lowest, minlength=len(offsets)), np.ones(2 * reach + 1, dtype=np.int64), "same")
     allowed = offsets * SECOND_MS + serves[0] >= -SECOND_MS
     if duration_ms is not None:
-        allowed &= offsets * SECOND_MS + max(rally.last_contact_s for rally in rallies) * SECOND_MS <= duration_ms + SECOND_MS
+        allowed &= offsets * SECOND_MS + max(rally.start_s if rally.last_contact_s is None else rally.last_contact_s for rally in rallies) * SECOND_MS <= duration_ms + SECOND_MS
     offsets, votes = offsets[allowed] * SECOND_MS, votes[allowed]
 
     def best(away_from: int | None) -> tuple[int, int | None]:
@@ -418,11 +456,15 @@ def look_for_shift(scout: Scout, predictions: Sequence[Prediction], offset_ms: i
         elsewhere = best(candidate)[0]
         if (abs(candidate - offset_ms) >= START_LIMITS_MS[-1] and fits >= max(MIN_FITS, len(serves) / 2, 2 * elsewhere)
                 and 2 * fits >= 3 * here):
-            size = Counter(rally.set_number for rally in rallies)
-            fit_in = Counter(rally.set_number for rally, error in zip(rallies, fitting) if error is not None)
-            return Shift(offset_ms, len(serves), here, elsewhere, candidate, fits,
-                         tuple(number for number in sorted(size) if size[number] >= MIN_SET and 2 * fit_in[number] < size[number]))
-    return Shift(offset_ms, len(serves), here, best(offset_ms)[0])
+            return Shift(offset_ms, len(serves), here, elsewhere, against_here, candidate, fits, _sets_against(rallies, fitting))
+    return Shift(offset_ms, len(serves), here, best(offset_ms)[0], against_here)
+
+
+def _sets_against(rallies: Sequence[Rally], fitting: Sequence[int | None]) -> tuple[int, ...]:
+    """The sets of which less than half of the serves fit an offset. The clock can differ there: the video was cut."""
+    size = Counter(rally.set_number for rally in rallies)
+    fit_in = Counter(rally.set_number for rally, error in zip(rallies, fitting) if error is not None)
+    return tuple(number for number in sorted(size) if size[number] >= MIN_SET and 2 * fit_in[number] < size[number])
 
 
 def _fits(serves: Sequence[int], starts: Sequence[int], offset_ms: int) -> list[int | None]:

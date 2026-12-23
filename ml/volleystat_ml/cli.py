@@ -40,7 +40,12 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        # A path with a space and no quotes falls apart into such arguments, and the name of a scout file is
+        # usually made of the names of the teams.
+        parser.error(f"check-scout was given {len(unknown)} argument(s) that belong to no option; put a path that holds a space in quotes"
+                     if args.command == "check-scout" else f"unrecognized arguments: {' '.join(unknown)}")
     try:
         return args.run(args)
     # OSError covers a missing file, a directory given as a file and a file that exists
@@ -1505,11 +1510,17 @@ def _read_scout(path: Path) -> tuple[scout.Scout, dict[str, str]]:
 
 
 def _check_scout(args: argparse.Namespace) -> int:
+    for option, path, use in (("--pred", args.pred, "the rally list belongs here"), ("--out", args.out, "a CSV file is written here")):
+        # Any other message about these two options shows their path.
+        if path is not None and path.suffix.lower() == ".dvw":
+            raise InputError(f"{option}: is a scout file (.dvw), but {use}")
     _refuse_out_path(args.out)
     scouted, scout_digest = _read_scout(args.scout)
     document, pred_digest = _read_json_once(args.pred)
     rallies, duration_ms, prediction = _rallies_to_check(args.pred, document)
     _count_rallies(prediction, rallies)
+    no_end = None if duration_ms is not None else (
+        "the rally list gives no video duration, so rallies after the end of the video can not be told from missed ones")
     offset_ms = args.offset_ms
     shift = scout_check.look_for_shift(scouted, rallies, offset_ms, duration_ms)
     outside = _outside_the_video(scouted, offset_ms, duration_ms)
@@ -1539,11 +1550,14 @@ def _check_scout(args: argparse.Namespace) -> int:
                       "cameraLines": scouted.camera_lines,
                       "warnings": [{"line": finding.line, "text": finding.text} for finding in scouted.findings]},
             "prediction": prediction,
+            "videoDurationMs": duration_ms,
+            "videoEndNotCompared": no_end,
             "offsetMs": offset_ms,
             "withoutOffset": None if without is None else without.summary(),
             "withoutOffsetNotCompared": without_reason if offset_ms else "no offset was given",
             **result.to_dict(),
-            "shift": {**shift.to_dict(), "withSuggestion": None if suggested is None else suggested.summary()},
+            "shift": {**shift.to_dict(), "withSuggestion": None if suggested is None else suggested.summary(),
+                      "applied": None if suggested is None else False, "caution": None if suggested is None else _shift_caution(shift)},
             "ralliesFile": None if args.out is None else str(args.out),
             "inputs": {"scout": scout_digest, "pred": pred_digest},
         }, indent=2))
@@ -1564,6 +1578,8 @@ def _check_scout(args: argparse.Namespace) -> int:
         if len(scouted.findings) > MAX_PRINTED_WARNINGS:
             print(f"    and {len(scouted.findings) - MAX_PRINTED_WARNINGS} more, all of them in the output of --json")
     _print_prediction(prediction)
+    if no_end is not None:
+        print(f"  {no_end}")
     if not offset_ms:
         print("offset: 0 ms, the times are used as the file gives them")
     else:
@@ -1580,7 +1596,7 @@ def _check_scout(args: argparse.Namespace) -> int:
     differing = [name for name, agrees in checks.items() if not agrees]
     print(f"result: {len(differing)} of the {len(checks)} comparisons that could be made differ: {', '.join(differing)}"
           if differing else f"result: no difference in the {len(checks)} comparison(s) that could be made")
-    never = [name for name in ("starts", "winners", "servers") if name not in checks]
+    never = [name for name in ("starts", "ends", "winners", "servers") if name not in checks]
     if never:
         print(f"never compared: {', '.join(never)}")
     print("No agreement here proves that a rally ends in the right place. 'evaluate' checks that against gold labels.")
@@ -1608,7 +1624,8 @@ def _print_scout_comparison(result: scout_check.Comparison) -> None:
     def line(title: str, counts: dict[str, Any]) -> None:
         median = counts["medianStartErrorMs"]
         print(f"{title}: rallies {counts['rallies']}, found {counts['found']}, missed {counts['missed']}, joined {counts['joined']}, "
-              f"split {counts['split']}, " + (f"not compared {counts['notCompared']}, " if counts["notCompared"] else "")
+              f"split {counts['split']}, " + (f"unclear {counts['unclear']}, " if counts["unclear"] else "")
+              + (f"not compared {counts['notCompared']}, " if counts["notCompared"] else "")
               + f"extra {counts['extra']}; median start error " + ("not available" if median is None else f"{median:+.0f} ms"))
 
     for entry in document["sets"]:
@@ -1619,7 +1636,9 @@ def _print_scout_comparison(result: scout_check.Comparison) -> None:
     if total["joined"]:
         print(f"  joined: {predictions['joined']} prediction(s) run over {total['joined']} rallies")
     if predictions["split"]:
-        print(f"  split: {predictions['split']} predictions are pieces of {total['split']} rall{'y' if total['split'] == 1 else 'ies'}")
+        pieces, joined = predictions["splitRallies"], predictions["splitRalliesAlsoJoined"]
+        print(f"  split: {predictions['split']} predictions are pieces of {pieces} rall{'y' if pieces == 1 else 'ies'}"
+              + (f", {joined} of them joined with another one as well" if joined else ""))
     if predictions["extra"]:
         inside = predictions["extra"] - sum(outside.values())
         print(f"  extra: {predictions['extra']} touch no rally: {inside} inside the sets, {outside[scout_check.BEFORE]} before the first "
@@ -1629,7 +1648,10 @@ def _print_scout_comparison(result: scout_check.Comparison) -> None:
     if predictions["unclear"]:
         print(f"  unclear: {predictions['unclear']} lie where the file does not tell what was played, and are not counted as wrong")
     if total["notCompared"]:
-        print(f"not compared: {total['notCompared']} rallies whose serve has no video second")
+        print(f"not compared: {total['notCompared']} rallies, because the file does not tell when they started; the warnings name the lines")
+    if total["unclear"]:
+        print(f"unclear rallies: {total['unclear']} have no prediction that starts within {scout_check.START_LIMITS_MS[-1]} ms of their serve. One lies "
+              "where they may still have been played, and the file does not tell whether it found them late or follows them")
 
     start, ends, found = document["startError"], document["ends"], total["found"]
     if not found:
@@ -1641,7 +1663,10 @@ def _print_scout_comparison(result: scout_check.Comparison) -> None:
         print(f"  the file gives whole seconds, so up to {start['fileResolutionMs']} ms of each error can come from the file")
         print("ends: no error is given, because the file does not hold the end of a rally. "
               f"Of the {found} found ones {ends['beforeLastContact']} end before the last contact and {ends['afterPointWritten']} after "
-              f"the point was written; for the other {ends['between'] + ends['pointTimeUnknown']} the file can not tell")
+              f"the point was written; for the other {ends['between'] + ends['pointTimeUnknown'] + ends['lastContactUnknown']} the file can not tell")
+        if ends["beforeLastContact"] or ends["afterPointWritten"]:
+            print(f"  of the ends that are proven wrong, {ends['beyondTolerance']} are off by more than {ends['toleranceMs']} ms, and only those "
+                  "count as a difference")
     for name in ("winners", "servers"):
         _print_sides(name, document[name])
 
@@ -1660,25 +1685,35 @@ def _print_sides(name: str, sides: dict[str, Any]) -> None:
         print("  more differ than agree: check that HOME is the same team in both files")
 
 
+def _shift_caution(shift: scout_check.Shift) -> str:
+    """What a suggested offset does not prove."""
+    later = shift.suggested_offset_ms - shift.offset_ms
+    return ("it was not applied. "
+            + (f"An analysis that starts every rally {abs(later)} ms {'late' if later > 0 else 'early'} looks the same as a shifted file. "
+               if abs(later) <= scout_check.FAR_MS else "")
+            + "Look up one serve early in the video and one near the end, and give the offset only if both show it")
+
+
 def _print_shift(shift: scout_check.Shift, result: scout_check.Comparison, suggested: scout_check.Comparison | None) -> None:
+    def names(sets: Sequence[int]) -> str:
+        return ", ".join(map(str, sets))
+
     limit, far = scout_check.START_LIMITS_MS[-1], scout_check.FAR_MS
     print(f"offset check: at {shift.offset_ms} ms {shift.fits} of {shift.serves} serves have a prediction that starts within {limit} ms")
+    if 0 < len(shift.sets_against_offset) < len(result.scout.sets):
+        print(f"  less than half of the serves of set(s) {names(shift.sets_against_offset)} do: the video may have been cut inside the match, or the "
+              "analysis found little there")
     if suggested is None:
         print(f"  the best offset more than {far} ms away from it fits {shift.fits_elsewhere}, so "
-              + ("this one is no chance hit, and the starts point to no other" if shift.stands_out else
+              + ("this one is no chance hit, and no other single offset fits the whole file better" if shift.stands_out else
                  "no offset stands out, and the starts do not show that the two files belong together: a file of another match, a video "
                  "that was cut inside the match and an analysis with too few good starts all look like this"))
         return
-    offset = shift.suggested_offset_ms
-    later = offset - shift.offset_ms
-    print(f"  the start errors point to a constant shift: --offset-ms {offset} fits {shift.suggested_fits}, and the best offset more "
+    print(f"  the start errors point to a constant shift: --offset-ms {shift.suggested_offset_ms} fits {shift.suggested_fits}, and the best offset more "
           f"than {far} ms away from it {shift.fits_elsewhere}")
     if shift.sets_against:
-        print(f"  less than half of the serves of set(s) {', '.join(map(str, shift.sets_against))} follow it, so it is not one shift "
+        print(f"  less than half of the serves of set(s) {names(shift.sets_against)} follow it, so it is not one shift "
               "for the whole file: the video may have been cut")
     print(f"  now: {_scout_summary(result)}")
     print(f"  with it: {_scout_summary(suggested)}")
-    print("  it was not applied. "
-          + (f"An analysis that starts every rally {abs(later)} ms {'late' if later > 0 else 'early'} looks the same as a shifted file. "
-             if abs(later) <= far else "")
-          + "Look up one serve early in the video and one near the end, and give the offset only if both show it")
+    print(f"  {_shift_caution(shift)}")

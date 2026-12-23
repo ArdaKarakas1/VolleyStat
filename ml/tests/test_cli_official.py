@@ -92,6 +92,20 @@ def test_a_five_set_match_is_compared_set_by_set(tmp_path, capsys):
     assert "%" not in out and "0." not in out.replace("motion-baseline 0.2", "")
 
 
+def test_a_serving_side_is_read_from_both_kinds_of_rally_list(tmp_path, capsys):
+    """This command does not compare who serves. A value that no component writes is refused all the same."""
+    official = small_file(tmp_path)
+    proposed = segment_document((4, 1_000_000), (3, 2_000_000))
+    answered = server_list(listed("AHHH", 1_000_000) + listed("HHH", 2_000_000))
+    for document in (proposed, answered):
+        for side in ("HOME", "AWAY", "UNKNOWN", None):
+            document["rallies"][1]["servingSide"] = side
+            assert check(capsys, official, write_json(tmp_path / "pred.json", document))[0] == 0
+        document["rallies"][1]["servingSide"] = "home"
+        assert_unusable(check(capsys, official, write_json(tmp_path / "pred.json", document)),
+                        "rallies[1]: servingSide must be HOME, AWAY, UNKNOWN or null, found 'home'")
+
+
 def test_equal_counts_leave_with_code_0_and_say_what_they_do_not_prove(tmp_path, capsys):
     pred = write_json(tmp_path / "pred.json", segment_document((4, 1_000_000), (3, 2_000_000)))
     code, out, _ = check(capsys, small_file(tmp_path), pred)
