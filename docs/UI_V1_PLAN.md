@@ -177,7 +177,7 @@ Ekip bu bölümü 13 Kasım 2026'da, kodu yazdıktan sonra ekledi. Üstteki böl
 | Kayıt ekranı | Kayıttan önce 1x ve geniş açı düğmesi | Rehber geniş açıyı önerir ve uygulamanın kamerasında bu seçim yoktu. |
 | Kayıt ekranı | Alçak ekranda kayıttan önce tek kutu durur | 568 × 320 ekranda sistem çubukları ikinci kutuya 3 ile 43 dp yükseklik bırakıyordu ve kartın kapatma düğmesi görünmüyordu. |
 | Maç kartı | İptal edilen analiz "Analiz durdu" etiketini hata rengi olmadan taşır | Kart "Analiz başlamadı" yazıyordu ve analiz başlamıştı. |
-| Video kaynağı | 1080p ve 60 FPS önerisi yalnız "Galeriden Seç" için görünür. Altında 4 GB uyarısı, bir dakikalık deneme çekimi önerisi ve büyük dosya için iki yol durur. | Uygulamanın kamerasında çözünürlük ve kare hızı ayarı yoktur. Telefonun kendi kamerası sunucunun sınırında durmaz. Dakikada 45 MB alan bir kayıt 90 dakikada yaklaşık 4 GB olur (hesap). |
+| Video kaynağı | 1080p ve 60 FPS önerisi yalnız "Galeriden Seç" için görünür. Altında 4 GB uyarısı, bir dakikalık deneme çekimi önerisi ve büyük dosya için iki yol durur. | Uygulamanın kamerasında çözünürlük ve kare hızı ayarı yoktur. Telefonun kendi kamerası sunucunun sınırında durmaz. Dakikada 45 MB alan bir kayıt 90 dakikada yaklaşık 4 GB olur (hesap). Boyut sınırı 1080p önerisinden önce gelir: Sunucu 4 GB'ı aşan videoyu reddeder, 720p videoyu ise çözünürlük uyarısı vermeden kabul eder. |
 | Çekim rehberi | "Yakın köşeler sığmıyorsa geniş açıya geç" | Geometri hesabı: Arka çizginin birkaç metre gerisinden 1x lens yakın köşeleri almaz. Kimse geniş açının uzak taraftaki etkisini ölçmedi. |
 
 ### Gerçekleşen test katmanları

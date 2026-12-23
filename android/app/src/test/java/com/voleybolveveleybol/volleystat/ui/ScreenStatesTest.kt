@@ -725,6 +725,17 @@ class ScreenStatesTest {
         }
     }
 
+    /** The words about a file that is too large send the person down to 720p, so the check before the upload has no doubt about such a video. */
+    @Test fun aVideoOf720pGetsNoWarning() {
+        assertTrue("720p" in text(R.string.phone_camera_size))
+        var shownVideo by mutableStateOf(video.copy(width = 1280, height = 720))
+        show { VideoCheckScreen(shownVideo, rightsAccepted = false, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}) }
+        assertEquals("720p", false, shown(text(R.string.check_warn_resolution)))
+        shownVideo = video.copy(width = 854, height = 480)
+        compose.waitForIdle()
+        assertTrue("480p", shown(text(R.string.check_warn_resolution)))
+    }
+
     /** The length of a recording that broke off looks like any other. The check screen says it, and the person can go on all the same. */
     @Test fun theCheckScreenSaysThatARecordingEndedEarly() {
         var shownVideo by mutableStateOf(video)

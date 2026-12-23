@@ -242,7 +242,7 @@
     <string name="source_tip_3">Telefon destekliyorsa 60 FPS</string>
     <string name="source_tip_4">Sahanın tamamı kadrajda olsun</string>
     <string name="source_app_camera">Uygulama en çok 1080p çeker ve ses kaydetmez.</string>
-    <string name="phone_camera_size">Uzun bir maç telefonun kendi kamerasında 4 GB sınırını aşabilir ve sunucu o videoyu kabul etmez. Maçtan önce bir dakika çek ve dosyanın boyutuna bak. Dosya 45 MB\'ın üstündeyse 90 dakikalık bir maç bu sınırı aşabilir. O zaman telefonun kamera ayarından daha düşük bir çözünürlük seç ya da maçı uygulamanın kamerasıyla çek.</string>
+    <string name="phone_camera_size">Uzun bir maç telefonun kendi kamerasında 4 GB sınırını aşabilir ve sunucu o videoyu kabul etmez. Maçtan önce bir dakika çek ve dosyanın boyutuna bak. Dosya 45 MB\'ın üstündeyse 90 dakikalık bir maç bu sınırı aşabilir. O zaman maçı uygulamanın kamerasıyla çek. Telefonun kamerasıyla çekeceksen daha düşük bir çözünürlük seç ve bir dakikayı yeniden dene. 1080p dosyası da 45 MB\'ı aşıyorsa 720p ile dene.</string>
     <string name="source_limits">Sunucu en çok 4 GB büyüklüğünde MP4, MOV, MKV ya da WebM videoyu kabul eder.</string>
     <string name="source_guide_link">Çekim rehberini aç</string>
     <string name="action_record">Kayda Başla</string>
