@@ -115,6 +115,8 @@ Cihaz testi ilk koşularında değerini gösterdi: Emülatördeki tam akış tes
 
 Yükleme `AppViewModel` içinde çalışır ve uygulama kapanınca durur. Kullanıcı uygulamayı yeniden açıp yüklemeyi sürdürdüğünde yükleme kaldığı bayttan devam eder. Uzun bir maç videosu için arka plan işçisi (WorkManager ve ön plan hizmeti) gerekir. Ekip bu işi gerçek bir telefonda denemeden yazmadı, çünkü Android'in arka plan kuralları sürümden sürüme değişir ve emülatör bu davranışı temsil etmez. Sunucu bugün yalnız geliştirme bilgisayarında çalıştığı için bu eksik ilk pilotu engellemez.
 
+ADR-0121 bu kararı değiştirmez: Uygulama kopan bağlantıyı yalnız açıkken yeniden dener.
+
 ## ADR-0112: Rapor alt sınır verir ve set sayımı belirsiz rallide durur
 
 **Tarih:** 13 Kasım 2026 · **Durum:** Kabul edildi
@@ -462,3 +464,26 @@ Sonuçlar:
 
 - Sunucuyu koruyan sınırlar kalır. Kaptan kodunun sınırladığı yerlere yeni sınırlar gelir. Her dilim kendi sınırını bu kayda ekler.
 - Ürün sahibinin tanımadığı ve kimsenin davet etmediği kişiler de KVKK incelemesinden önce hesap açar, takım ve maç kurar. Sunucu bu kişilerin bilgilerini aydınlatma metni olmadan saklar. Ürün sahibi APK dosyası olan herkesin hesap açmasını bilerek seçti. Sunucunun adresini bilen kişi uygulama olmadan da bir programla hesap açabilir. Ekip bu yolu ürün sahibine ayrıca sormadı.
+
+## ADR-0121: Yükleme kopan bağlantıyı bekler ve analiz yüklemeyle başlar
+
+**Tarih:** 23 Aralık 2026 · **Durum:** Kabul edildi
+
+**Bağlam:** Kişi maçı tripoddan çeker, telefonu alır ve birkaç GB'lık bir dosyayı ev ya da salon ağından gönderir. Uygulama 0.10.0'da tek bir kopan bağlantı yüklemeyi bitiriyordu ve kişi Sürdür düğmesine dokunana kadar yükleme duruyordu. Ekran yalnız Analiz ekranında açık kalıyordu. Analizi yalnız Analiz ekranı başlatıyordu. Ana sayfa ve Maçlar listesi biten analizi göstermiyordu. Kayıt ekranının kararları ADR-0108'dedir.
+
+Kararlar:
+
+- **Uygulama kopan bağlantıyı kendisi yeniden dener.** `UploadEngine` 2, 5, 15 ve 30 saniye bekler, sonra her dakika bir kez dener. Deneme kişi yüklemeyi duraklatana, maçı silene ya da hesaptan çıkana kadar sürer. Bekleme çeyrek saniyelik adımlarla ilerler ve bu üç istek beklemeyi hemen bitirir. Motor her turda önce sunucunun aldığı bayt sayısını sorar. Yanıtı kaybolan bir parça ya da dosya kontrolü bu yüzden yinelenmez ve telefon dosya özetini ikinci kez hesaplamaz. Sunucu ilk istekte de yanıt vermezse uygulama aynı biçimde bekler ve dosyayı o ana kadar okumaz.
+- **Hangi yanıt kopan bağlantı sayılır?** Uygulama yanıt gelmemesini, düşen bağlantıyı ve zaman aşımını kopan bağlantı sayar. API'nin hata zarfını taşımayan 502, 503 ve 504 yanıtı da kopan bağlantıdır, çünkü bu yanıtı sunucunun önündeki bir geçit sunucuya ulaşamadığı için verir. Zarfsız başka bir 5xx yanıtında sunucu isteği almıştır ve istekte takılmıştır. Uygulama bu adımı üç kez daha dener ve sonra yüklemenin durduğunu yazar. Son adımın her denemesinde sunucu bütün dosyayı yeniden okur, bu yüzden uygulama bunu sonsuza kadar yapmaz. API'nin kendi yazdığı her ret kesindir: kota, dolu disk, erişim, kapanan oturum ve boyut sınırı. Telefonun okuyamadığı dosya da yüklemeyi bitirir.
+- **Sunucu dosya kontrolü sırasında yeniden başlarsa** bağlantı düşer. Motor sonraki turda bütün baytların sunucuda olduğunu görür ve kontrolü yeniden ister. Yeni sunucu eski kontrolün sahipliğini bırakır. Kontrol başka bir istekte sürüyorsa motor sonucu en çok 20 dakika bekler. Sunucu 15 dakikadan eski bir kontrolü yeni isteğe devrettiği için bu süre yeter.
+- **Kıpırdamayan yazma kopan bağlantıdır.** Android'in HTTP istemcisi yazma için süre tanımaz. Kendi hattını kaybeden bir yönlendiricinin arkasında bir parça TCP vazgeçene kadar yolda kalır ve duraklatma da o kadar beklerdi. `ApiClient` bir dakika boyunca hiç ilerlemeyen büyük bir gövdenin bağlantısını kapatır.
+- **Ekranı tek yer açık tutar.** `VolleyStatApp` kamera ekranı açıkken ve yükleme sürerken ekranı bütün sayfalarda açık tutar (`screenNeeded`). Yükleme bitince, duraklayınca ya da kesin olarak durunca uygulama ekranı bırakır. On dakika boyunca hiçbir adım geçmezse uygulama ekranı yine bırakır ve denemeyi sürdürür. Yönlendiricinin ya da sunucunun yeniden başlaması bu süreye sığar. On dakikadan sonra kimse bağlantının ne zaman geleceğini bilemez ve bütün gece açık kalan ekran pili bitirirdi. Bir adım geçince uygulama ekranı yeniden açık tutar.
+- **Analiz yüklemeyle başlar.** Yükleme işi sunucunun dosyayı kabul ettiğini duyurmadan önce analizi ister. Analiz ekranı bu yüzden hazır bir iş bulur ve ikinci bir iş istemez. Uygulamada işi bulan ya da açan tek bir fonksiyon vardır (`jobOf`). Bir videonun ilk işi her yerden aynı `Idempotency-Key` ile gider ve sunucu anahtarı video başına sakladığı için hepsine aynı işi döner. İstek başarısız olursa yükleme yine bitmiş sayılır ve Analiz ekranı ya da listelerin sonraki sorusu işi açar. Analizörü olmayan sunucuda davranış değişmez.
+- **Ana sayfa ve Maçlar sunucuya bir kez sorar.** Uygulama bu iki ekran açılınca ve uygulama öne gelince sırada, işlenen ya da analizi olmayan her maçı bir kez sorar ve işi olmayan maça iş açar. Uygulama arka planda hiçbir şey sormaz. Başarısız bir soru ekranda hiçbir şey göstermez. Yanıt yalnız soruyu soran hesap hâlâ girişliyse ve maçın durumu soru gittiğinden beri değişmediyse geçerlidir. Silinen maç bu yüzden geri gelmez. Analizi olmayan maç artık "Devam edenler" bölümünde durur.
+
+Sonuçlar ve sınırlar:
+
+- ADR-0111 geçerlidir: Yükleme yalnız uygulama açıkken sürer. Uygulama ekranı bıraktıktan sonra ya da kişi telefonu kilitleyince Android uygulamayı dondurabilir. Uygulama öne gelince yükleme kaldığı yerden sürer. Android uygulamayı bu arada kapattıysa kişi uygulamayı açar ve Sürdür düğmesine dokunur.
+- Kimse uygulamayı gerçek telefonda denemedi. JVM testleri beklemeleri sahte bir saatle ve vekil bir sunucuyla dener. On dakikalık sınır bir ölçüm değildir, ekip bu sayıyı seçti.
+- Analizörü olmayan sunucuda uygulama her açılışta analizi olmayan her maçı yeniden sorar ve bir kez iş ister. Bu maçlar "Devam edenler" bölümünde kalır. Bölüm en çok üç maç gösterir.
+- Uygulamanın sürümü 0.10.1'dir (sürüm kodu 14). Sunucu değişmedi.

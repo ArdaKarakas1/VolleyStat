@@ -171,6 +171,8 @@ Ekip bu bölümü 13 Kasım 2026'da, kodu yazdıktan sonra ekledi. Üstteki böl
 | Ralli düzenleyici | İşaret düğmeleri sabit durur, birleştirme düğmesi kayan bölümdedir | 320 dp telefonda dört sabit düğme konum çubuğunu ve adım düğmelerini ekranın dışına itiyordu. |
 | Ralli düzenleyici | Adım düğmesinin birimi büyük yazıda alt satıra iner | 1,5 kat yazıda "+0,2 sn" yazısı düğmeden taşıyordu. |
 | Yükleme sonrası gezinme | Uygulama analiz ekranında kalır | Cihaz testi şunu buldu: Kontrol ekranı yükleme başlayınca kullanıcıyı ana ekrana atıyordu ve analiz izlenmiyordu. |
+| Analiz durumu ve maç kartı | Bağlantı kopunca halka yüzdeyi korur, ekran "Uygulama sunucuya ulaşamıyor", kart "Bağlantı bekliyor" yazar | Yükleme durmaz ve uygulama kendisi yeniden dener (ADR-0121). "Yükleme durdu" yazısı burada yanlış olurdu. |
+| Ana ekran | Analizi olmayan maç "Devam edenler" bölümünde durur | Yüklenen ve analizi başlamayan maç ana ekrandan düşüyordu. |
 | Video kaynağı | "Bu videoyla devam et" satırı | Yarım kalan kurulum videosunu zaten taşıyorsa kullanıcı yeniden çekmek zorunda kalmaz. |
 | Kayıt ekranı | Kayıttan önce 1x ve geniş açı düğmesi | Rehber geniş açıyı önerir ve uygulamanın kamerasında bu seçim yoktu. |
 | Video kaynağı | 1080p ve 60 FPS önerisi yalnız "Galeriden Seç" için görünür | Uygulamanın kamerasında çözünürlük ve kare hızı ayarı yoktur. |

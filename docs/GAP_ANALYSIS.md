@@ -24,8 +24,8 @@ Depoda eğitilmiş model yok. Kimse hiçbir yapay zekâ bileşeninin doğruluğu
 | FR-04 | Kamera video kaydı | P0 | KISMEN | CameraX ile uygulama içi kayıt: süre, duraklat, bitir, kalan dakika ve uyarısı, yarıda kalan kaydın işareti, geniş açı seçimi, izin akışı. Kayıt CI emülatöründe (API 34) TEST EDİLDİ. Dakikalar hedef bit hızıyla yapılan bir hesaptır ve kimse gerçek bir kaydın boyutunu ölçmedi. Uzun kayıt ve gerçek telefon denemesi yok. |
 | FR-05 | Kamera yerleşim rehberi | P0 | KISMEN | Çekim rehberi ekranı ve hizalama köşeleri var. Uygulama sahayı algılamaz ve kadrajı denetlemez. |
 | FR-06 | Video kabul kontrolü | P0 | KISMEN | Sunucu codec, süre, çözünürlük, kare hızı ve dosya bütünlüğünü denetler (TEST EDİLDİ). Sunucu sahneyi ölçmez. Saha bölgesi seçimi yok. |
-| FR-07 | Kesintiye dayanıklı yükleme | P0 | KISMEN | Protokol ve istemci motoru TEST EDİLDİ (kopma, kaldığı yerden sürme, sağlama toplamı). Yükleme uygulama açıkken sürer. Arka plan işçisi yok (ADR-0111). |
-| FR-08 | Analiz iş durumu | P0 | TEST EDİLDİ | İş kuyruğu, durum makinesi, iptal, çöken işi kurtarma. Ekran yalnız sunucunun bildirdiği adımı ve oranı gösterir. |
+| FR-07 | Kesintiye dayanıklı yükleme | P0 | KISMEN | Protokol ve istemci motoru TEST EDİLDİ (kopma, kaldığı yerden sürme, sağlama toplamı). Uygulama kopan bağlantıyı kendisi yeniden dener ve yükleme sürerken ekranı açık tutar (ADR-0121, TEST EDİLDİ). Yükleme uygulama açıkken sürer. Arka plan işçisi yok (ADR-0111). |
+| FR-08 | Analiz iş durumu | P0 | TEST EDİLDİ | İş kuyruğu, durum makinesi, iptal, çöken işi kurtarma. Ekran yalnız sunucunun bildirdiği adımı ve oranı gösterir. Analiz yükleme bitince kendiliğinden başlar. Ana sayfa ve Maçlar açılınca iş durumunu sunucuya bir kez sorar. |
 | FR-09 | Ralli tahmini | P0 | KISMEN + DIŞ BAĞIMLILIK | Hareket enerjisi baseline'ı var ve sentetik kliplerle testli. Gerçek maçta ölçüm izinli video ve gold etiket ister. |
 | FR-10 | Olası takım kazananı | P0 | DIŞ BAĞIMLILIK | Hiçbir analizör kazanan önermiyor. Plan `docs/AI_PLAN.md` 2.7 bölümünde. |
 | FR-11 | Doğrulama kuyruğu | P0 | KISMEN | Kartlar, sürüm denetimli karar, geri alma ve denetim kaydı TEST EDİLDİ. Ekran: klip, tek soru, tek dokunuş. Kullanıcı ralli listesini düzeltir: ekleme, taşıma, bölme ve birleştirme TEST EDİLDİ (JVM, gerçek sunucu). Kullanıcı listeyi skor denetimiyle onaylar. Testler akışı yalnız DEMO analizörle ve betikli sunucuyla denedi. Kimse düzeltmenin süresini ölçmedi. |
@@ -44,12 +44,12 @@ Depoda eğitilmiş model yok. Kimse hiçbir yapay zekâ bileşeninin doğruluğu
 | # | Ekran | Durum | Açıklama |
 |---|---|---|---|
 | 01 | Açılış | TEST EDİLDİ (JVM) | Yalnız ilk açılışta görünür. |
-| 02 | Ana ekran | TEST EDİLDİ (JVM) | Yeni maç kartı, devam eden maçlar, dört liste satırı. Sayılar gerçek kayıtlardan gelir. Yarım kalan kurulumun kartı FIVB dışındaki kuralı adıyla yazar. Sunucu bir maçı hesaba göstermezse ana ekranın ve Maçlar listesinin kartı uygulamanın hatırladığı analiz durumu yerine Erişim yok etiketini gösterir. Ana ekran böyle bir maçı rapor saymaz. |
+| 02 | Ana ekran | TEST EDİLDİ (JVM) | Yeni maç kartı, devam eden maçlar, dört liste satırı. Sayılar gerçek kayıtlardan gelir. Analizi olmayan maç da devam eden maçlar arasında durur. Ekran açılınca ve uygulama öne gelince süren analizlerin durumunu sunucuya bir kez sorar. Yarım kalan kurulumun kartı FIVB dışındaki kuralı adıyla yazar. Sunucu bir maçı hesaba göstermezse ana ekranın ve Maçlar listesinin kartı uygulamanın hatırladığı analiz durumu yerine Erişim yok etiketini gösterir. Ana ekran böyle bir maçı rapor saymaz. |
 | 03 | Maç oluştur | TEST EDİLDİ (JVM) | Ad, tarih, salon ve tür isteğe bağlıdır. Maç kuralı FIVB seçili gelir. |
 | 04 | Takım ve kadro | TEST EDİLDİ (JVM) | Kayıtlı takımdan seçim, yeni takım, kadro. |
 | 05 | Video kaynağı | TEST EDİLDİ (JVM) | Kamera ya da galeri. Ardından telefonun okuduğu dosya bilgileri ve hak beyanı. Maçın kuralı FIVB kuralı değilse kural kartı hak beyanının hemen üstünde durur. |
 | 06 | Maç kaydı | TEST EDİLDİ (JVM, CI emülatörü) | Çizim ve izin akışı JVM'de, kayıt emülatörde testli. Gerçek telefonda deneme yok. |
-| 07 | Yükleme ve analiz durumu | TEST EDİLDİ (JVM, gerçek sunucu) | Kota ve disk retlerini sunucunun gönderdiği sayılarla yazar. Sunucu maçı hesaba göstermezse ekran yalnız Telefondan Kaldır düğmesini gösterir. Bu düğme sunucuya istek göndermez. Video sunucuda hazırsa ekran her açılışta maçın analizini sunucuya yeniden sorar ve erişim reddini bu yanıttan öğrenir. Uygulama kapanınca yükleme sırasında gelen ret ekrandan kalkar ve ekran Sürdür düğmesini sonraki redde kadar yeniden gösterir. |
+| 07 | Yükleme ve analiz durumu | TEST EDİLDİ (JVM, gerçek sunucu) | Bağlantı koparsa ekran uygulamanın yeniden denediğini yazar ve ilerlemeyi korur. Kota ve disk retlerini sunucunun gönderdiği sayılarla yazar. Sunucu maçı hesaba göstermezse ekran yalnız Telefondan Kaldır düğmesini gösterir. Bu düğme sunucuya istek göndermez. Video sunucuda hazırsa ekran her açılışta maçın analizini sunucuya yeniden sorar ve erişim reddini bu yanıttan öğrenir. Uygulama kapanınca yükleme sırasında gelen ret ekrandan kalkar ve ekran Sürdür düğmesini sonraki redde kadar yeniden gösterir. |
 | 08 | Belirsiz olay doğrulama | TEST EDİLDİ (JVM, gerçek sunucu, CI emülatörü) | Klip oynatma emülatörde testli. |
 | 09 | Maç raporu | TEST EDİLDİ (JVM, gerçek sunucu) | Sunucu maçı hesaba göstermezse rapor bunu yazar ve kişiyi maç ekranına götürür. |
 | 10 | Oyuncu istatistikleri | TEST EDİLDİ (JVM, gerçek sunucu) | Savunma sütunu ölçümsüzdür ve boş kalır. |
@@ -138,6 +138,17 @@ Sayılar son yerel koşudan gelir. CI aynı testleri her PR'da çalıştırır.
 | Emülatörde cihaz testleri (CI, API 34 ve API 26) | API 34'te 5 test: kamera kaydının iki testi, logo kodlayıcısının iki testi ve baştan sona akış. Kayıt testlerinden biri dosyanın yatay, 16:9 ve sessiz olduğunu dener. Öbürü küçük bir boyut sınırına ulaşan kaydın okunabilir bir dosya bıraktığını dener. Oturum bu iki testi yalnız derledi. Logo testlerinden biri uygulamanın emülatörde yaptığı logoyu sunucuya gönderir ve sunucunun kabul ettiğini dener. Öbürü EXIF yönü taşıyan bir kamera fotoğrafının dik bir logo olduğunu dener. CI ayrı bir işte API 26 emülatöründe yalnız bu iki logo testini çalıştırır. Oturum logo testlerini yalnız derledi, çünkü yerelde emülatör yok. Baştan sona akış (ekranlardan hesap açma, yeni maç, kayıt, yükleme, dosya kontrolü, deneme analizi, sunucudan klip, ralli düzenleyicide gerçek oynatıcıyla bitiş taşıma, karar, rapor). İlk iki koşu kırmızıydı ve uygulamada gerçek bir gezinme hatasını gösterdi. Düzenleyici adımı sürüm 0.5.0 ile geldi. Hesap açma adımı sürüm 0.8.0 ile geldi. Bu adımı henüz hiçbir emülatör koşmadı: Oturum testi yalnız derledi. Sürüm 0.9.0 ile test sunucuya kendi okumalarını ve temizliğini de oturumla gönderir. Oturum bu değişikliği de yalnız derledi, çünkü yerelde emülatör yok. CI'ın cihaz işi testi çalıştırır. |
 | Gerçek telefonda deneme | **Yok.** |
 | Model doğruluğu | **Yok.** Kimse ölçmedi. |
+
+Sürüm 0.10.1'in kayıt, yükleme ve analiz başlatma değişiklikleri için JVM testleri şunları dener: `MatchCameraTest`, `RecordRouteTest`, `RecordingRoomTest` ve `EarlyEndTest` kaydın hedef bit hızını, boyut sınırını, kalan dakikayı, önizleme oranını ve erken bitiş işaretini vekil bir kamerayla dener. `UploadEngineTest` kopan bağlantıyı her adımda, sunucunun kontrol sırasında yeniden başlamasını, geçit yanıtlarını ve kıpırdamayan yazmayı sahte bir saatle dener. `MatchDayTest`, `AppViewModelTest` ve `RebuildFlowTest` bekleme sırasında duraklatmayı, çıkışı ve silmeyi, analiz başlarken silmeyi ve çıkışı, aynı anda gelen iki soruyu, geç gelen yanıtı ve etkinliğin yeniden kurulmasını dener.
+
+Şunları yalnız gerçek bir telefon gösterir ve kimse bunları denemedi:
+
+- Kaydın gerçek bit hızı, dosya boyutu ve uzun kayıtta telefonun ısınması.
+- Önizlemenin dosyayla aynı bölümü göstermesi ve geniş açı seçiminin çalıştığı telefonlar.
+- Kayıt sırasında gelen arama, güç düğmesi ve bildirimler.
+- Ekranın yükleme boyunca açık kalması, telefonun ısınması ve pil tüketimi.
+- Ekran kapandıktan ya da kişi başka bir uygulamaya geçtikten sonra Android'in yüklemeyi ne zaman durdurduğu.
+- Wi-Fi'dan mobil ağa geçişte ve internetini kaybeden yönlendiricide yeniden denemenin süresi.
 
 Bütün test klipleri ffmpeg'in ürettiği sentetik desenlerdir. Uçtan uca akış yalnız DEMO etiketli deneme analizörüyle çalıştı. Deneme analizörü ralli aralıklarını uydurur.
 
