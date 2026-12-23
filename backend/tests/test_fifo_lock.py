@@ -15,7 +15,7 @@ import pytest
 from app import db as database
 from app.db import connector, migrate, new_id
 from app.writerlock import WriterLock
-from tests.helpers import create_team, serve
+from tests.helpers import create_team, serve, wait_for
 from tests.test_api import create_match, create_upload
 
 
@@ -186,6 +186,47 @@ def test_a_failed_connect_gives_the_lock_to_the_next_writer(tmp_path):
     path.parent.mkdir()
     with connect(write=True) as db:
         db.execute("CREATE TABLE written (place INTEGER PRIMARY KEY, who)")
+    assert written(path) == []
+
+
+def test_the_connection_opens_and_closes_while_the_lock_is_held(path, monkeypatch):
+    """The next writer finds the file as this one leaves it, also after a refusal."""
+    connect = connector(path)
+    taken = []
+
+    def note(step):
+        ticket = connect.lock.reserve()
+        taken.append((step, ticket.gate.locked()))
+        connect.lock.give_back(ticket)
+
+    class Watched(database.Connection):
+        def __init__(self, *args, **kwargs):
+            note("open")
+            super().__init__(*args, **kwargs)
+
+        def close(self):
+            super().close()
+            note("closed")
+
+    monkeypatch.setattr(database, "Connection", Watched)
+    write(connect, "stored")
+    assert taken == [("open", True), ("closed", True)]
+    with pytest.raises(ValueError):
+        with connect(write=True):
+            raise ValueError
+    assert taken == [("open", True), ("closed", True)] * 2
+
+
+def test_a_writer_waits_30_seconds_for_its_turn_and_for_another_program(path):
+    """The two waits as the server runs with them. A test or a server that names another wait for its turn gets it."""
+    connect = connector(path)
+    assert connect.lock.wait == 30.0
+    with connect(write=True) as db:
+        assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
+    connect = connector(path, ticket_wait=0.05)
+    with Holder(connect.lock):
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            write(connect, "refused")
     assert written(path) == []
 
 
@@ -365,6 +406,46 @@ def test_giving_back_a_ticket_in_use_changes_nothing():
         pass
 
 
+def test_a_writer_that_begins_during_the_hand_over_still_can_not_nest():
+    """The next writer runs before the one ahead has finished letting go. What that one still does must not wipe
+    out who writes now, or a nested write would wait for itself."""
+    lock = WriterLock(wait=2.0, step=1.0)
+    ticket, inside, let_go, heard = None, threading.Event(), threading.Event(), []
+
+    class Gate:
+        """Opens for the next writer and holds the one ahead until that writer is inside its block."""
+
+        def __init__(self, gate):
+            self.gate = gate
+
+        def acquire(self, blocking=True, timeout=-1):
+            return self.gate.acquire(blocking, timeout)
+
+        def release(self):
+            self.gate.release()
+            inside.wait(5)
+
+    def writer():
+        with lock.held(ticket):
+            inside.set()
+            let_go.wait(5)
+            try:
+                with lock.held():
+                    heard.append("ran")
+            except Exception as error:
+                heard.append(type(error))
+
+    with lock.held():
+        ticket = lock.reserve()
+        ticket.gate = Gate(ticket.gate)
+        thread = threading.Thread(target=writer)
+        thread.start()
+        wait_for(lambda: ticket.used)
+    let_go.set()
+    thread.join(10)
+    assert inside.is_set() and heard == [RuntimeError]
+
+
 def test_an_interrupted_wait_lets_the_next_writer_run():
     """A signal ends the wait of a writer whose turn has just come. Nobody may stay behind its ticket."""
     lock = WriterLock(wait=1.0, step=1.0)
@@ -429,6 +510,26 @@ def test_after_commit_runs_in_commit_order_and_not_after_a_rollback(path):
     assert "rolled back" not in seen
 
 
+def test_a_commit_that_fails_publishes_nothing(path):
+    """A reference that SQLite checks at the end refuses the COMMIT itself. The caller hears it, memory keeps
+    showing what the file holds, and the next writer runs."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE guests (host REFERENCES written(place) DEFERRABLE INITIALLY DEFERRED)")
+    connect = connector(path)
+    published = []
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        with connect(write=True) as db:
+            db.execute("INSERT INTO written(who) VALUES('refused')")
+            db.execute("INSERT INTO guests(host) VALUES(99)")
+            db.changed_pools.add("pool")
+            db.after_commit.append(lambda: published.append("refused"))
+    assert published == [] and db.after_commit == [] and db.changed_pools == set()
+    with connect(write=True) as db:
+        db.execute("INSERT INTO written(who) VALUES('next')")
+        db.after_commit.append(lambda: published.append("next"))
+    assert published == written(path) == ["next"]
+
+
 def test_an_error_after_the_commit_does_not_reach_the_caller(path, caplog):
     """The row is stored, so the request has done its work. The failure is logged and the next function runs.
     A function that opens a write transaction fails in this way: its thread still holds the lock."""
@@ -491,6 +592,32 @@ def test_recovery_commits_on_its_own_before_the_caller(path):
     assert recovery.calls == ["run", "published", "done"] * 2
     write(connect, "next")
     assert written(path) == ["recovery", "recovery", "next"]
+
+
+def test_a_pause_while_another_program_writes_is_recovered_before_the_caller(path, monkeypatch):
+    """The server stops while its writer waits for SQLite's own lock. The recovery becomes due after the writer
+    asked for that lock, and it still runs before the writer's own block."""
+    connect = connector(path)
+    connect.recovery = recovery = Recovery(wanted=0)
+    asks = threading.Event()
+
+    class Waiting(database.Connection):
+        def execute(self, sql, *parameters):
+            if sql == "BEGIN IMMEDIATE":
+                asks.set()
+            return super().execute(sql, *parameters)
+
+    monkeypatch.setattr(database, "Connection", Waiting)
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        thread = threading.Thread(target=write, args=(connect, "caller"))
+        thread.start()
+        assert asks.wait(5)
+        recovery.left = 1
+        other.execute("COMMIT")
+    thread.join(10)
+    assert recovery.calls == ["run", "published", "done"]
+    assert written(path) == ["recovery", "caller"]
 
 
 def test_a_recovery_that_fails_is_rolled_back_and_stays_due(path):

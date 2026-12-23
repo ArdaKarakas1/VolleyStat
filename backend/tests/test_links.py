@@ -1,9 +1,16 @@
 """Share links without a server: the key, tokens and codes, closing, finding, sign-up counts (app/links.py)."""
+import errno
 import logging
+import os
 import re
 import sqlite3
 import stat
+import subprocess
+import sys
+import threading
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -124,6 +131,15 @@ def test_a_new_code_never_reuses_the_hmac_of_a_tombstone(connect, key, monkeypat
     assert next(draws, None) is None
 
 
+def test_token_and_code_come_from_the_generator_for_secrets(connect, key, monkeypatch):
+    """The module `random` repeats itself for whoever has seen enough of its output."""
+    drawn, sizes = iter("K7QF2M9X"), []
+    monkeypatch.setattr(links.secrets, "choice", lambda letters: next(drawn) if letters == accounts.CODE_ALPHABET else None)
+    monkeypatch.setattr(links.secrets, "token_urlsafe", lambda size: sizes.append(size) or "T" * 22)
+    assert make_invite(connect, key, make_team(connect)) == ("T" * 22, "K7QF2M9X")
+    assert sizes == [16]
+
+
 # --- closing and finding ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("reason", ["EXPIRED", "RENEWED", "CLOSED", "FULL"])
@@ -183,6 +199,31 @@ def test_the_live_link_wins_over_a_tombstone_and_the_newest_tombstone_over_an_ol
     assert find(connect, key, code=made[0][1])["token_hash"] == accounts.digest(token)
 
 
+def test_of_two_links_closed_at_the_same_moment_the_later_one_is_the_newest(connect, key):
+    """Two renewals can carry one arrival: the clock of the computer was set back, or it is coarse."""
+    team = make_team(connect)
+    older, older_code = make_invite(connect, key, team)
+    close(connect, key, older, "RENEWED", NOW + 10)
+    newer, _code = make_invite(connect, key, team)
+    close(connect, key, newer, "CLOSED", NOW + 10)
+    with connect(write=True) as db:
+        assert links.newest_of_pool(db, team[1])["token_hash"] == accounts.digest(newer)
+        db.execute("UPDATE share_links SET closed_code_hmac=?", (key.hmac(older_code),))
+    assert find(connect, key, code=older_code)["token_hash"] == accounts.digest(newer)
+
+
+def test_the_link_of_an_open_match_is_found_by_its_pool(connect, key, storage):
+    opened = seed_open_match(storage, "test.duzenleyen")
+    first = seed_link(storage, opened["pool_id"], now=NOW, closed="CLOSED", key=key)
+    with connect() as db:
+        assert links.live_of_pool(db, opened["pool_id"]) is None
+        assert links.newest_of_pool(db, opened["pool_id"])["token_hash"] == first["token_hash"]
+    second = seed_link(storage, opened["pool_id"], now=NOW, key=key)
+    with connect() as db:
+        for found in (links.live_of_pool(db, opened["pool_id"]), links.newest_of_pool(db, opened["pool_id"])):
+            assert (found["token_hash"], found["kind"]) == (second["token_hash"], "OPEN_MATCH")
+
+
 def test_one_pool_has_one_live_link(connect, key):
     team = make_team(connect)
     make_invite(connect, key, team)
@@ -224,6 +265,29 @@ def test_end_of_gives_the_reason_and_the_closing_arrival(connect, key):
     assert links.end_of(find(connect, key, token=expired), end + 5) == ("EXPIRED", end)
 
 
+@pytest.mark.parametrize("reason", ["RENEWED", "CLOSED", "FULL", "CANCELLED"])
+def test_a_link_past_its_time_stays_expired_whatever_closes_it(connect, key, reason):
+    """The captain renews an invite after its time and before the clock closed it. A decision that arrived in
+    between came through a link that had ended, and it hears that before the renewal and after it."""
+    team = make_team(connect)
+    late, _code = make_invite(connect, key, team)
+    end = NOW + 7 * DAY
+    before = find(connect, key, token=late)
+    close(connect, key, late, reason, end + 0.1)
+    after = find(connect, key, token=late)
+    assert links.end_of(before, end + 0.1) == links.end_of(after, end + 0.1) == ("EXPIRED", end)
+    assert refusal(connect, before, end + 0.1) == refusal(connect, after, end + 0.1)
+    # The row keeps the time it was closed at, and its tombstone counts from there.
+    assert (after["closed_reason"], after["closed_at"]) == ("EXPIRED", end + 0.1)
+    # At its time a link has ended. A request that arrived a moment earlier closes a live link.
+    on_time, _code = make_invite(connect, key, team)
+    close(connect, key, on_time, reason, end)
+    assert find(connect, key, token=on_time)["closed_reason"] == "EXPIRED"
+    early, _code = make_invite(connect, key, team)
+    close(connect, key, early, reason, end - 0.01)
+    assert links.end_of(find(connect, key, token=early), end + 0.1) == (reason, end - 0.01)
+
+
 @pytest.mark.parametrize("played_on, ends", [
     # 23:59:59 in UTC+3 is 20:59:59 UTC.
     ("2026-11-22", datetime(2026, 11, 22, 20, 59, 59, tzinfo=timezone.utc).timestamp()),
@@ -234,6 +298,19 @@ def test_end_of_gives_the_reason_and_the_closing_arrival(connect, key):
 ])
 def test_an_open_match_link_ends_with_the_match_day_in_utc_plus_3(played_on, ends):
     assert links.expiry_of_open_match(played_on, NOW) == ends
+
+
+def test_the_times_do_not_follow_the_zone_of_the_computer(monkeypatch):
+    """The answers name UTC and the day of a match ends in Türkiye, also on a computer that runs in another zone."""
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", "EST5")
+            time.tzset()
+            assert time.localtime(NOW).tm_hour == 7, "the zone of this process did not change"
+            assert links.iso_time(NOW) == "2026-11-17T12:00:00Z"
+            assert links.iso_time(links.expiry_of_open_match("2026-11-22", NOW)) == "2026-11-22T20:59:59Z"
+    finally:
+        time.tzset()
 
 
 def test_a_tombstone_goes_after_30_days_and_then_answers_404(connect, key):
@@ -290,16 +367,147 @@ def test_a_lost_key_leaves_tokens_working_and_codes_unknown(connect, key, storag
     assert find(connect, new_key, code=new_code) is not None
 
 
-@pytest.mark.parametrize("where", ["in it", "deeper", "the folder", "through a link", "by a relative path"])
+def in_another_process(code, *arguments):
+    """Run `code` in a process of its own that has the app and talks through its standard input and output."""
+    return subprocess.Popen([sys.executable, "-c", code, *map(str, arguments)], cwd=Path(__file__).parents[1],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+
+@pytest.mark.parametrize("fate", ["goes on", "is killed"])
+def test_a_server_that_stops_while_it_makes_the_key_holds_up_no_other_start(tmp_path_factory, storage, fate):
+    """The first server stands between opening its new file and writing the key. A second server with another
+    storage folder starts at that moment and makes the key. The first one reads that key if it goes on, and
+    leaves nothing in the way of a later start if it is killed."""
+    path = tmp_path_factory.mktemp("home") / "volleystat" / "link.key"
+    first = in_another_process("""
+import sys
+from pathlib import Path
+from app import links
+open_file = links.os.fdopen
+def held_up(*arguments):
+    print("opened", flush=True)
+    sys.stdin.readline()
+    return open_file(*arguments)
+links.os.fdopen = held_up
+key = links.LinkKey(Path(sys.argv[1]), Path(sys.argv[2]))
+print(key.load().hex(), key.made)
+""", path, storage / "first")
+    try:
+        assert first.stdout.readline().strip() == "opened"
+        second = links.LinkKey(path, storage / "second")
+        made = second.load()
+        assert second.made and len(made) == 32 and path.read_bytes() == made
+        if fate == "goes on":
+            assert first.communicate("\n", timeout=10)[0].split() == [made.hex(), "False"]
+            assert list(path.parent.iterdir()) == [path]
+    finally:
+        first.kill()
+        first.communicate()
+    later = links.LinkKey(path, storage / "first")
+    assert later.load() == made and not later.made
+
+
+def test_a_new_key_reaches_the_disk_before_its_name(tmp_path_factory, storage, monkeypatch):
+    """A power cut leaves no file, or a whole key: the bytes are on the disk before the file has its name, and then
+    the folder that holds the name is."""
+    path = tmp_path_factory.mktemp("disk") / "link.key"
+    synced, fsync = [], os.fsync
+
+    def watched(fd):
+        fsync(fd)
+        synced.append(("folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else os.fstat(fd).st_size, path.exists()))
+
+    monkeypatch.setattr(links.os, "fsync", watched)
+    links.LinkKey(path, storage).load()
+    assert synced == [(32, False), ("folder", True)]
+
+
+def without_hard_links(*_names):
+    raise PermissionError(errno.EPERM, "Operation not permitted")
+
+
+@pytest.mark.parametrize("hard_links", [True, False], ids=["hard links", "no hard links"])
+def test_the_key_of_a_server_that_was_faster_counts(tmp_path_factory, storage, monkeypatch, hard_links):
+    """Another server gives its file the name while this one still writes its own bytes."""
+    path = tmp_path_factory.mktemp("race") / "link.key"
+    link = os.link if hard_links else without_hard_links
+
+    def too_late(*names):
+        path.write_bytes(KEY)
+        return link(*names)
+
+    monkeypatch.setattr(links.os, "link", too_late)
+    key = links.LinkKey(path, storage)
+    assert key.load() == KEY and not key.made
+    assert path.read_bytes() == KEY and list(path.parent.iterdir()) == [path]
+
+
+def test_a_file_system_without_hard_links_gets_a_key_too(tmp_path_factory, storage, monkeypatch):
+    """A memory card or a network folder. An error in the last step leaves no empty file there."""
+    path = tmp_path_factory.mktemp("card") / "link.key"
+    monkeypatch.setattr(links.os, "link", without_hard_links)
+    with monkeypatch.context() as patch:
+        patch.setattr(links.os, "replace", without_hard_links)
+        with pytest.raises(links.LinkKeyRefused, match="not permitted"):
+            links.LinkKey(path, storage).load()
+    assert list(path.parent.iterdir()) == []
+    key = links.LinkKey(path, storage)
+    made = key.load()
+    assert key.made and len(made) == 32 and path.read_bytes() == made
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and list(path.parent.iterdir()) == [path]
+
+
+def test_a_file_that_another_server_still_fills_is_read_once_it_is_whole(tmp_path_factory, storage):
+    """Without hard links the new file has its name for a moment before it has its bytes."""
+    folder = tmp_path_factory.mktemp("filling")
+    path, whole = folder / "link.key", folder / "whole"
+    path.touch()
+    whole.write_bytes(KEY)
+    other = threading.Timer(0.1, os.replace, (whole, path))
+    other.start()
+    key = links.LinkKey(path, storage)
+    assert key.load() == KEY and not key.made
+    other.join()
+
+
+def test_threads_that_need_the_key_at_once_make_it_once(tmp_path_factory, storage, monkeypatch):
+    key = links.LinkKey(tmp_path_factory.mktemp("threads") / "link.key", storage)
+    drawn, together, loaded = [], threading.Barrier(2), []
+
+    def draw(size, token_bytes=links.secrets.token_bytes):
+        if size != links.KEY_BYTES:
+            return token_bytes(size)
+        try:
+            # A second thread that got this far would meet the first one here.
+            together.wait(0.2)
+        except threading.BrokenBarrierError:
+            pass
+        drawn.append(token_bytes(size))
+        return drawn[-1]
+
+    monkeypatch.setattr(links.secrets, "token_bytes", draw)
+    threads = [threading.Thread(target=lambda: loaded.append(key.load())) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert len(drawn) == 1 and loaded == drawn * 4
+
+
+@pytest.mark.parametrize("where", ["in it", "deeper", "the folder", "through a link", "by a relative path",
+                                   "in a storage that is a link"])
 def test_the_server_refuses_a_key_inside_the_storage_folder(tmp_path, where):
     """A copy of the storage folder would hold the HMACs and the key together. Nothing is made before the refusal."""
     storage, outside = tmp_path / "storage", tmp_path / "outside"
     outside.mkdir()
     path = {"in it": storage / "link.key", "deeper": storage / "config" / "link.key", "the folder": storage,
             "through a link": outside / "shortcut" / "link.key",
-            "by a relative path": outside / ".." / "storage" / "link.key"}[where]
+            "by a relative path": outside / ".." / "storage" / "link.key",
+            "in a storage that is a link": tmp_path / "disk" / "link.key"}[where]
     if where == "through a link":
         (outside / "shortcut").symlink_to(storage, target_is_directory=True)
+    if where == "in a storage that is a link":
+        storage.symlink_to(tmp_path / "disk", target_is_directory=True)
     with pytest.raises(links.LinkKeyRefused, match="storage folder"):
         links.LinkKey(path, storage)
     assert not storage.exists()
@@ -307,21 +515,30 @@ def test_the_server_refuses_a_key_inside_the_storage_folder(tmp_path, where):
     links.LinkKey(tmp_path / "storage-key" / "link.key", storage)
 
 
-def test_a_key_file_of_another_length_or_an_unwritable_folder_is_refused_without_a_byte_of_the_key(tmp_path_factory, storage):
+def test_a_key_file_of_another_length_or_an_unwritable_folder_is_refused_without_a_byte_of_the_key(
+        tmp_path_factory, storage, monkeypatch):
+    """Each key is asked twice: no code is ever hashed with what a refused load() left behind."""
+    # Nobody fills these files, so the test does not wait for it.
+    monkeypatch.setattr(links, "SHORT_KEY_WAIT", 0.0)
     folder = tmp_path_factory.mktemp("keys")
     for name, content in (("short.key", b"GIZLIANAHTAR" * 2), ("long.key", b"GIZLIANAHTAR" * 3), ("empty.key", b"")):
         (folder / name).write_bytes(content)
-        with pytest.raises(links.LinkKeyRefused) as refused:
-            links.LinkKey(folder / name, storage).load()
-        message = str(refused.value)
-        assert str(folder / name) in message and f"{len(content)} bytes" in message
-        assert "GIZLI" not in message and b"GIZLI".hex() not in message
+        key = links.LinkKey(folder / name, storage)
+        for _ in range(2):
+            with pytest.raises(links.LinkKeyRefused) as refused:
+                key.load()
+            message = str(refused.value)
+            assert str(folder / name) in message and f"{len(content)} bytes" in message
+            assert "GIZLI" not in message and b"GIZLI".hex() not in message
         assert (folder / name).read_bytes() == content, "the refused file was changed"
     # The parent of the key is a file. The tests may run as root, who writes into every folder.
     blocked = folder / "short.key" / "link.key"
-    with pytest.raises(links.LinkKeyRefused) as refused:
-        links.LinkKey(blocked, storage).load()
-    assert str(blocked) in str(refused.value) and "\n" not in str(refused.value)
+    key = links.LinkKey(blocked, storage)
+    for ask in (key.load, lambda: key.hmac("K7QF2M9X")):
+        with pytest.raises(links.LinkKeyRefused) as refused:
+            ask()
+        assert str(blocked) in str(refused.value) and "\n" not in str(refused.value)
+    assert not key.made
     with pytest.raises(links.LinkKeyRefused):
         links.LinkKey(folder, storage).load()
 
@@ -333,11 +550,14 @@ def test_a_key_that_can_not_be_written_leaves_no_half_file(tmp_path_factory, sto
     def full(_fd):
         raise OSError(28, "No space left on device")
 
+    key = links.LinkKey(path, storage)
     with monkeypatch.context() as patch:
         patch.setattr(links.os, "fsync", full)
-        with pytest.raises(links.LinkKeyRefused, match="No space left"):
-            links.LinkKey(path, storage).load()
-    assert not path.exists()
+        for _ in range(2):
+            with pytest.raises(links.LinkKeyRefused, match="No space left"):
+                key.load()
+    assert list(path.parent.iterdir()) == []
+    assert not key.made, "a key that is in no file counts as made"
     assert len(links.LinkKey(path, storage).load()) == 32
 
 
@@ -358,6 +578,25 @@ def test_the_key_stands_in_the_operators_configuration_folder(monkeypatch, tmp_p
     monkeypatch.setattr(links.sys, "platform", platform)
     monkeypatch.setattr(links.Path, "home", classmethod(lambda cls: tmp_path))
     assert links.key_path() == tmp_path / expected
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_a_process_without_a_home_folder_is_told_to_name_the_key_file(monkeypatch, platform):
+    """A container runs the server under a bare user number: no HOME, and no entry in the list of users."""
+    import pwd
+
+    def unknown(number):
+        raise KeyError(number)
+
+    for name in ("VOLLEYSTAT_LINK_KEY_FILE", "XDG_CONFIG_HOME", "HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(pwd, "getpwuid", unknown)
+    monkeypatch.setattr(links.sys, "platform", platform)
+    with pytest.raises(links.LinkKeyRefused, match="home folder.*VOLLEYSTAT_LINK_KEY_FILE") as refused:
+        links.key_path()
+    assert "\n" not in str(refused.value)
+    monkeypatch.setenv("VOLLEYSTAT_LINK_KEY_FILE", "/keys/volley.key")
+    assert links.key_path() == Path("/keys/volley.key")
 
 
 # --- sign-up counts and the invite --------------------------------------------------------------------

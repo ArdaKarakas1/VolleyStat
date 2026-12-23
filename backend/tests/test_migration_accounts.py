@@ -339,6 +339,93 @@ def test_links_and_attempts_go_with_their_team_or_match_and_forget_a_deleted_acc
         assert rows(storage, f"SELECT * FROM {table}") == [], table
 
 
+def test_the_players_of_an_open_match_hold_its_seats_and_the_match_outlives_their_accounts(storage):
+    """The view counts each player with the seat type of the row. A player who deletes the account leaves the seat.
+    The match stays without its organiser and without the player the role was offered to."""
+    opened = seed_open_match(storage, "test.duzenleyen")
+    session_for(storage, "test.yedek")
+    substitute = user_id_of(storage, "test.yedek")
+
+    def play(seat, side):
+        with database(storage) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("INSERT INTO open_match_players(match_id, user_id, seat, proposed_side, joined_at)"
+                       " VALUES(?,?,?,?,'2026-11-17T12:00:00Z')", (opened["match_id"], substitute, seat, side))
+
+    # The two columns take only the words that the server reads.
+    for seat, side in (("YEDEK", "B"), ("SUBSTITUTE", "C"), (None, "B"), ("SUBSTITUTE", None)):
+        with pytest.raises(sqlite3.IntegrityError):
+            play(seat, side)
+    play("SUBSTITUTE", "B")
+
+    def holders():
+        return {row["user_id"]: row["seat"] for row in rows(
+            storage, "SELECT user_id, seat FROM pool_holders WHERE pool_id=?", opened["pool_id"])}
+
+    assert holders() == {opened["organiser_id"]: "STARTER", substitute: "SUBSTITUTE"}
+    with database(storage) as db, db:
+        db.execute("UPDATE open_matches SET transfer_to_user_id=?", (substitute,))
+
+    def delete_account(user_id):
+        with database(storage) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("DELETE FROM users WHERE id=?", (user_id,))
+        return rows(storage, "SELECT match_id, organiser_user_id, transfer_to_user_id FROM open_matches")
+
+    assert delete_account(substitute) == [
+        {"match_id": opened["match_id"], "organiser_user_id": opened["organiser_id"], "transfer_to_user_id": None}]
+    assert holders() == {opened["organiser_id"]: "STARTER"}
+    assert delete_account(opened["organiser_id"]) == [
+        {"match_id": opened["match_id"], "organiser_user_id": None, "transfer_to_user_id": None}]
+    assert holders() == {} and len(rows(storage, "SELECT id FROM matches")) == 1
+
+
+def test_a_match_has_one_live_request_and_any_number_of_closed_ones(storage):
+    match_id = seed_open_match(storage, "test.duzenleyen")["match_id"]
+
+    def request(token_hash, closed_at):
+        with database(storage) as db, db:
+            db.execute("INSERT INTO share_links(token_hash, kind, match_id, created_at, expires_at, closed_at)"
+                       " VALUES(?,'MATCH_REQUEST',?,'2026-11-17T12:00:00Z',9.0,?)", (token_hash, match_id, closed_at))
+
+    request("a", 1.0)
+    request("b", 1.0)
+    request("c", None)
+    with pytest.raises(sqlite3.IntegrityError):
+        request("d", None)
+
+
+# The question each index of joining is there for. The unique ones are asked by a second row in other tests.
+JOIN_QUESTIONS = {
+    "open_matches_organiser": "SELECT 1 FROM open_matches WHERE organiser_user_id=?",
+    "open_match_players_user": "SELECT 1 FROM open_match_players WHERE user_id=?",
+    "share_links_creator": "SELECT 1 FROM share_links WHERE created_by=?",
+    # What the clock asks four times a second.
+    "share_links_live_expiry": "SELECT pool_id FROM share_links WHERE pool_id IS NOT NULL AND closed_at IS NULL"
+                               " AND expires_at <= ?",
+    "join_attempts_due": "SELECT pool_id FROM join_attempts WHERE due_at <= ?",
+    "share_links_pool": "SELECT * FROM share_links WHERE pool_id=? AND closed_at IS NOT NULL ORDER BY closed_at DESC",
+    "share_links_closed": "DELETE FROM share_links WHERE closed_at <= ?",
+    "share_links_closed_code": "SELECT * FROM share_links WHERE closed_code_hmac=?",
+    "link_signups_creator": "SELECT at FROM link_signups WHERE creator_id=? AND at > 1.0",
+    "link_signups_user": "SELECT 1 FROM link_signups WHERE user_id=?",
+    "join_attempts_queue": "SELECT * FROM join_attempts WHERE pool_id=? AND state='WAITING' ORDER BY queue_no",
+    "join_attempts_user": "SELECT 1 FROM join_attempts WHERE user_id=? AND state='WAITING'",
+    "join_attempts_closed": "SELECT *, MAX(closed_at) FROM join_attempts WHERE pool_id=? AND closed_at > 1.0 GROUP BY user_id",
+}
+
+
+def test_each_index_of_joining_answers_the_question_it_is_there_for(storage):
+    """The tables of joining grow with every try and every renewal. Without its index a question reads all of them."""
+    unique = {"share_links_one_join", "share_links_one_request", "join_attempts_one_open"}
+    assert {*JOIN_QUESTIONS, *unique} == set(JOIN_INDEXES)
+    session_for(storage)
+    with database(storage) as db:
+        for index, question in JOIN_QUESTIONS.items():
+            plan = " ".join(detail for *_ids, detail in db.execute("EXPLAIN QUERY PLAN " + question, (1,)))
+            assert f"INDEX {index} " in plan and "SCAN" not in plan, (index, plan)
+
+
 def test_an_unfinished_upload_stored_before_accounts_is_swept_at_the_first_pass(storage):
     with serve(storage, None) as client:
         upload_id = create_upload(client, create_match(client), size=10).json()["uploadId"]

@@ -17,8 +17,10 @@ import re
 import secrets
 import sys
 import threading
+from contextlib import suppress
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any
 
 from . import accounts
@@ -40,6 +42,8 @@ MATCH_DAY = timezone(timedelta(hours=3))
 
 KEY_VARIABLE = "VOLLEYSTAT_LINK_KEY_FILE"
 KEY_BYTES = 32
+# How long a key file that is too short is read again, because another server may be filling it.
+SHORT_KEY_WAIT = 1.0
 
 
 # --- the key of the codes -------------------------------------------------------------------------------
@@ -48,16 +52,26 @@ class LinkKeyRefused(ValueError):
     """The server can not start with this link key. The message names the file and never a byte of the key."""
 
 
+def _home() -> Path:
+    try:
+        return Path.home()
+    except RuntimeError:
+        # A container that runs the server under a bare user number.
+        raise LinkKeyRefused("The user that runs the server has no home folder, so the link key has no place. Name a"
+                             f" file outside the storage folder with {KEY_VARIABLE}.") from None
+
+
 def key_path() -> Path:
-    """Where the link key lies: VOLLEYSTAT_LINK_KEY_FILE, or the operator's configuration folder."""
+    """Where the link key lies: VOLLEYSTAT_LINK_KEY_FILE, or the operator's configuration folder. Raises
+    LinkKeyRefused when neither is known."""
     named = os.environ.get(KEY_VARIABLE)
     if named:
         return Path(named)
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "VolleyStat" / "link.key"
+        return _home() / "Library" / "Application Support" / "VolleyStat" / "link.key"
     configuration = os.environ.get("XDG_CONFIG_HOME", "")
     # The variable counts only with an absolute path, as its specification says.
-    folder = Path(configuration) if os.path.isabs(configuration) else Path.home() / ".config"
+    folder = Path(configuration) if os.path.isabs(configuration) else _home() / ".config"
     return folder / "volleystat" / "link.key"
 
 
@@ -96,27 +110,67 @@ class LinkKey:
     def _read_or_make(self) -> bytes:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
-            # O_EXCL: a key that is there, also one that another server made just now, is never overwritten.
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        except FileExistsError:
-            key = self.path.read_bytes()
-            if len(key) != KEY_BYTES:
-                raise LinkKeyRefused(f"The link key {self.path} holds {len(key)} bytes instead of {KEY_BYTES}. Put the"
-                                     " right file back. If you remove the file, the server makes a new key, and the"
-                                     " codes of the live links stop working.") from None
-            return key
+            key = self._read()
+        except FileNotFoundError:
+            key = self._make()
+        if len(key) != KEY_BYTES:
+            raise LinkKeyRefused(f"The link key {self.path} holds {len(key)} bytes instead of {KEY_BYTES}. Put the"
+                                 " right file back. If you remove the file, the server makes a new key, and the"
+                                 " codes of the live links stop working.")
+        return key
+
+    def _read(self) -> bytes:
+        """The bytes of the file. A short one is read again for a moment: another server may be filling it (_name)."""
+        deadline = monotonic() + SHORT_KEY_WAIT
+        while len(key := self.path.read_bytes()) < KEY_BYTES and monotonic() < deadline:
+            sleep(0.02)
+        return key
+
+    def _make(self) -> bytes:
+        """Make the file and return its key, or the key of another server that was faster.
+
+        The file is written under a name of its own and gets the name of the key once its bytes are on the disk.
+        So nobody reads half a key, and a server that dies on the way leaves nothing that stops the next start.
+        """
         key = secrets.token_bytes(KEY_BYTES)
+        new = self.path.with_name(f"{self.path.name}.{secrets.token_hex(8)}.new")
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         try:
             with os.fdopen(fd, "wb") as file:
                 file.write(key)
                 file.flush()
                 os.fsync(file.fileno())
-        except OSError:
-            # An empty file would stop every later start.
-            self.path.unlink(missing_ok=True)
-            raise
+            self._name(new)
+        except FileExistsError:
+            return self._read()
+        finally:
+            new.unlink(missing_ok=True)
         self.made = True
+        # The name is on the disk once its folder is. A system that syncs no folder loses at most a new key.
+        with suppress(OSError):
+            folder = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
         return key
+
+    def _name(self, new: Path) -> None:
+        """Give the finished file the name of the key. Raises FileExistsError when a key has it already: a key that
+        is there is never overwritten."""
+        try:
+            os.link(new, self.path)
+        except FileExistsError:
+            raise
+        except OSError:
+            # A file system without hard links. An empty file takes the name first, so one server alone gets it,
+            # and _read() of the others waits for the bytes.
+            os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            try:
+                os.replace(new, self.path)
+            except OSError:
+                self.path.unlink(missing_ok=True)
+                raise
 
 
 # --- token, code and time -------------------------------------------------------------------------------
@@ -167,9 +221,14 @@ def create(db, key: LinkKey, *, kind: str, pool_id: str | None, team_id: str | N
 
 def close(db, link, reason: str, at: float) -> None:
     """Make a tombstone of a live link. `at` is the arrival of the request that closes it, or the time the clock
-    closed it. A tombstone opens no account, so it does not keep its creator. A closed link stays as it is."""
+    closed it. A tombstone opens no account, so it does not keep its creator. A closed link stays as it is.
+
+    A link whose time had passed at `at` closes as EXPIRED, whatever the reason given: end_of() has said so since
+    that time, and a renewal that comes later must not change the answer about the moments before it.
+    """
     db.execute("UPDATE share_links SET code_hmac=NULL, closed_code_hmac=code_hmac, created_by=NULL, closed_at=?,"
-               " closed_reason=? WHERE token_hash=? AND closed_at IS NULL", (at, reason, link["token_hash"]))
+               " closed_reason=CASE WHEN expires_at <= ? THEN 'EXPIRED' ELSE ? END"
+               " WHERE token_hash=? AND closed_at IS NULL", (at, at, reason, link["token_hash"]))
 
 
 def live_of_pool(db, pool_id: str):
