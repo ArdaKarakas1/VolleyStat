@@ -1590,4 +1590,168 @@ class AppViewModelTest {
         }
         assertNull(uploadRefused { refuse(409, "QUOTA_EXCEEDED", JSONObject().put("scope", "SERVER").put("pool", "OPEN_MATCH").put("limitBytes", 60 * gib)) }.refusal)
     }
+
+    // ----- The lists ask the server once when they open and on every resume -----
+
+    private fun latest(id: String) = "GET /videos/video-$id/analyses/latest"
+    private fun start(id: String) = "POST /videos/video-$id/analyses"
+    private fun summary(id: String, state: String) = AnalysisSummary("j$id", state, mock = true, reviewOpen = 2, reviewTotal = 2)
+    private fun stored(id: String, state: String?) = accepted(id).copy(analysis = state?.let { summary(id, it) })
+    private fun AppViewModel.stateOf(id: String) = state.value.matches.single { it.localId == id }.status
+    /** The route holds its answer until the latch this returns opens. */
+    private fun holding(request: String, answer: () -> MockResponse) = CountDownLatch(1).also { latch -> on(request) { latch.await(8, TimeUnit.SECONDS); answer() } }
+
+    @Test fun twoResumesAtOnceAskOnceAboutEveryMatchThatWaitsForTheServer() {
+        val answer = holding(latest("A")) { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on(latest("B")) { ok(job("jB", "video-B", "PROCESSING")) }
+        on(latest("C")) { refuse(404, "ANALYSIS_NOT_FOUND") }
+        on(start("C")) { ok(job("jC", "video-C", "QUEUED")) }
+        val notUploaded = MatchRecord("U", "Ev", "Misafir", 1L, video("/none/u.mp4"))
+        val done = listOf("COMPLETE", "FAILED", "NEEDS_REVIEW").map { stored(it, it) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"), stored("B", "QUEUED"), stored("C", null), notUploaded) + done))
+
+        vm.refreshMatches()
+        vm.refreshMatches()
+        await("the first question") { requests.isNotEmpty() }
+        vm.refreshMatches()
+        answer.countDown()
+        await("the last answer") { vm.stateOf("C") == MatchStatus.ANALYZING }
+        assertEquals(MatchStatus.NEEDS_REVIEW, vm.stateOf("A"))
+        assertEquals("PROCESSING", vm.state.value.matches.single { it.localId == "B" }.analysis!!.state)
+        settle()
+        assertEquals("a file without a job gets one, and a finished match is not asked about", listOf(latest("A"), latest("B"), latest("C"), start("C")), requests.toList())
+        assertEquals("the phone keeps the new states", listOf("NEEDS_REVIEW", "PROCESSING", "QUEUED"), TestAccounts.space(context).store.load().matches.take(3).map { it.analysis!!.state })
+
+        // Nothing asks by itself. The next resume does.
+        on(latest("C")) { ok(job("jC", "video-C", "QUEUED")) }
+        requests.clear()
+        settle()
+        assertTrue(requests.isEmpty())
+        vm.refreshMatches()
+        await("the next round") { latest("C") in requests }
+        settle()
+        assertEquals("A waits for the user now, and C has its job", listOf(latest("B"), latest("C")), requests.toList())
+    }
+
+    @Test fun aFailedLookAtTheServerChangesNothingAndSaysNothing() {
+        on(latest("A")) { refuse(500, "INTERNAL") }
+        on(latest("B")) { ok(JSONObject().put("unexpected", true)) }
+        on(latest("C")) { refuse(404, "VIDEO_NOT_FOUND") }
+        on(latest("D")) { MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"), stored("B", "PROCESSING"), stored("C", null), stored("D", "QUEUED"), stored("E", "QUEUED"))))
+        val before = vm.state.value
+        vm.refreshMatches()
+        await("the lost connection") { latest("D") in requests }
+        settle()
+        assertEquals(before, vm.state.value)
+        assertFalse("without a connection the other matches wait for the next resume", latest("E") in requests)
+        assertFalse(requests.any { it.startsWith("POST") })
+    }
+
+    @Test fun aServerWithoutAnAnalyzerSaysSoOnceForTheWholeRound() {
+        listOf("A", "B").forEach { id ->
+            on(latest(id)) { refuse(404, "ANALYSIS_NOT_FOUND") }
+            on(start(id)) { refuse(503, "MODEL_NOT_CONFIGURED") }
+        }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", null), stored("B", null))))
+        vm.refreshMatches()
+        await("the last question") { latest("B") in requests }
+        settle()
+        assertEquals(listOf(latest("A"), start("A"), latest("B")), requests.toList())
+        assertEquals(listOf(MatchStatus.FILE_ACCEPTED, MatchStatus.FILE_ACCEPTED), listOf("A", "B").map { vm.stateOf(it) })
+    }
+
+    @Test fun aCancelledJobIsNotStartedAgainByTheLists() {
+        on(latest("A")) { ok(job("jA", "video-A", "CANCELLED")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"))))
+        vm.refreshMatches()
+        await("the answer") { vm.stateOf("A") == MatchStatus.FILE_ACCEPTED }
+        requests.clear()
+        vm.refreshMatches()
+        await("the next question") { requests.isNotEmpty() }
+        settle()
+        assertEquals("the user starts it again on the status screen", listOf(latest("A")), requests.toList())
+    }
+
+    @Test fun aLateAnswerDoesNotReplaceANewerState() {
+        val answer = holding(latest("A")) { ok(job("jA", "video-A", "PROCESSING")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"))))
+        vm.refreshMatches()
+        await("the question") { latest("A") in requests }
+        // The status screen has followed the job to its end meanwhile.
+        vm.rememberAnalysis("A", summary("A", "COMPLETE"))
+        answer.countDown()
+        settle()
+        assertEquals(MatchStatus.REPORT_READY, vm.stateOf("A"))
+    }
+
+    @Test fun aMatchRemovedDuringTheQuestionDoesNotComeBack() {
+        val answer = holding(latest("A")) { ok(job("jA", "video-A", "PROCESSING")) }
+        on(latest("B")) { ok(job("jB", "video-B", "PROCESSING")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"), stored("B", "QUEUED"), stored("C", "QUEUED"))))
+        vm.refreshMatches()
+        await("the question") { latest("A") in requests }
+        vm.removeFromPhone("A")
+        vm.removeFromPhone("C")
+        settle()
+        answer.countDown()
+        await("the other match") { vm.state.value.matches.singleOrNull()?.analysis?.state == "PROCESSING" }
+        settle()
+        assertEquals(listOf("B"), vm.state.value.matches.map { it.localId })
+        assertEquals(listOf("B"), TestAccounts.space(context).store.load().matches.map { it.localId })
+        assertEquals("a match that is gone is not asked about", listOf(latest("A"), latest("B")), requests.toList())
+    }
+
+    @Test fun aMatchTheServerNoLongerShowsIsMarked() {
+        on(latest("A")) { refuse(403, "NOT_A_MEMBER") }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"))))
+        vm.refreshMatches()
+        await("the mark") { vm.stateOf("A") == MatchStatus.NO_ACCESS }
+    }
+
+    /** The other account of this phone holds a match with the same id, so only the session tells the two apart. */
+    @Test fun aLateAnswerOfTheAccountThatLeftReachesNoOtherAccount() {
+        val answer = holding(latest("A")) { ok(job("jA", "video-A", "COMPLETE")) }
+        on("POST /auth/logout") { MockResponse().setResponseCode(204) }
+        on("POST /auth/login") {
+            ok(
+                JSONObject().put("user", JSONObject().put("id", "user-2").put("username", "ikinci").put("displayName", "İkinci").put("createdAt", "2026-11-17T10:00:00Z").put("passwordTemporary", false))
+                    .put("session", JSONObject().put("token", "second-token").put("expiresAt", "2099-01-01T00:00:00Z")).put("deviceToken", "device-2"),
+            )
+        }
+        TestAccounts.space(context, "user-2").store.save(StoredState(matches = listOf(stored("A", "QUEUED"))))
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"))))
+        vm.refreshMatches()
+        await("the question") { latest("A") in requests }
+        vm.logout()
+        await("the logout") { vm.state.value.account.user == null && !vm.state.value.account.busy }
+        requests.clear()
+        vm.refreshMatches()
+        settle()
+        assertTrue("signed out nothing goes out", requests.isEmpty())
+
+        vm.login("ikinci", "bir iki uc dort")
+        await("the second account") { vm.state.value.account.user?.id == "user-2" && !vm.state.value.account.busy }
+        answer.countDown()
+        settle()
+        assertEquals(MatchStatus.ANALYZING, vm.stateOf("A"))
+        assertEquals("QUEUED", TestAccounts.space(context).store.load().matches.single().analysis!!.state)
+
+        // The round of the first account does not stand in the way of the second one's.
+        on(latest("A")) { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        vm.refreshMatches()
+        await("the second account's own answer") { vm.stateOf("A") == MatchStatus.NEEDS_REVIEW }
+    }
+
+    @Test fun theListsAndTheStatusScreenThatMissTheSameJobNameItWithOneKey() {
+        val keys = CopyOnWriteArrayList<String?>()
+        val bothAsked = CountDownLatch(2)
+        on(latest("A")) { bothAsked.countDown(); bothAsked.await(8, TimeUnit.SECONDS); refuse(404, "ANALYSIS_NOT_FOUND") }
+        on(start("A")) { request -> keys += request.getHeader("Idempotency-Key"); ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", null))))
+        vm.refreshMatches()
+        vm.watchAnalysis("A")
+        await("both starts") { keys.size == 2 }
+        assertEquals("the server keeps a key per video and answers both with one job", 1, keys.toSet().size)
+    }
 }

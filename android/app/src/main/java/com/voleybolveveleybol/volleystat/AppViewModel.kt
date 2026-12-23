@@ -50,6 +50,7 @@ import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.ServerTarget
 import com.voleybolveveleybol.volleystat.model.Settings
@@ -63,6 +64,7 @@ import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.data.LogoCodec
 import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
+import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.uploadFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -89,6 +91,9 @@ import org.json.JSONException
  * connection returns, and a phone that waits on its battery through the night should have some of it left in the morning.
  */
 const val LONG_WAIT_MS = 10 * 60_000L
+
+/** How long the lists wait for one answer. A resume that comes later can ask again only when the round has ended. */
+private const val REFRESH_TIMEOUT_MS = 15_000
 
 /** The Idempotency-Key of the first analysis of a video. The server keeps the keys of every video apart. */
 private const val FIRST_JOB_KEY = "app-first-analysis"
@@ -966,6 +971,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Remembers the last job state the analysis screens saw, so lists can show it offline. */
     fun rememberAnalysis(matchId: String, summary: AnalysisSummary?) = change { state ->
         state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.copy(analysis = summary) else it })
+    }
+
+    /** The round of [refreshMatches] that runs. */
+    @Volatile private var refreshJob: Job? = null
+
+    /**
+     * Asks the server once about every match that waited for it when the phone last looked: a job that was queued or ran,
+     * and a file without a job, which gets its first one here. The lists ask when they open and on every resume, and nothing
+     * asks while the app is in the background. A call during a round changes nothing: the round reads the same matches.
+     *
+     * An answer counts only for the account that asked and for a match that still says what it said when the question left:
+     * the status screen may know more by now, and a removed match does not come back. A failure shows nothing, because
+     * nobody asked for anything here, and the lists keep the last state the server gave.
+     */
+    fun refreshMatches() {
+        val token = session?.token ?: return
+        if (refreshJob?.isActive == true) return
+        val api = api()
+        fun waiting(match: MatchRecord) = match.status == MatchStatus.ANALYZING || match.status == MatchStatus.FILE_ACCEPTED
+        refreshJob = viewModelScope.launch {
+            // One "no analyzer" speaks for every match of the round.
+            var analyzer = true
+            for (id in _state.value.matches.filter(::waiting).map { it.localId }) {
+                val asked = _state.value.matches.firstOrNull { it.localId == id }?.takeIf(::waiting) ?: continue
+                val videoId = asked.check?.videoId ?: continue
+                val answer = withContext(Dispatchers.IO) {
+                    try {
+                        Result.success(jobOf(api, videoId, startIfMissing = analyzer, timeoutMs = REFRESH_TIMEOUT_MS))
+                    } catch (error: IOException) {
+                        Result.failure(error)
+                    } catch (error: JSONException) {
+                        Result.failure(error)
+                    }
+                }
+                if (session?.token != token) return@launch
+                fun take(transform: (MatchRecord) -> MatchRecord) = change { state ->
+                    if (session?.token != token) state
+                    else state.copy(matches = state.matches.map { if (it.localId == id && it.check == asked.check && it.analysis == asked.analysis) transform(it) else it })
+                }
+                val error = answer.exceptionOrNull()
+                val job = answer.getOrNull()
+                when {
+                    job != null -> if (job.summary != asked.analysis) take { it.copy(analysis = job.summary) }
+                    (error as? ApiException)?.code == "NOT_A_MEMBER" -> take { it.copy(noAccess = true) }
+                    (error as? ApiException)?.code == "MODEL_NOT_CONFIGURED" -> analyzer = false
+                    // No answer came. The next matches would wait as long for the same nothing.
+                    error is IOException && error !is ApiException -> return@launch
+                }
+            }
+        }
     }
 
     // ----- Analysis, review and report of the open match -----
@@ -2486,6 +2541,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         uploadJob?.cancel()
         readJob?.cancel()
         watchJob?.cancel()
+        refreshJob?.cancel()
         // The team calls of the account that leaves stop, and its pending Takım Kur id goes (plan D1).
         cancelTeamCalls()
         synchronized(storeLock) {

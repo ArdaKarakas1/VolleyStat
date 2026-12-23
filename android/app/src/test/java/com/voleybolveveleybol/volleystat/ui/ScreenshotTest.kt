@@ -268,6 +268,10 @@ class ScreenshotTest {
 
     @Test fun s02_home() {
         shot("02_ana_ekran") { HomeScreen(state, {}, {}, {}, {}, {}) }
+        // The connection of the upload is lost, and a file the server accepted has no analysis yet.
+        shot("02_ana_ekran_baglanti_bekliyor") {
+            HomeScreen(state.copy(upload = state.upload!!.copy(connectionLost = true), matches = listOf(uploading, match("m4"), finished)), {}, {}, {}, {}, {})
+        }
         shot("02_ana_ekran_bos") { HomeScreen(AppUiState(), {}, {}, {}, {}, {}) }
         shot("02_ana_ekran_koyu", dark = true) { HomeScreen(state, {}, {}, {}, {}, {}) }
         // The keystore could not seal the session (review finding S3).

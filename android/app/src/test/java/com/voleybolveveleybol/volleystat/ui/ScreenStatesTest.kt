@@ -1405,6 +1405,19 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.password_temporary)).performScrollTo().assertIsDisplayed()
     }
 
+    // ----- What is not finished stands on Home -----
+
+    /** The file is on the server and has no analysis: the match is not finished, so Home names it under "Devam edenler". */
+    @Test fun aMatchWithoutAnAnalysisStandsUnderTheOngoingOnes() {
+        val report = AnalysisSummary("j", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 0)
+        var matches by mutableStateOf(listOf(match))
+        show { HomeScreen(AppUiState(matches = matches), {}, {}, {}, {}, {}) }
+        compose.onNodeWithText(text(R.string.home_section_now)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.status_file_accepted)).performScrollTo().assertIsDisplayed()
+        matches = listOf(match.copy(analysis = report))
+        assertFalse("a finished match is no ongoing one", shown(text(R.string.home_section_now)))
+    }
+
     // ----- An upload that lost the connection and tries again -----
 
     @Test fun aLostConnectionIsShownWithTheProgressAndWithoutACauseOrAFailure() {

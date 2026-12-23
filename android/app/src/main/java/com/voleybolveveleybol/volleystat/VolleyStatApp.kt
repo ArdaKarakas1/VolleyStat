@@ -461,9 +461,11 @@ fun VolleyStatApp(
             }
         },
     ) {
-        // A resume while signed in reads the teams again (design 10.3: on start and on resume). Signed out it sends nothing.
+        // A resume while signed in reads the teams again (design 10.3: on start and on resume), and the matches the server
+        // works on. Signed out it sends nothing.
         LifecycleResumeEffect(Unit) {
             viewModel.loadTeams()
+            viewModel.refreshMatches()
             onPauseOrDispose {}
         }
         NavHost(nav, startDestination = start) {
@@ -519,13 +521,19 @@ fun VolleyStatApp(
             }
             composable(Routes.HOME) {
                 // Every login and every start with a session ends here, so the badge is there before the Teams tab opens (plan D2).
-                LaunchedEffect(Unit) { viewModel.loadTeams() }
+                LaunchedEffect(Unit) {
+                    viewModel.loadTeams()
+                    viewModel.refreshMatches()
+                }
                 HomeScreen(
                     state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open,
                     onOpenMatches = { goTab(Routes.MATCHES) }, onOpenTeams = { goTab(Routes.TEAMS) }, onOpenGuide = { go(Routes.GUIDE) },
                 )
             }
-            composable(Routes.MATCHES) { MatchesScreen(state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open) }
+            composable(Routes.MATCHES) {
+                LaunchedEffect(Unit) { viewModel.refreshMatches() }
+                MatchesScreen(state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open)
+            }
             composable(Routes.TEAMS) {
                 LaunchedEffect(Unit) { viewModel.loadTeams() }
                 TeamsScreen(

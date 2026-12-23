@@ -208,8 +208,8 @@ fun HomeScreen(
     // The teams the server holds (slice B4). While the list is unread, or its read failed, the row names no count: "Henüz
     // takım yok" would be false for an account with teams (plan D2).
     val serverTeams = state.serverTeams.teams
-    // What needs the user now: unfinished uploads, rejected files, analysis in progress, open reviews.
-    val attention = state.matches.filter { it.status != MatchStatus.REPORT_READY && it.status != MatchStatus.FILE_ACCEPTED }
+    // What is not finished: unfinished uploads, rejected files, files without an analysis, analysis in progress, open reviews.
+    val attention = state.matches.filter { it.status != MatchStatus.REPORT_READY }
     TabScaffold {
         Text(
             if (name.isEmpty()) stringResource(R.string.home_greeting) + " 👋" else stringResource(R.string.home_greeting_name, name) + " 👋",

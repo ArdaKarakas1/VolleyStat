@@ -296,6 +296,63 @@ class RebuildFlowTest {
         assertFalse(awake())
     }
 
+    // ----- Home and Maçlar ask the server for the state of a match -----
+
+    private val analysing = MatchRecord(
+        "M", "Ev", "Misafir", 1L, LocalVideo("/none/mac.mp4", VideoSource.CAMERA, "mac.mp4", 10, "video/mp4", null, null, null, null),
+        session = UploadSession("sha", "server-1", "upload-1", 10),
+        check = VideoCheck("video-7", VideoCheck.READY, null, null, null, null, null, null, emptyList()),
+        analysis = AnalysisSummary("j7", AnalysisSummary.QUEUED, mock = false, reviewOpen = 0, reviewTotal = 0),
+    )
+    private val question = "GET /videos/video-7/analyses/latest"
+    private fun answerWith(state: String) {
+        standIn.answers[question] = {
+            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                JSONObject().put("id", "j7").put("videoId", "video-7").put("state", state).put("mock", false).put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE"))
+                    .put("counts", JSONObject().put("rallies", 3).put("reviewOpen", 3).put("reviewTotal", 3)).toString(),
+            )
+        }
+    }
+
+    /** The app asks while it starts, when it does not know the stand-in's address yet. Once that round ended, the stand-in gets its first question. */
+    private fun firstQuestion() = until("the first question") { viewModel.refreshMatches(); count(question) == 1 }
+
+    @Test fun homeShowsTheNewStateOfAMatchAlsoWhenTheAnswerComesAfterARebuild() {
+        val answer = CountDownLatch(1).also { standIn.hold[question] = it }
+        answerWith("PROCESSING")
+        launch(StoredState(matches = listOf(analysing)))
+        firstQuestion()
+        rebuild()
+        answer.countDown()
+        until("the answer") { viewModel.state.value.matches.single().analysis?.state == "PROCESSING" }
+        assertEquals("the rebuilt Home joins the round that runs", 1, count(question))
+
+        // The server ends its work while the phone is in a pocket, and nothing asks for that.
+        answerWith("NEEDS_REVIEW")
+        scenario!!.moveToState(Lifecycle.State.CREATED)
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, count(question))
+        scenario!!.moveToState(Lifecycle.State.RESUMED)
+        waitFor(R.string.status_needs_review)
+        assertEquals(2, count(question))
+    }
+
+    @Test fun openingTheMatchListAndHomeAsksAgain() {
+        fun state(name: String) = until(name) { viewModel.state.value.matches.single().analysis?.state == name }
+        answerWith("PROCESSING")
+        launch(StoredState(matches = listOf(analysing)))
+        firstQuestion()
+        state("PROCESSING")
+        // The server started again and put the job back into its queue.
+        answerWith("QUEUED")
+        compose.onNodeWithText(text(R.string.nav_matches)).performClick()
+        state("QUEUED")
+        answerWith("NEEDS_REVIEW")
+        compose.onNodeWithText(text(R.string.nav_home)).performClick()
+        waitFor(R.string.status_needs_review)
+    }
+
     // ----- A picked or a recorded video (A-RB-1, A-RB-2 and A-RB-5) -----
 
     private val draft = Draft(homeTeam = "Liste Ev", awayTeam = "Liste Misafir")
