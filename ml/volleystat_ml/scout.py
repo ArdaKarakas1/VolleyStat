@@ -120,7 +120,7 @@ class Scout:
     sets: tuple[SetScore, ...]
     stretches: tuple[Stretch, ...]
     findings: tuple[Finding, ...]
-    # Points of the score that no rally ends with: a sanction, or a rally that was not scouted.
+    # Points of the score that no rally stands for: a sanction, or a rally that was not scouted.
     points_without_rally: int
     camera_lines: int
 
@@ -199,6 +199,8 @@ class _Set:
         self.next_server: str | None = None
         self.end_line_seen = False
         self.closed = False
+        # Points of the score that no rally stands for, and rallies whose point was taken back.
+        self.without_rally = self.taken_back = 0
 
 
 class _Match:
@@ -315,7 +317,8 @@ class _Match:
         expected, current.next_server = current.next_server, None
 
         # A point line adds one point, so more of them were played when the score rises by more.
-        missing = max(sum(rise.values()) - 1, 0)
+        added = sum(rise.values())
+        missing = max(added - 1, 0)
         doubt = None
         if min(rise.values()) < 0 or not any(rise.values()):
             doubt = f"the score goes from {old} to {home}-{away}: a correction" + (
@@ -325,12 +328,25 @@ class _Match:
                 self.note(line, f"the score goes from {old} to {home}-{away}: {missing} point(s) before this one have no line")
             if not rise[side]:
                 doubt = f"gives the point to {side}, but only the score of {OTHER[side]} rises: a wrong letter, or a correction of the point before"
+        # A line without a rally adds or takes back points. Where a rally adds none, one was wrong before it.
+        # Taken back is first what no rally stands for: a key that was hit by mistake.
+        back = max((1 if serves else 0) - added, 0)
+        bare = min(back, current.without_rally)
+        current.without_rally += missing - bare
+        current.taken_back += back - bare
+        if serves:
+            current.taken_back = 0
+        elif added > 0 and current.taken_back and not contacts:
+            # The point of that rally goes to the other side.
+            current.taken_back -= 1
+        elif added > 0:
+            current.without_rally += 1
         winner = None if doubt else side
         if doubt:
             # Which point was wrong is not written. It is this one or, more likely, the one before it.
             self.note(line, f"{doubt}; the winners of this point and of the one before it are not used")
             self._forget_last_winner(current.number)
-            if not serves and not contacts and sum(rise.values()) <= 0:
+            if not serves and not contacts and added <= 0:
                 # Only the score was put right, between two rallies.
                 return
         if missing:
@@ -556,7 +572,6 @@ class _Match:
             end = rally.written_s if rally.written_s is not None or after is None else after.start_s
             if rally.last_contact_s is None and (end is None or end > rally.start_s):
                 self.stretches.append(Stretch(rally.start_s, end))
-        self.stretches.sort(key=lambda stretch: (stretch.start_s is not None, stretch.start_s))
         if self.untimed:
             self.note(self.untimed[0], f"the last contact of {len(self.untimed)} rally(s) has no video second, so the file does not tell how long they "
                                        "were played")
@@ -564,11 +579,8 @@ class _Match:
             self.note(self.unknown_codes[0], f"a code that this reader does not know; {len(self.unknown_codes)} such line(s) were ignored")
         self._refuse()
         self.findings += _unlikely_scores([entry for entry in self.sets if entry.closed])
-        # Counted from the score: a point that was taken back has a line and a rally, and is no point of it.
-        ended = {(rally.set_number, rally.point) for rally in self.rallies}
-        without_rally = sum((entry.number, point) not in ended for entry in self.sets for point in range(1, entry.home + entry.away + 1))
         return Scout(tuple(self.rallies), tuple(SetScore(entry.number, entry.home, entry.away) for entry in self.sets),
-                     tuple(self.stretches), tuple(sorted(self.findings)), without_rally, camera_lines)
+                     tuple(self.stretches), tuple(sorted(self.findings)), sum(entry.without_rally for entry in self.sets), camera_lines)
 
     def _refuse(self) -> None:
         problems = self.problems

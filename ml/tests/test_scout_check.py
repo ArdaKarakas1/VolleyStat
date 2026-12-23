@@ -63,6 +63,18 @@ def test_the_whole_second_of_the_file_counts_for_a_serve_error():
     """The serve can have been struck at 140.9 s, and the file says 140."""
     result = compare(scouted((140, 140, 143)), spans((141_900, 143_500)))
     assert statuses(result) == ([FOUND], [FOUND]) and result.start_errors() == [1_900]
+    assert statuses(compare(scouted((140, 140, 143)), spans((142_000, 143_500)))) == ([FOUND], [FOUND])
+    assert statuses(compare(scouted((140, 140, 143)), spans((142_001, 143_500)))) == ([MISSED], [EXTRA])
+
+
+def test_a_rally_in_two_joined_predictions_belongs_to_the_one_that_covers_more():
+    """Both predictions are the ones of a neighbour, so none is left for the rally between them."""
+    for border, covers in ((144_000, 1), (146_000, 0)):
+        match = scouted((100, 120, 124), (140, 149, 154), (170, 190, 194))
+        predictions = spans((100_000, border), (border + 1, 191_000))
+        result = compare(match, predictions)
+        assert statuses(result) == ([JOINED] * 3, [JOINED] * 2)
+        assert [row.prediction for row in result.rows] == [predictions[0], predictions[covers], predictions[1]]
 
 
 def test_what_follows_the_last_contact_does_not_find_the_rally():
@@ -70,6 +82,8 @@ def test_what_follows_the_last_contact_does_not_find_the_rally():
     result = compare(THREE, spans((111_200, 125_000), (143_100, 150_000), (186_500, 195_000)))
     assert statuses(result) == ([MISSED] * 3, [EXTRA] * 3)
     assert [seen.after_last_contact for seen in result.seen] == [True, True, True]
+    # The second of the last contact ends at 111 s.
+    assert [seen.after_last_contact for seen in compare(THREE, spans((111_000, 125_000))).seen] == [True]
 
 
 def test_one_prediction_over_two_rallies_joins_them():
@@ -292,6 +306,16 @@ def test_a_rally_of_unknown_length_is_missed_only_when_nothing_lies_in_it():
     assert rows(112, (111_100, 111_900)) == (UNCLEAR, UNCLEAR, True)
     assert rows(None, (111_001, 116_000)) == (UNCLEAR, UNCLEAR, True)
     assert rows(None, (70_000, 80_000)) == (MISSED, EXTRA, False)
+    # The prediction of the next rally starts early. It is not a trace of this one.
+    match = scouted((100, None, None), (140, 150, 154), stretches=[Stretch(100, 140)])
+    assert statuses(compare(match, spans((138_500, 151_000)))) == ([MISSED, FOUND], [FOUND])
+    # Nor is one that follows the next serve, or one that lies in the time of the point and not of the contacts.
+    assert statuses(compare(match, spans((140_000, 151_000), (170_000, 180_000)))) == ([MISSED, FOUND], [FOUND, EXTRA])
+    match = scouted((100, None, 112), (140, 150, 154), stretches=[Stretch(100, 112)])
+    [extra] = compare(match, spans((111_001, 116_000))).seen
+    assert (extra.status, extra.after_last_contact) == (EXTRA, False)
+    # The offset moves the rally of unknown length with its limits.
+    assert statuses(compare(match, spans((152_700, 160_000), (190_000, 201_000)), 50_000)) == ([UNCLEAR, FOUND], [UNCLEAR, FOUND])
     last = Scout((Rally(1, 1, 1, 100, None, None, HOME, HOME),), (SetScore(1, 1, 0),), (Stretch(100, None),), (), 0, 0)
     assert statuses(compare(last, spans((900_000, 910_000)))) == ([UNCLEAR], [UNCLEAR])
     assert compare(last, spans((900_000, 910_000))).csv_rows() == [[1, 1, "0:01:40", 100_000, "UNCLEAR", "", "", "", HOME]]
@@ -363,6 +387,9 @@ def test_an_end_is_compared_only_with_what_the_file_tells():
     assert compare(match, spans((100_000, 118_000), (140_000, 147_000))).ends()["beyondTolerance"] == 2
     # A file that knows neither limit of any found rally leaves nothing to compare.
     assert "ends" not in compare(match, spans((180_000, 900_000))).checks()
+    # One of the two limits is enough.
+    assert compare(match, spans((100_000, 118_000))).checks()["ends"] is False
+    assert compare(match, spans((140_000, 147_000))).checks()["ends"] is False
 
 
 def test_a_blip_at_every_serve_and_one_unbroken_rally_do_not_agree():
@@ -557,8 +584,8 @@ def test_a_suggestion_must_fit_far_more_serves_than_the_offset_in_use():
     """Every start is about 2 s late. An offset of 2 s fits all of them, and none fits more than two thirds."""
     late = look_for_shift(FULL, noisy(FULL, 2_000, late=(-800, 300)), 0)
     assert 3 * late.fits > 2 * 206 and (late.suggested_offset_ms, late.stands_out) == (None, True)
-    late = look_for_shift(FULL, noisy(FULL, 2_000, late=(-500, 500)), 0)
-    assert 3 * late.fits < 2 * 206 and late.suggested_offset_ms == 2_000
+    late = look_for_shift(FULL, noisy(FULL, 2_000, late=(-500, 400)), 0)
+    assert 206 / 2 < late.fits < 206 * 2 / 3 and late.suggested_offset_ms == 2_000
 
 
 @pytest.mark.parametrize("early", [100, 0])

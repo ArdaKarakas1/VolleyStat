@@ -211,6 +211,13 @@ def test_pieces_of_a_rally_that_is_joined_as_well_are_counted(tmp_path, capsys):
     assert code == 1 and swallowed > 20
     assert (total["split"], counts["split"], counts["splitRallies"], counts["splitRalliesAlsoJoined"]) == (0, *[swallowed] * 3)
     assert f"  split: {swallowed} predictions are pieces of {swallowed} rallies, {swallowed} of them joined with another one as well" in out.splitlines()
+    # One more rally is only in pieces.
+    index = next(index for index, (start, end) in enumerate(predictions) if (start, end) in good and end - start > 9_000)
+    start, end = predictions[index]
+    predictions[index:index + 1] = [(start, start + 4_000), (start + 5_000, end)]
+    code, out, _ = check(capsys, scouted, write_json(tmp_path / "more.json", segment_document(predictions)))
+    assert (f"  split: {swallowed + 2} predictions are pieces of {swallowed + 1} rallies, {swallowed} of them joined with another one as well"
+            in out.splitlines())
 
 
 def test_a_late_analysis_of_a_file_whose_contacts_have_no_second(tmp_path, capsys):
@@ -218,6 +225,9 @@ def test_a_late_analysis_of_a_file_whose_contacts_have_no_second(tmp_path, capsy
     for rally in match.rallies:
         for index in range(rally["serve"] + 1, rally["point"]):
             match.change(index, second="")
+    right = write_json(tmp_path / "right.json", segment_document(spans(match)))
+    code, out, _ = check(capsys, scout_file(tmp_path, match), right)
+    assert code == 0 and "0 end before the last contact and 0 after the point was written; for the other 206 the file can not tell" in out
     late = [(start + 2_400, end) for start, end in spans(match) if end > start + 2_400]
     scouted, pred = scout_file(tmp_path, match), write_json(tmp_path / "pred.json", segment_document(late))
     code, out, _ = check(capsys, scouted, pred)

@@ -281,6 +281,8 @@ def compare(scout: Scout, predictions: Sequence[Prediction], offset_ms: int = 0)
     # Leftovers that touch something make the pair at the other end a joined or a split one.
     joining = {prediction for rally, prediction in shared if rally not in pairs}
     split = {rally for rally, prediction in shared if prediction not in paired_with}
+    touching = {prediction for _, prediction in shared}
+    alone = [prediction for index, prediction in enumerate(ordered) if index not in touching]
 
     rows = [Row(rally, None, NOT_COMPARED, None) for rally in scout.rallies]
     for index, rally in enumerate(placed):
@@ -289,10 +291,8 @@ def compare(scout: Scout, predictions: Sequence[Prediction], offset_ms: int = 0)
             status = JOINED if prediction in joining else SPLIT if index in split else FOUND
         else:
             prediction = max((other for touched, other in shared if touched == index), key=lambda other: shared[index, other], default=None)
-            status = JOINED if prediction is not None else UNCLEAR if _may_hold(rally, ordered) else MISSED
+            status = JOINED if prediction is not None else UNCLEAR if _may_hold(rally, alone) else MISSED
         rows[rally.row] = Row(scout.rallies[rally.row], rally.start, status, None if prediction is None else ordered[prediction], index in split)
-
-    touching = {prediction for _, prediction in shared}
 
     def look_at(index: int, prediction: Prediction) -> Seen:
         if index in paired_with:
@@ -352,9 +352,9 @@ def _lies_in(prediction: Prediction, start: float, end: float) -> bool:
     return min(prediction.end_ms, end) - max(prediction.start_ms, start) >= min(TOUCH_MS, prediction.end_ms - prediction.start_ms)
 
 
-def _may_hold(rally: _Placed, ordered: Sequence[Prediction]) -> bool:
-    """Whether a prediction lies where a rally of unknown length may still have been played."""
-    return rally.open_until is not None and any(_lies_in(prediction, rally.start, rally.open_until) for prediction in ordered)
+def _may_hold(rally: _Placed, alone: Sequence[Prediction]) -> bool:
+    """Whether a prediction that touches no rally lies where a rally of unknown length may still have been played."""
+    return rally.open_until is not None and any(_lies_in(prediction, rally.start, rally.open_until) for prediction in alone)
 
 
 def _in_stretch(prediction: Prediction, scout: Scout, offset_ms: int) -> bool:
@@ -402,7 +402,8 @@ class Shift:
     def to_dict(self) -> dict[str, Any]:
         return {"serves": self.serves, "startsThatFit": self.fits, "startsThatFitElsewhere": self.fits_elsewhere,
                 "fitWithinMs": START_LIMITS_MS[-1], "standsOut": self.stands_out if self.suggested_offset_ms is None else False,
-                "setsAgainstOffset": list(self.sets_against_offset), "suggestedOffsetMs": self.suggested_offset_ms, "startsThatFitSuggested": self.suggested_fits,
+                "setsAgainstOffset": list(self.sets_against_offset),
+                "suggestedOffsetMs": self.suggested_offset_ms, "startsThatFitSuggested": self.suggested_fits,
                 "setsAgainstSuggestion": None if self.suggested_offset_ms is None else list(self.sets_against)}
 
 
@@ -429,7 +430,8 @@ def look_for_shift(scout: Scout, predictions: Sequence[Prediction], offset_ms: i
     votes = np.convolve(np.bincount(seconds - lowest, minlength=len(offsets)), np.ones(2 * reach + 1, dtype=np.int64), "same")
     allowed = offsets * SECOND_MS + serves[0] >= -SECOND_MS
     if duration_ms is not None:
-        allowed &= offsets * SECOND_MS + max(rally.start_s if rally.last_contact_s is None else rally.last_contact_s for rally in rallies) * SECOND_MS <= duration_ms + SECOND_MS
+        latest = max(rally.start_s if rally.last_contact_s is None else rally.last_contact_s for rally in rallies) * SECOND_MS
+        allowed &= offsets * SECOND_MS + latest <= duration_ms + SECOND_MS
     offsets, votes = offsets[allowed] * SECOND_MS, votes[allowed]
 
     def best(away_from: int | None) -> tuple[int, int | None]:

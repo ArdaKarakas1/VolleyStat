@@ -310,6 +310,49 @@ def test_ten_seconds_between_two_lines_are_still_one_rally():
         match.lines[changed] = before
 
 
+def test_a_touch_that_was_typed_late_does_not_make_a_pause_longer():
+    """The pause is measured from the latest line, 8 s after the serve, and not from the one written after it."""
+    match = small()
+    first, rally = match.rallies[1], match.rallies[2]
+    match.lines[rally["serve"] + 1:rally["point"]] = [line("*05RQ+", 1, rally["start"] + 8), line("a06EQ+", 1, rally["start"] + 7)]
+    match.change(rally["serve"] + 3, second=rally["start"] + 18)
+    del match.lines[first["serve"]:first["point"] + 2]
+    found = read(match.data())
+    assert (found.rallies[1].start_s, found.rallies[1].last_contact_s) == (rally["start"], rally["start"] + 7)
+
+
+def test_a_pause_where_the_score_is_in_doubt_shows_two_rallies():
+    """The score of the last point does not rise by one point for its side, so nothing says how many points are missing."""
+    match = small()
+    rally = match.rallies[3]
+    match.lines[rally["serve"] + 1:rally["point"]] = [line("a05RQ+", 1, rally["start"] + 1)]
+    match.change(rally["serve"] + 2, code="ap01:02", second=rally["start"] + 11)
+    match.table[0] = (1, 2)
+    assert read(match.data()).rallies[3].start_s == rally["start"]
+    # Without a second in the point line nothing shows a pause, and no point is missing.
+    match.change(rally["serve"] + 2, second="")
+    assert read(match.data()).rallies[3].start_s == rally["start"]
+    match.change(rally["serve"] + 2, second=rally["start"] + 12)
+    found = read(match.data())
+    assert (found.rallies[3].start_s, found.rallies[3].written_s) == (None, rally["start"] + 12)
+    assert (match.number(rally["serve"]), "the score is in doubt here, and more than 10 s pass between two lines of this rally: its lines can "
+                                          "belong to two rallies; it is not compared") in found.findings
+
+
+def test_a_stretch_has_a_length():
+    """A sanction in the second of the point before it, and a rally whose only times are one second."""
+    match = small()
+    rally = match.rallies[1]
+    match.lines.insert(rally["point"] + 1, line("ap01:02", 1, rally["written"]))
+    for after in match.rallies[2:4]:
+        match.change(after["point"] + 1, code=f"*p{after['home']:02d}:02")
+    match.table[0] = (3, 2)
+    found = read(match.data())
+    assert (found.points_without_rally, found.stretches) == (1, ())
+    found = read(with_contacts("", written=100).data())
+    assert (found.rallies[0].start_s, found.rallies[0].last_contact_s, found.stretches) == (100, None, ())
+
+
 def test_a_corrected_score_can_hide_a_missing_rally_too():
     """2-1 becomes 1-4: one point was moved, and one more was played than the lines show."""
     match = small()
@@ -334,6 +377,11 @@ def test_points_without_rally_are_counted_from_the_score():
     match.table[0] = (2, 2)
     found = read(match.data())
     assert (len(found.rallies), [tuple(entry)[1:] for entry in found.sets], found.points_without_rally) == (7, [(2, 2), (3, 0)], 0)
+    # The next point without a rally is a sanction again.
+    match.lines.insert(rally["point"] + 3, line("ap01:03", 1, rally["written"] + 3))
+    match.change(after["point"] + 3, code="*p02:03")
+    match.table[0] = (2, 3)
+    assert read(match.data()).points_without_rally == 1
 
     match = small()
     rally = match.rallies[2]
@@ -343,6 +391,42 @@ def test_points_without_rally_are_counted_from_the_score():
     del match.lines[match.rallies[3]["serve"] + 3]
     found = read(match.data())
     assert [entry.point for entry in found.rallies[:5]] == [1, 2, 3, 3, 1] and found.points_without_rally == 1
+    # Given back later, the point stands for a sanction and not for the rally that was played again.
+    match.lines.insert(match.rallies[3]["point"] + 4, line("*p04:01", 1, 150))
+    match.table[0] = (4, 1)
+    assert read(match.data()).points_without_rally == 2
+
+    # A point key that was hit by mistake and taken back leaves nothing, and neither does the point of a rally that is taken back after it.
+    match = small()
+    last = match.rallies[3]
+    match.lines[last["point"] + 1:last["point"] + 1] = [line("*p04:01", 1, last["written"] + 1), line("*p03:01", 1, last["written"] + 2)]
+    assert read(match.data()).points_without_rally == 0
+    match.lines.insert(last["point"] + 3, line("*p02:01", 1, last["written"] + 3))
+    match.table[0] = (2, 1)
+    assert read(match.data()).points_without_rally == 0
+    match.lines[last["point"] + 3] = line("*p04:01", 1, last["written"] + 3)
+    match.table[0] = (4, 1)
+    assert read(match.data()).points_without_rally == 1
+
+    # A score that was typed wrong and put right with the next rally takes no rally away.
+    match = small()
+    match.change(match.rallies[1]["point"], code="ap02:02")
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (7, 0)
+    # Nor does a rally that is played for a point which goes to the other side: 2-1 becomes 1-2.
+    match = small()
+    match.change(match.rallies[3]["point"], code="ap01:02")
+    match.lines.insert(match.rallies[3]["point"] + 1, line("*p02:02", 1, match.rallies[3]["written"] + 1))
+    match.table[0] = (2, 2)
+    assert read(match.data()).points_without_rally == 1
+    # A rally without a serve line is not in the list of rallies, whatever was taken back before it.
+    match = small()
+    rally, after = match.rallies[2], match.rallies[3]
+    match.lines[after["serve"]] = line("ap01:01", 1, rally["written"] + 1)
+    match.change(after["point"], code="*p02:01")
+    match.table[0] = (2, 1)
+    found = read(match.data())
+    assert (len(found.rallies), found.points_without_rally) == (6, 1)
 
 
 def test_a_doubtful_first_point_of_a_set_leaves_the_set_before_alone():
@@ -471,6 +555,8 @@ def test_an_end_line_of_another_set_and_a_set_that_goes_on_are_named():
     [(25, 20), (20, 25), (25, 17), (19, 25), (12, 15), (15, 11)],  # and after 2-3
     [(25, 20), (25, 18), (25, 17), (15, 12)],              # after 3-0
     [(25, 20), (20, 25), (25, 17), (25, 22), (13, 15)],    # after 3-1
+    # The two short sets do not vote on where the others end.
+    [(25, 20), (24, 26), (26, 24), (24, 26), (15, 10), (15, 11)],
 ])
 def test_sets_of_any_competition_are_possible(scores):
     match = Match(*(sequence(*score) for score in scores))
@@ -693,6 +779,12 @@ def test_a_file_that_places_no_rally_is_refused_with_the_reason():
     match.lines.insert(match.rallies[0]["serve"], line("a05SM-", 1, 38))
     match.change(match.rallies[0]["serve"] + 1, second=40)
     assert problems(match.data()) == ["holds no rally with a place in the video: every serve has no video second or is in doubt"]
+
+
+def test_a_clip_with_one_rally_is_no_file_with_one_second():
+    match = Match("H")
+    found = read(match.data())
+    assert [rally.start_s for rally in found.rallies] == [40]
 
 
 @pytest.mark.parametrize("second", [0, -1, 77])
