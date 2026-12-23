@@ -262,7 +262,8 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
             yield
         finally:
             if start_worker:
-                # First, because it answers the waiting polls.
+                # First, so that the clock settles nothing while the rest stops. Under `python -m app` the waiting polls
+                # have their answers already (__main__.py), because uvicorn comes here only after the open requests.
                 await queue.stop()
             hash_pool.close()
             if start_worker:

@@ -1,11 +1,15 @@
-"""How the server starts: the limit on open files, the key of the invites' codes, and what health says of links."""
+"""How the server starts and stops: the limit on open files, the key of the invites' codes, the phones that wait for
+news at a stop, and what health says of links."""
 import logging
 import os
+import re
 import subprocess
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,7 +17,8 @@ from app import __main__ as command
 from app import links
 from app.jointypes import JoinSettings
 from app.main import create_app
-from tests.helpers import OWNER, create_team, rows, seed_link, serve, user_id_of
+from tests.helpers import OWNER, create_team, rows, seed_link, serve, session_for, sign_in, user_id_of, wait_for
+from tests.test_join_routes import Club
 
 BACKEND = Path(__file__).parent.parent
 
@@ -109,8 +114,42 @@ def test_enough_open_files_leave_the_polls_as_they_are(monkeypatch, started, cap
     assert run.app.state.queue.settings == JoinSettings()
     assert caplog.records == []
     # Loopback only, no line for a request, and a stop that does not wait for the end of every poll.
-    assert run.options == {"host": "127.0.0.1", "port": 8155, "access_log": False, "forwarded_allow_ips": "",
-                           "timeout_graceful_shutdown": 2}
+    assert run.options == {"host": "127.0.0.1", "port": 8155, "http": command.Connection, "access_log": False,
+                           "forwarded_allow_ips": "", "timeout_graceful_shutdown": 2}
+
+
+# --- the stop -----------------------------------------------------------------------------------------------
+
+def test_a_stop_answers_the_phone_that_waits_for_news(tmp_path):
+    """A real server that is told to stop while a poll waits in it. The poll gets the present state as its answer. A stop
+    that waited for the poll would cancel it, and the phone would get an error that no client can read."""
+    storage, said = tmp_path / "storage", tmp_path / "said.txt"
+    storage.mkdir()
+    for username in (OWNER, "test.bir", "test.iki"):
+        session_for(storage, username)
+    with open(said, "wb") as output:
+        # Port 0: the system picks a free one, and the server names it.
+        server = subprocess.Popen([sys.executable, "-m", "app", "--port", "0", "--analyzer", "none"], cwd=BACKEND,
+                                  env={**os.environ, "VOLLEYSTAT_STORAGE": str(storage)}, stdout=output,
+                                  stderr=subprocess.STDOUT)
+    try:
+        address = wait_for(lambda: re.search(r"http://127\.0\.0\.1:\d+", said.read_text()), timeout=30)[0]
+        with httpx.Client(base_url=address, timeout=30, trust_env=False) as client, ThreadPoolExecutor(1) as threads:
+            _holder, second = Club(sign_in(client, storage), storage, None).claims("test.bir", "test.iki")
+            claimed_at = second.stored()["seen_at"]
+            poll = threads.submit(second.caller.get, second.url, params={"view": second.shown["view"], "wait": 15})
+            # The server writes the sign of life of every poll that reached it, so this one waits there now.
+            wait_for(lambda: second.stored()["seen_at"] > claimed_at)
+            server.terminate()
+            answer = poll.result(timeout=30)
+            server.wait(timeout=30)
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+    assert (answer.status_code, answer.headers["content-type"]) == (200, "application/json"), answer.text
+    assert answer.json()["view"] == second.shown["view"]
+    assert "Traceback" not in said.read_text() and "ERROR" not in said.read_text(), said.read_text()
 
 
 # --- the link key -------------------------------------------------------------------------------------------
@@ -175,6 +214,12 @@ def test_a_key_made_beside_live_links_is_a_warning(monkeypatch, tmp_path, caplog
         said = key_warnings(caplog, key)
     assert len(said) == 1 and "codes" in said[0], said
     assert invite["code"] not in said[0] and invite["token"] not in said[0]
+    # Nobody has to renew an invite that is closed.
+    with serve(storage, "none") as client:
+        assert client.delete(f"/v1/teams/{team['id']}/invite").status_code == 204
+    key.unlink()
+    with TestClient(create_app(storage, analyzer="none", start_worker=False)):
+        assert key.is_file() and key_warnings(caplog, key) == said
 
 
 # --- health -------------------------------------------------------------------------------------------------

@@ -212,6 +212,18 @@ def test_of_two_links_closed_at_the_same_moment_the_later_one_is_the_newest(conn
     assert find(connect, key, code=older_code)["token_hash"] == accounts.digest(newer)
 
 
+def test_the_link_that_was_made_last_is_the_newest_although_it_closed_at_an_earlier_time(connect, key):
+    """A pool has one live link at a time, so the last one made is the last one closed. The time of its end can still lie
+    before the end of the one before it: the request that closed it came first and waited, or the clock was set back."""
+    team = make_team(connect)
+    renewed, _code = make_invite(connect, key, team)
+    close(connect, key, renewed, "RENEWED", NOW + 10)
+    last, _code = make_invite(connect, key, team, now=NOW + 10)
+    close(connect, key, last, "CLOSED", NOW + 9)
+    with connect() as db:
+        assert links.newest_of_pool(db, team[1])["token_hash"] == accounts.digest(last)
+
+
 def test_the_link_of_an_open_match_is_found_by_its_pool(connect, key, storage):
     opened = seed_open_match(storage, "test.duzenleyen")
     first = seed_link(storage, opened["pool_id"], now=NOW, closed="CLOSED", key=key)

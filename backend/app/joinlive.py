@@ -687,6 +687,13 @@ class JoinQueue:
         self._ticking.start()
         self._beating = asyncio.create_task(self._run_beat(), name="volleystat-beat")
 
+    def answer_polls(self) -> None:
+        """The server is about to stop: every waiting poll answers with what it has, and a later one does not wait. The
+        clock runs on until stop(), because other requests may still be under way."""
+        if not self._stopping:
+            self._stopping = True
+            self._answer_all()
+
     async def stop(self) -> None:
         """Stop both and answer every waiting poll, so that no phone holds the server up."""
         self._stopping = True

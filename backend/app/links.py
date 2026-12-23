@@ -238,9 +238,14 @@ def live_of_pool(db, pool_id: str):
 
 
 def newest_of_pool(db, pool_id: str):
-    """The live link of the pool, else its newest tombstone, else None."""
+    """The live link of the pool, else the tombstone of the link that was made last, else None.
+
+    A pool has one live link at a time, so the link made last is also the one that closed last. closed_at can say
+    otherwise: it is the arrival of the request that closed the link, which may have waited while a renewal went first,
+    and the clock of the computer can be set back. The rowid grows with every new link.
+    """
     return live_of_pool(db, pool_id) or db.execute(
-        "SELECT * FROM share_links WHERE pool_id=? AND closed_at IS NOT NULL ORDER BY closed_at DESC, rowid DESC LIMIT 1",
+        "SELECT * FROM share_links WHERE rowid=(SELECT MAX(rowid) FROM share_links WHERE pool_id=? AND closed_at IS NOT NULL)",
         (pool_id,)).fetchone()
 
 

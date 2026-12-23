@@ -355,6 +355,23 @@ def test_a_pause_gives_an_offer_its_time_again_after_a_silence_did_and_a_second_
     assert club.views()["can"] == "OFFERED SUBSTITUTE until 76.25"
 
 
+def test_a_pause_that_a_request_notices_before_the_beat_is_a_pause_and_no_second_silence(club):
+    """The process stands still in the middle of a silence. The request that ends both is faster than the beat, so the
+    server learns of the pause only from the distance to its last beat."""
+    an_offer_to_can(club)
+    a_silence(club)
+    club.queue.tick()
+    assert club.views()["can"] == "OFFERED SUBSTITUTE until 16.25"
+    for _ in range(25):
+        club.clock.advance(0.25)
+        club.queue.beat()
+    assert club.queue.moment().silent
+    club.clock.advance(60)
+    club.queue.arrive(None, None)
+    club.queue.tick()
+    assert club.views()["can"] == "OFFERED SUBSTITUTE until 82.5"
+
+
 def test_the_next_person_gets_new_time_from_a_silence_although_the_one_before_had_it(club):
     """The rule counts for each offer: Deniz's offer is another one than Can's."""
     an_offer_to_can(club)
@@ -372,12 +389,15 @@ def test_the_next_person_gets_new_time_from_a_silence_although_the_one_before_ha
     assert club.views()["deniz"] == "OFFERED SUBSTITUTE until 33.5"
 
 
-def test_a_recovery_that_failed_is_done_again_as_what_it_was(club, monkeypatch):
-    """The second silence renews nothing, and it stays the second one when the database refuses its first recovery."""
+@pytest.mark.parametrize("silences", [1, 2])
+def test_a_recovery_that_failed_is_done_again_as_what_it_was(club, monkeypatch, silences):
+    """The database refuses the first recovery after a silence. The first silence still gives the offer its ten seconds,
+    and the second one still gives nothing more."""
     an_offer_to_can(club)
     a_silence(club)
-    club.queue.tick()
-    a_silence(club)
+    if silences == 2:
+        club.queue.tick()
+        a_silence(club)
     original = seats.recover
 
     def refused(*_arguments):

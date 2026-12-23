@@ -996,6 +996,24 @@ def test_a_step_of_the_beat_that_fails_does_not_end_it(make_world, monkeypatch, 
     assert "A step of the beat failed" in caplog.text
 
 
+def test_the_polls_can_go_before_the_stop_and_none_waits_after_them(world):
+    """uvicorn waits for the open requests before it lets the queue stop. The clock still runs in between."""
+    pool_id = world.pool(attempt("a1"))
+
+    async def scene():
+        await world.queue.start()
+        [task] = await asleep(world, world.watch(pool_id, "a1"))
+        world.queue.answer_polls()
+        present = (world.queue.known(pool_id), False)
+        assert await asyncio.wait_for(task, 5) == present
+        # Its request was in the server already and came to the wait only now.
+        assert await asyncio.wait_for(world.watch(pool_id, "a1"), 5) == present
+        assert world.queue._ticking.is_alive() and not world.queue._beating.done()
+        await world.queue.stop()
+
+    asyncio.run(asyncio.wait_for(scene(), 20))
+
+
 def test_stop_answers_every_waiting_poll(world):
     pools = [world.pool(attempt("a1")), world.pool(attempt("a2"))]
 

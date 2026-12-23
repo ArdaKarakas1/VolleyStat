@@ -12,6 +12,7 @@ import logging
 import sys
 
 import uvicorn
+from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
 from .analyzers import REGISTRY, AnalyzerNotAvailable
 from .jointypes import JoinSettings
@@ -59,6 +60,21 @@ def join_settings() -> JoinSettings:
     return JoinSettings(polls_per_server=polls)
 
 
+class Connection(AutoHTTPProtocol):
+    """A connection of uvicorn. When the server stops, it lets the waiting polls go.
+
+    uvicorn ends the lifespan only after the open requests: it waits for them, and in the end it cancels them. The queue
+    stops in the lifespan. That is too late for a poll, whose phone would get a plain-text 500 for a normal stop. What
+    comes first is a word to every connection, and each waiting poll holds one.
+    """
+
+    def shutdown(self) -> None:
+        super().shutdown()
+        # The polls wake only after uvicorn told every connection. So each one closes with its answer, and no phone sends
+        # its next poll to a server that stops.
+        self.config.app.state.queue.answer_polls()
+
+
 def refuse(error: Exception) -> None:
     """End the start with one line instead of a traceback."""
     print(error, file=sys.stderr)
@@ -86,8 +102,8 @@ def main() -> None:
         app.state.link_key.load()
     except (StorageInUse, LinkKeyRefused) as error:
         refuse(error)
-    # A stop waits this many seconds for the requests that still run. A poll alone may wait 15 seconds for news.
-    uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False, forwarded_allow_ips="",
+    # A stop waits this many seconds for the requests that still run. The polls do not count: Connection ends them.
+    uvicorn.run(app, host="127.0.0.1", port=args.port, http=Connection, access_log=False, forwarded_allow_ips="",
                 timeout_graceful_shutdown=2)
 
 

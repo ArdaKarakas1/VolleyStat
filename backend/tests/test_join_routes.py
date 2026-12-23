@@ -12,7 +12,8 @@ import json
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
+from datetime import timedelta
 
 import pytest
 
@@ -87,11 +88,16 @@ class Joiner:
         return next(row for row in join_rows(self.club.storage, self.club.pool_id) if row["id"] == self.id)
 
 
-class SlowPost:
-    """A POST whose headers are in the server while its body is still on the way, until finish() sends it."""
+class SlowRequest:
+    """A request whose headers are in the server while its body is still on the way, until finish() sends it."""
 
-    def __init__(self, client, path, body, headers):
-        self.client, self.path, self.body = client, path, json.dumps(body).encode()
+    # The sender goes away after so many seconds. A test that fails before finish(), or a server that waits for a body
+    # without end, then ends as a failed test. Without this the client of the test would wait for the request for ever.
+    PATIENCE = 8
+
+    def __init__(self, client, path, body, headers, method="POST"):
+        self.client, self.path, self.method = client, path, method
+        self.body = b"" if body is None else json.dumps(body).encode()
         self.headers = {**headers, "Content-Type": "application/json", "Content-Length": str(len(self.body))}
         self.arrived, self.sent = threading.Event(), []
         self.answer = self.client.portal.start_task_soon(self._ask)
@@ -103,27 +109,40 @@ class SlowPost:
         async def receive():
             # Called for the body, so the request has its stamp.
             self.arrived.set()
-            await self.rest.wait()
-            return {"type": "http.request", "body": self.body, "more_body": False}
+            with suppress(TimeoutError):
+                async with asyncio.timeout(self.PATIENCE):
+                    await self.rest.wait()
+                    return {"type": "http.request", "body": self.body, "more_body": False}
+            return {"type": "http.disconnect"}
 
         async def send(message):
             self.sent.append(message)
 
         headers = [(name.lower().encode(), value.encode()) for name, value in self.headers.items()]
-        await self.client.app({"type": "http", "method": "POST", "path": self.path, "raw_path": self.path.encode(),
+        await self.client.app({"type": "http", "method": self.method, "path": self.path, "raw_path": self.path.encode(),
                                "headers": headers, "query_string": b"", "http_version": "1.1", "scheme": "http"},
                               receive, send)
 
-    def finish(self, send_body=True) -> tuple[int, dict]:
-        """The answer: its status and its body. Without `send_body` the rest never comes."""
+    def finish(self, send_body=True) -> tuple[int, dict | None]:
+        """The answer: its status and its body, None for an empty one. Without `send_body` the rest never comes."""
         if send_body:
             self.client.portal.call(self.rest.set)
-        self.answer.result(timeout=10)
-        return self.sent[0]["status"], json.loads(self.sent[1]["body"])
+        self.answer.result(timeout=2 * self.PATIENCE)
+        assert self.sent, "the server gave no answer before the sender went away"
+        return self.sent[0]["status"], json.loads(self.sent[1]["body"] or b"null")
 
 
-def slow_decision(joiner, decision) -> SlowPost:
-    return SlowPost(joiner.club.client, f"{joiner.url}/decision", {"decision": decision}, joiner.caller.headers)
+def slow_decision(joiner, decision) -> SlowRequest:
+    return SlowRequest(joiner.club.client, f"{joiner.url}/decision", {"decision": decision}, joiner.caller.headers)
+
+
+def another_phone(club, username, **lasts) -> As:
+    """The same person on a second device: another session of the account, for 180 days unless `lasts` says less."""
+    token, moment = new_id(), accounts.now()
+    execute(club.storage, "INSERT INTO sessions(token_hash, user_id, created_at, last_used_at, expires_at) VALUES(?,?,?,?,?)",
+            accounts.digest(token), user_id_of(club.storage, username), accounts.iso(moment), accounts.iso(moment),
+            accounts.iso(moment + (timedelta(**lasts) if lasts else accounts.SESSION_MAX)))
+    return As(club.client, bearer(token))
 
 
 @pytest.fixture
@@ -214,17 +233,15 @@ def test_a_seat_that_is_given_back_goes_to_the_next_person(club, waiting):
 
 def test_a_second_phone_gets_the_same_attempt_and_learns_who_decided(club, storage):
     [holder] = club.claims("test.bir")
-    token = "a-second-phone-of-the-same-person"
-    moment = accounts.iso(accounts.now())
-    execute(storage, "INSERT INTO sessions(token_hash, user_id, created_at, last_used_at, expires_at) VALUES(?,?,?,?,?)",
-            accounts.digest(token), user_id_of(storage, "test.bir"), moment, moment,
-            accounts.iso(accounts.now() + accounts.SESSION_MAX))
-    tablet = As(club.client, bearer(token))
+    tablet = another_phone(club, "test.bir")
     again = claim(tablet, club.token)
     assert again.status_code == 200 and again.json()["id"] == holder.id, again.text
     assert holder.decide("ACCEPT").json()["outcome"]["decidedHere"] is True
     assert tablet.get(holder.url).json()["outcome"]["decidedHere"] is False
     assert len(join_rows(storage, club.pool_id)) == 1
+    # Of the phone's session the attempt keeps the start of the digest and never all of it.
+    short = accounts.digest(session_for(storage, "test.bir"))[:16]
+    assert (holder.stored()["opened_session"], holder.stored()["decided_session"]) == (short, short)
 
 
 @pytest.mark.parametrize("state", ["WAITING", "OFFERED", "HOLDING"])
@@ -370,7 +387,10 @@ def test_resolve_says_what_a_claim_would_meet(club):
         return club.person(username).post("/v1/links/resolve", json={"token": club.token}).json()
 
     assert resolved("test.dort")["availability"] == "OPEN"
-    holder, second, third = club.claims("test.bir", "test.iki", "test.uc")
+    club.claims("test.bir")
+    # Nobody waits yet. A claim would wait all the same, for the decision about the only free seat.
+    assert resolved("test.dort")["availability"] == "QUEUE"
+    _second, third = club.claims("test.iki", "test.uc")
     shown = resolved("test.dort")
     assert (shown["availability"], shown["seats"]["starter"]["deciding"]) == ("QUEUE", 1)
     assert resolved("test.uc")["me"] == {"member": False, "blocked": False, "attempt": {"id": third.id, "state": "WAITING"}}
@@ -490,17 +510,56 @@ def test_an_accept_that_came_before_the_renewal_still_joins(club):
     assert (status, answer["state"]) == (200, "JOINED")
 
 
-def test_an_accept_that_came_after_the_renewal_does_not_join(club):
-    """The renewal counts from its arrival too, although the ACCEPT is in the server before the new invite is made."""
+def slow_invite(club, method) -> SlowRequest:
+    """The captain renews the invite (POST) or closes it (DELETE), and the rest of the request is still on its way."""
+    return SlowRequest(club.client, f"/v1/teams/{club.id}/invite", None, bearer(session_for(club.storage)), method)
+
+
+@pytest.mark.parametrize("method, done, reason", [("POST", 201, "LINK_RENEWED"), ("DELETE", 204, "LINK_CLOSED")])
+def test_an_accept_that_came_after_the_end_of_the_invite_does_not_join(club, method, done, reason):
+    """The captain's request counts from its arrival too, although the ACCEPT is in the server before it is done."""
     [holder] = club.claims("test.bir")
-    renewal = SlowPost(club.client, f"/v1/teams/{club.id}/invite", {}, bearer(session_for(club.storage)))
+    ends = slow_invite(club, method)
     club.clock.advance(1)
     decision = slow_decision(holder, "ACCEPT")
     club.clock.advance(1)
-    assert renewal.finish()[0] == 201
+    assert ends.finish()[0] == done
     status, answer = decision.finish()
     assert (status, answer["error"]["code"], answer["error"]["details"]) == (409, "ATTEMPT_CLOSED", {
-        "state": "CLOSED", "reason": "LINK_RENEWED", "lateAccept": False, "acceptArrivedInTime": False})
+        "state": "CLOSED", "reason": reason, "lateAccept": False, "acceptArrivedInTime": False})
+
+
+def test_the_captain_reads_why_the_last_invite_closed_although_it_closed_at_an_earlier_time(club):
+    """The captain closes the invite and renews it at almost the same moment. The renewal comes second and is done
+    first, so the other request closes the new invite, at a time before the old one ended."""
+    closes = slow_invite(club, "DELETE")
+    club.clock.advance(0.05)
+    new = invite_of(club.client, club.id)
+    assert closes.finish() == (204, None)
+    everybody = club.person("test.bir").post("/v1/links/resolve", json={"token": new["token"]})
+    assert refusal(everybody)[2]["reason"] == "CLOSED"
+    assert club.captain.get(f"/v1/teams/{club.id}/invite").json()["closedReason"] == "CLOSED"
+    assert club.live().json()["invite"]["closedReason"] == "CLOSED"
+
+
+def test_an_accept_that_came_in_time_joins_although_the_seats_change_before_it_is_done(club):
+    [holder] = club.claims("test.bir")
+    club.clock.advance(11.9)
+    decision = slow_decision(holder, "ACCEPT")
+    club.clock.advance(0.5)
+    # The ten seconds and the two after them are over when this settles the pool.
+    assert club.captain.put(f"/v1/teams/{club.id}/seats", json={"substituteSeats": 1}).status_code == 200
+    status, answer = decision.finish()
+    assert (status, answer.get("state")) == (200, "JOINED"), answer
+
+
+def test_a_claim_is_stored_with_the_time_it_reached_the_server(club):
+    came = club.clock.time()
+    late = SlowRequest(club.client, "/v1/join-attempts", {"link": {"token": club.token}}, club.person("test.bir").headers)
+    club.clock.advance(3)
+    assert late.finish()[0] == 201
+    [stored] = join_rows(club.storage, club.pool_id)
+    assert (stored["arrived_at"], stored["hold_started_at"]) == (came, came + 3)
 
 
 def test_an_invite_that_could_not_be_stored_takes_no_place_of_the_limit(club, monkeypatch):
@@ -579,6 +638,68 @@ def test_a_session_that_ended_during_the_wait_gets_no_answer(club, waiting):
     holder.decide("REJECT")
     for poll in polls:
         refused_as(poll.result(), 401, "AUTH_REQUIRED")
+
+
+def test_two_phones_of_one_person_wait_side_by_side(club, waiting):
+    """A new poll ends an older one of the same phone only. Two phones that woke each other would ask without a pause."""
+    _holder, second = club.claims("test.bir", "test.iki")
+    polls = [waiting(phone.get, second.url, params={"view": second.shown["view"], "wait": 15})
+             for phone in (second.caller, another_phone(club, "test.iki"))]
+    assert second.caller.delete(second.url).status_code == 204
+    # Neither of them answered before there was something to tell.
+    assert [poll.result(timeout=10).json()["state"] for poll in polls] == ["LEFT", "LEFT"]
+
+
+def test_the_waiting_polls_of_an_account_count_together(served, storage, fake_clock, waiting):
+    """One person with an open attempt in three teams, on two phones. The limit is four polls for the person and not
+    for each attempt."""
+    attempts = [Club(served, storage, fake_clock).claims("test.bir")[0] for _ in range(3)]
+    phones = [attempts[0].caller, another_phone(attempts[0].club, "test.bir")]
+    polls = [waiting(phone.get, attempt.url, params={"view": attempt.shown["view"], "wait": 15})
+             for attempt in attempts[:2] for phone in phones]
+    fifth = phones[0].get(attempts[2].url, params={"view": attempts[2].shown["view"], "wait": 1}).json()
+    assert (fifth.get("pollLimited"), fifth["state"]) == (True, "HOLDING")
+    for attempt in attempts[:2]:
+        assert attempt.decide("REJECT").status_code == 200
+    assert [poll.result(timeout=10).json()["state"] for poll in polls] == ["REJECTED"] * 4
+
+
+def test_a_poll_whose_team_is_deleted_learns_that_it_is_gone(club, waiting):
+    [holder] = club.claims("test.bir")
+    polls = [waiting(holder.caller.get, holder.url, params={"view": holder.shown["view"], "wait": 15}),
+             waiting(club.live, view=club.live().json()["view"], wait=15)]
+    with club.queue.connect(write=True) as db:
+        db.execute("DELETE FROM teams WHERE id=?", (club.id,))
+        club.queue.gone(db, club.pool_id)
+    assert [refusal(poll.result(timeout=10)) for poll in polls] == [
+        (404, "ATTEMPT_NOT_FOUND", {}), (404, "TEAM_NOT_FOUND", {})]
+
+
+def test_a_poll_trusts_no_session_beyond_its_end(club):
+    """The server remembers the session of a poll for a minute. This one ends before that minute does."""
+    [holder] = club.claims("test.bir")
+    phone = another_phone(club, "test.bir", seconds=30)
+    assert phone.get(holder.url).status_code == 200
+    club.clock.advance(29)
+    assert phone.get(holder.url).status_code == 200
+    club.clock.advance(1)
+    refused_as(phone.get(holder.url), 401, "AUTH_REQUIRED")
+
+
+def test_a_session_that_ends_while_a_poll_reads_it_is_not_remembered(club, monkeypatch):
+    [holder] = club.claims("test.bir")
+    phone = another_phone(club, "test.bir")
+    read = accounts.signed_in
+
+    def ends_after_the_read(*arguments):
+        user = read(*arguments)
+        execute(club.storage, "DELETE FROM sessions WHERE token_hash=?", arguments[1])
+        club.queue.sessions.evict(arguments[1])
+        return user
+
+    monkeypatch.setattr(accounts, "signed_in", ends_after_the_read)
+    # The poll looks for the session once more before it answers. The first read left nothing behind that says yes.
+    refused_as(phone.get(holder.url), 401, "AUTH_REQUIRED")
 
 
 def test_a_captain_who_handed_the_team_over_gets_no_live_view(club, waiting):
@@ -884,6 +1005,22 @@ def test_a_made_up_session_takes_no_place_among_the_writers(club, monkeypatch):
     assert writes == []
     holder.poll()
     assert holder.ack().status_code == 200 and len(writes) == 1
+
+
+# --- the threads of the server ------------------------------------------------------------------------------
+
+def test_a_running_server_gives_the_seat_on_without_any_request(storage):
+    """Every other test here takes the steps of the clock itself. This one starts the server as it runs: when a hold
+    ends, nobody sends a request, and the person behind it gets the seat from the server's own clock."""
+    with serve(storage, "none", start_worker=True) as client:
+        holder, second = Club(client, storage, None).claims("test.bir", "test.iki")
+        assert second.shown["state"] == "WAITING"
+        # The time of the hold is over, without a wait of twelve seconds.
+        execute(storage, "UPDATE join_attempts SET expires_at=1, grace_until=1, due_at=1 WHERE id=?", holder.id)
+        assert second.poll(view=second.shown["view"], wait=15)["state"] == "OFFERED"
+        assert (holder.stored()["state"], holder.stored()["reason"]) == ("EXPIRED", "NO_DECISION")
+        # The beat runs beside the clock: a pause of this server would be noticed.
+        assert client.app.state.queue._beat is not None
 
 
 # --- a new start of the server ------------------------------------------------------------------------------
