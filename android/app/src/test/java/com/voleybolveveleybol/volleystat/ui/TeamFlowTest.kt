@@ -338,7 +338,7 @@ class TeamFlowTest {
     }
 
     /**
-     * [tap] sends the call [route], and the phone changes to its dark theme, another text size or another language while the
+     * [tap] sends the call [route], and the phone changes to another text size or another language while the
      * server works on it: Android builds the activity anew, and the view model with its call lives on. The server then
      * answers with [answer].
      */
@@ -356,7 +356,7 @@ class TeamFlowTest {
     }
 
     /**
-     * AP-2 of the last B4 check: the phone turns dark while Takım Kur waits. The answer reaches the activity that is on the
+     * AP-2 of the last B4 check: the phone changes its text size while Takım Kur waits. The answer reaches the activity that is on the
      * screen now, which opens the new team; the app sends no second creation.
      */
     @Test fun aRebuildDuringTakimKurStillEndsOnTheNewTeam() {

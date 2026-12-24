@@ -84,6 +84,8 @@ class RallyListFlowTest {
     @Volatile private var holdRules: java.util.concurrent.CountDownLatch? = null
     /** The server refuses the next rule change, as a server that failed while saving it would. */
     @Volatile private var refuseRules = false
+    /** The server refuses the next confirmation with this code: somebody took the answer of rally 2 back meanwhile. */
+    @Volatile private var refuseConfirmation: String? = null
     /** While this is set, the server holds back its answer to a winner decision, as a slow network would. */
     @Volatile private var holdDecision: java.util.concurrent.CountDownLatch? = null
     /** The next read of the cards fails, as it does when the connection drops for a moment. */
@@ -193,7 +195,14 @@ class RallyListFlowTest {
                                 ok(JSONObject().put("id", "server-1"))
                             }
                         }
-                        "POST /analyses/j1/rally-list/confirm" -> {
+                        "POST /analyses/j1/rally-list/confirm" -> refuseConfirmation?.let { code ->
+                            refuseConfirmation = null
+                            winners = winners.toMutableList().also { it[1] = null }
+                            version++
+                            MockResponse().setResponseCode(409).setHeader("Content-Type", "application/json").setBody(
+                                JSONObject().put("error", JSONObject().put("code", code).put("message", code).put("details", JSONObject())).toString()
+                            )
+                        } ?: run {
                             confirmed = true
                             ok(JSONObject().put("job", job()).put("reportRevision", 9))
                         }
@@ -297,6 +306,40 @@ class RallyListFlowTest {
         // The report comes back where the user left it, scrolled down to the button of the list.
         app.onNodeWithText("0 - 0").performScrollTo().assertIsDisplayed()
         assertTrue(app.onAllNodesWithText(text(R.string.report_may_miss)).fetchSemanticsNodes().isEmpty())
+    }
+
+    /** The reason of a refusal belongs to the visit of the list it came in. The user who did what it asks for does not read it again. */
+    private fun theRefusalIsGoneAfterTheAnswer(code: String, reason: Int) {
+        openTheRallyList()
+        refuseConfirmation = code
+        tap(R.string.action_check_score)
+        tap(R.string.score_check_yes)
+        waitFor(text(reason))
+
+        // The list of now has one rally without a winner. The user answers it and comes back.
+        app.onNodeWithText(text(R.string.action_go_review)).performScrollTo().performClick()
+        waitFor(text(R.string.review_position, 2, 3))
+        app.onNodeWithText(AWAY_TEAM).performClick()
+        idleUntil("the decision") { winners[1] != null && app.onAllNodesWithText(text(R.string.review_position, 2, 3)).fetchSemanticsNodes().isEmpty() }
+        back()
+        waitFor(text(R.string.action_check_score))
+        assertTrue("the list still gives the old reason", app.onAllNodesWithText(text(reason)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun aConfirmationRefusedForAnOpenRallyIsNotRefusedAnyMoreOnceTheUserAnsweredIt() = theRefusalIsGoneAfterTheAnswer("LIST_NOT_READY", R.string.correction_not_ready)
+
+    @Test fun aConfirmationRefusedForAnOldListIsNotRefusedAnyMoreAfterTheReview() = theRefusalIsGoneAfterTheAnswer("RALLY_LIST_STALE", R.string.rallies_confirm_stale)
+
+    /** The mark of the applied confirmation names the list. It closes no editor that opens later. */
+    @Test fun anEditorOpenedFromAConfirmedListStaysOpen() {
+        openTheRallyList()
+        tap(R.string.action_check_score)
+        tap(R.string.score_check_yes)
+        waitFor(text(R.string.rallies_confirmed))
+        app.onNodeWithText("00:15 · 9 sn").performClick()
+        waitFor(text(R.string.action_end_here))
+        app.waitForIdle()
+        app.onNodeWithText(text(R.string.action_end_here)).assertIsDisplayed()
     }
 
     @Test fun theAnswerOfARallyIsReachedFromTheListThroughItsEditor() {

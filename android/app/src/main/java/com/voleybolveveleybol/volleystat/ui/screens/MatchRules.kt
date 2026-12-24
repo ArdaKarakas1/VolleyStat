@@ -101,7 +101,7 @@ fun MatchRulesScreen(
     BackHandler(enabled = sending) {}
     FlowScaffold(
         title = stringResource(R.string.rule_title), onBack = onBack, backEnabled = !sending,
-        actions = {
+        notices = {
             when {
                 // While the rule is on its way, that is the one thing the screen has to say.
                 sending -> ProgressLine(R.string.rule_sending)
@@ -121,6 +121,8 @@ fun MatchRulesScreen(
                 // Until Save the server counts with the rule it has, so a choice not saved yet is said as a condition.
                 else -> Notice(if (selection == current) ruleCounting(selection) else ruleCountingIfSaved(selection), Tone.NEUTRAL)
             }
+        },
+        actions = {
             PrimaryButton(stringResource(R.string.action_save_rule), { onSave(selection) }, enabled = selection != current && !sending)
         },
     ) {

@@ -40,8 +40,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -136,7 +138,7 @@ private fun TimerChip(ui: RecordUi) {
 
 @Composable
 private fun RecordMessages(ui: RecordUi, portrait: Boolean, modifier: Modifier = Modifier) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (ui.cameraUnavailable) Notice(stringResource(R.string.record_no_camera), Tone.NEGATIVE)
         if (ui.failed) Notice(stringResource(R.string.record_error), Tone.CAUTION)
         if (ui.freeBytes != null && ui.freeBytes < LOW_SPACE_BYTES) Notice(stringResource(R.string.record_low_space), Tone.CAUTION)
@@ -221,8 +223,11 @@ fun RecordOverlay(
                     Spacer(Modifier.weight(1f))
                     Spacer(Modifier.size(56.dp))
                 }
-                guides(Modifier.weight(1f).fillMaxWidth())
-                RecordMessages(ui, portrait = true, modifier = Modifier.fillMaxWidth())
+                // The buttons get their room first. The messages share what is left with the brackets and scroll in it.
+                Column(Modifier.weight(1f).fillMaxWidth()) {
+                    guides(Modifier.weight(1f).fillMaxWidth())
+                    RecordMessages(ui, portrait = true, modifier = Modifier.fillMaxWidth())
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                     pause()
