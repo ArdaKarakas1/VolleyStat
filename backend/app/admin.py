@@ -10,6 +10,8 @@ legacy --assign USERNAME --all
                          with a single account
 legacy --delete [--match ID]...
                          delete those matches with their uploads, videos, analyses and bytes
+storage --top [N]        list the N accounts (10 without a number) that keep the most personal video,
+                         and what all accounts keep together; it changes nothing
 
 The commands work on the storage folder of the server (VOLLEYSTAT_STORAGE, or backend/storage).
 They may run while the server runs.
@@ -21,7 +23,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import accounts, deletion, sweep
+from . import accounts, deletion, quotas, sweep
 from .db import connector, empty_write_ahead_log, migrate
 
 
@@ -118,6 +120,39 @@ def legacy_delete(db_path: Path, storage: Path, wanted: list[str] | None) -> int
     return 0
 
 
+def _gib(size: int) -> str:
+    """The size with two decimals and a Turkish comma."""
+    return f"{size / quotas.GIB:.2f}".replace(".", ",") + " GiB"
+
+
+def storage_top(db_path: Path, most: int) -> int:
+    """List the accounts with the most personal video, as the quota counts it (quotas.personal_used): the videos
+    at the size their uploads declared, and an unfinished upload at its whole size."""
+    marks = ",".join("?" * len(quotas.COUNTED))
+    with connector(db_path)() as db:
+        found = db.execute(
+            "SELECT o.username, o.signup_via, SUM(u.expected_size) AS bytes"
+            " FROM uploads u JOIN matches m ON m.id = u.match_id JOIN users o ON o.id = m.owner_user_id"
+            f" WHERE m.status = 'PERSONAL' AND u.status IN ({marks})"
+            " GROUP BY o.id ORDER BY bytes DESC, o.username", quotas.COUNTED).fetchall()
+    if not found:
+        print("Hiçbir hesap kişisel video tutmuyor.")
+        return 0
+    print("  ".join(("Kullanıcı adı", "Kayıt yolu", "Kullanılan", "Sınır")))
+    for row in found[:most]:
+        limit, _unfinished = quotas.personal_quota(row["signup_via"])
+        print("  ".join((row["username"], row["signup_via"], _gib(row["bytes"]), f"{limit // quotas.GIB} GiB")))
+    print(f"Sunucu {len(found)} hesabın kişisel videoları için {_gib(sum(row['bytes'] for row in found))} ayırdı."
+          f" Havuzun sınırı {quotas.PERSONAL_POOL // quotas.GIB} GiB.")
+    return 0
+
+
+def _count(text: str) -> int:
+    if not (text.isascii() and text.isdigit() and int(text) > 0):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of 1 or more")
+    return int(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.admin", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -134,6 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     legacy.add_argument("--match", metavar="ID", action="append", help="Act on this match only (repeatable)")
     legacy.add_argument("--all", action="store_true",
                         help="With --assign: every match that belongs to no account (a server with one account only)")
+    disk = commands.add_parser("storage", help="List the accounts that keep the most personal video")
+    disk.add_argument("--top", metavar="N", type=_count, nargs="?", const=10, required=True,
+                      help="How many accounts to list (10 without a number)")
     args = parser.parse_args(argv)
     if args.command == "legacy":
         if args.list and args.match:
@@ -145,6 +183,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.all and args.match:
             legacy.error("--all can not be used with --match")
     storage = (args.storage or default_storage()).resolve()
+    if args.command == "storage":
+        # A mistyped folder must not become an empty server that says nobody keeps a video.
+        db_path = storage / "volleystat.sqlite3"
+        if not db_path.is_file():
+            print(f"The folder {storage} holds no VolleyStat database.", file=sys.stderr)
+            return 1
+        # Storage of an earlier server gets its new tables here, as the next start of the server would give them.
+        migrate(db_path)
+        return storage_top(db_path, args.top)
     storage.mkdir(parents=True, exist_ok=True, mode=0o700)
     db_path = storage / "volleystat.sqlite3"
     if args.command == "signup-code":

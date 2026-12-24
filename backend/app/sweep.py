@@ -1,10 +1,17 @@
-"""The minute sweep: a background thread that closes what nobody finished (design 6.5, 8.7).
+"""The minute sweep: a background thread that closes what nobody finished and deletes what nobody needs any more.
 
-B3 has one step: an unfinished upload that took no chunk for a day of server uptime is aborted and its
-bytes are deleted, and so is a verification that started a day of server uptime ago and never ended.
+It has three steps. The first one closes uploads: an unfinished upload that took no chunk for a day of
+server uptime is aborted and its bytes are deleted, and so is a verification that started a day of server
+uptime ago and never ended.
 Only the time this server runs counts: a phone can not send a chunk to a server that is off, and the
 owner's computer, which is the server, is switched off every night. It may also sleep instead: the
 process then keeps running, but no pass comes until the computer wakes, and no phone can reach it.
+
+The other two steps delete the traces of joining: an attempt goes a day after it ended (seats.sweep), a link 30
+days after it ended, and the note of a sign-up through a link after seven days (links.sweep). Their ages count by
+the time of day, also while the server was off. A time of day that jumps forward deletes them early; it never
+touches an open attempt or a live link. Nobody waits for these deletions, so the pass itself empties the
+write-ahead log after them.
 
 The server counts its uptime itself and never reads the wall clock for it. server_clock.uptime holds the
 seconds this server has run, summed over its life. The sweeper keeps in memory the uptime it wrote last and
@@ -13,7 +20,7 @@ since that write, when they are at most MAX_PASS_GAP_SECONDS, and that value alo
 such a gap means the computer slept (on a computer whose monotonic clock counts a sleep) or the process
 stalled, and it counts as no uptime. Every pass and the stop write the uptime now. A start reads the stored
 uptime and takes a fresh monotonic reading, so the time the server was off adds nothing. A wall clock that
-is wrong, jumps or resets at every boot changes nothing.
+is wrong, jumps or resets at every boot changes nothing about an upload.
 
 Every touch carries the uptime of its moment: initiate, the repeated start of the same upload, every
 stored chunk and every reopen of an upload (bytes lost on the disk, a checksum mismatch, a verification
@@ -57,8 +64,7 @@ phone could resume it, and app 0.9 starts an upload the server closed again from
 upload written by an earlier build of B3 has touched_at but no touched_uptime: db.migrate gives it, and a
 verification without finalize_started_uptime, the stored uptime of the first start of this build, so each
 gets a full day of uptime from there. Such a verification is abandoned at once: server 0.8 wrote no token,
-and the start frees the token of an earlier build. Later slices add their steps (requests, attempts, links,
-open matches) to run_once.
+and the start frees the token of an earlier build.
 """
 from __future__ import annotations
 
@@ -69,6 +75,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import links, seats
+from .db import empty_write_ahead_log
 from .deletion import MediaFiles
 
 log = logging.getLogger(__name__)
@@ -133,7 +141,11 @@ class Sweeper:
         self._reading = 0.0
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
-        self._steps: tuple[tuple[str, Callable[[], int]], ...] = (("uploads", self.abort_idle_uploads),)
+        # What each step counts, and the step. It returns one number for each of its names.
+        self._steps: tuple[tuple[tuple[str, ...], Callable[[], tuple[int, ...]]], ...] = (
+            (("uploads",), lambda: (self.abort_idle_uploads(),)),
+            (("attempts",), self.delete_ended_attempts),
+            (("links", "signups"), self.delete_ended_links))
         # Every verification token of this run starts with this mark (token()), so that a start, early or late,
         # frees only the verifications that earlier processes left.
         self._mark = secrets.token_hex(8) + "."
@@ -229,19 +241,25 @@ class Sweeper:
 
     def run_once(self) -> dict[str, int]:
         """Write the uptime, then run every step once, each in its own write transaction. A step that fails
-        is logged and the next one still runs. Returns how many rows each step closed; a step that failed
-        is missing. A pass that could not write the uptime runs no step and returns {}."""
+        is logged and the next one still runs. Returns how many rows each step closed or deleted; a step that
+        failed is missing. A pass that could not write the uptime runs no step and returns {}."""
         try:
             self.mark_alive()
         except Exception:
             log.exception("The sweep could not write its uptime; this pass closes nothing")
             return {}
         closed: dict[str, int] = {}
-        for name, step in self._steps:
+        for names, step in self._steps:
             try:
-                closed[name] = step()
+                closed.update(zip(names, step()))
             except Exception:
-                log.exception("The sweep step %s failed", name)
+                log.exception("The sweep step %s failed", " and ".join(names))
+        # An aborted upload keeps its row, so only the other steps leave deleted rows behind in the log.
+        if self._db_path is not None and any(closed.get(name) for name in ("attempts", "links", "signups")):
+            try:
+                empty_write_ahead_log(self._db_path)
+            except Exception:
+                log.exception("The sweep could not empty the write-ahead log")
         return closed
 
     def abort_idle_uploads(self) -> int:
@@ -257,3 +275,13 @@ class Sweeper:
                 self._files.old_part(row["id"]).unlink(missing_ok=True)
                 aborted += 1
         return aborted
+
+    def delete_ended_attempts(self) -> tuple[int]:
+        """Delete the attempts that ended a day ago."""
+        with self._connect(write=True) as db:
+            return (seats.sweep(db, self._clock.time()),)
+
+    def delete_ended_links(self) -> tuple[int, int]:
+        """Delete the links that ended 30 days ago and the sign-ups that no limit counts any more."""
+        with self._connect(write=True) as db:
+            return links.sweep(db, self._clock.time())

@@ -12,9 +12,9 @@ import pytest
 from app import admin, deletion, sweep
 from app.quotas import GIB
 from tests.helpers import (
-    JOIN_TABLES, OWNER, STRANGER, ScriptedAnalyzer, card_of, create_team, decide, drop_join_tables, forget_sessions,
-    ready_video, request_job, rows, run_pending, seed_link, seed_member, seed_open_match, serve, session_for, user_id_of,
-    wait_for,
+    JOIN_TABLES, OWNER, STRANGER, ScriptedAnalyzer, card_of, create_team, decide, drop_join_tables, execute,
+    forget_sessions, ready_video, request_job, rows, run_pending, seed_link, seed_member, seed_open_match, serve,
+    session_for, user_id_of, wait_for,
 )
 from tests.test_api import create_match, create_upload, set_upload
 
@@ -254,6 +254,8 @@ def test_storage_of_b4_opens_with_the_join_tables_and_keeps_every_row(storage):
         match_id = create_match(client)
     with database(storage) as db, db:
         drop_join_tables(db)
+        # Server 0.10 had the counters of the queue and never moved them. The removal above ran on this server.
+        db.execute("UPDATE seat_pools SET queue_seq=0, queue_version=0")
     kept_tables = (*ACCOUNT_TABLES, *TEAM_TABLES, "matches")
 
     def kept():
@@ -298,6 +300,8 @@ def test_links_and_attempts_go_with_their_team_or_match_and_forget_a_deleted_acc
         team, opened = create_team(client), seed_open_match(storage, "test.duzenleyen")
     session_for(storage, "test.yeni")
     creator, joiner = user_id_of(storage), user_id_of(storage, "test.yeni")
+    # A pool has one live link at most, and a new team can come with one. The two links here are the only ones.
+    execute(storage, "DELETE FROM share_links")
     links = {pool_id: seed_link(storage, pool_id, created_by=creator)["token_hash"]
              for pool_id in (team["poolId"], opened["pool_id"])}
 
@@ -508,7 +512,7 @@ def test_storage_of_an_earlier_b3_build_opens_and_its_unfinished_uploads_count_f
         swept = Sweep(client)
         assert rows(storage, "SELECT finalize_token FROM uploads WHERE id IN (?, ?)", taken, left) == [
             {"finalize_token": None}] * 2
-        assert swept.swept.run_once() == {"uploads": 1}
+        assert swept.swept.run_once() == {"uploads": 1, "attempts": 0, "links": 0, "signups": 0}
         assert rows(storage, "SELECT status FROM uploads WHERE id=?", before_accounts) == [{"status": "ABORTED"}]
         assert client.post(f"/v1/uploads/{taken}/complete").status_code == 200
         assert swept.run(DAY - 1) == 0

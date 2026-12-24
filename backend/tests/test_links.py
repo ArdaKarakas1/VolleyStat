@@ -5,19 +5,22 @@ import os
 import re
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
-from app import accounts, links
+from app import accounts, links, sweep
 from app.db import connector, migrate, new_id
-from tests.helpers import rows, seed_link, seed_open_match, session_for, user_id_of
+from app.deletion import MediaFiles
+from tests.helpers import execute, rows, seed_link, seed_open_match, session_for, user_id_of
 from tests.test_match_delete import database_bytes
 
 DAY = 24 * 3600
@@ -338,6 +341,86 @@ def test_a_tombstone_goes_after_30_days_and_then_answers_404(connect, key):
         assert links.sweep(db, NOW + 30 * DAY) == (1, 0)
     assert find(connect, key, token=token) is None and find(connect, key, code=code) is None
     assert find(connect, key, token=kept) is not None
+
+
+def make_sweeper(connect, storage, clock) -> sweep.Sweeper:
+    """The minute sweep over the test's database. It counts no uptime here: only its time of day moves."""
+    sweeper = sweep.Sweeper(connect, MediaFiles(storage), monotonic=lambda: 0.0,
+                            db_path=storage / "volleystat.sqlite3", clock=clock)
+    sweeper.resume()
+    return sweeper
+
+
+def seed_ended(storage, pool_id, person, at) -> dict[str, bytes]:
+    """An attempt that ended, a link that ended and a sign-up, all at `at`, and what each of them wrote to the disk.
+    The account stays, so a sign-up is known by its time alone. It gets a time that no other row has."""
+    attempt, session = new_id(), os.urandom(8).hex()
+    link = seed_link(storage, pool_id, created_by=person, now=at, closed="RENEWED")
+    execute(storage, "INSERT INTO join_attempts(id, pool_id, user_id, link_hash, state, queue_no, arrived_at, seen_at,"
+                     " closed_at, opened_session) VALUES(?,?,?,?,'LEFT',1,?,?,?,?)",
+            attempt, pool_id, person, link["token_hash"], at, at, at, session)
+    signed_up = at + 0.001
+    execute(storage, "INSERT INTO link_signups(creator_id, user_id, at) VALUES(?,?,?)", person, person, signed_up)
+    code_hmac, = rows(storage, "SELECT closed_code_hmac AS digest FROM share_links WHERE token_hash=?", link["token_hash"])
+    return {"attempt": attempt.encode(), "session": session.encode(), "token": link["token_hash"].encode(),
+            "code": code_hmac["digest"].encode(), "signup": struct.pack(">d", signed_up)}
+
+
+def test_the_sweep_leaves_no_byte_of_an_attempt_a_tombstone_or_a_sign_up_row(connect, storage, captain):
+    """An open second connection keeps the write-ahead log, which holds the rows as first written."""
+    _team, pool_id = make_team(connect)
+    clock = SimpleNamespace(time=lambda: at[0])
+    at = [NOW]
+    sweeper = make_sweeper(connect, storage, clock)
+    bystander = sqlite3.connect(storage / "volleystat.sqlite3")
+    try:
+        assert bystander.execute("SELECT COUNT(*) FROM join_attempts").fetchone() == (0,)
+        old = seed_ended(storage, pool_id, captain, NOW + 0.123)
+        kept = seed_ended(storage, pool_id, captain, NOW + 0.123 + 60)
+        for mark in (*old.values(), *kept.values()):
+            assert mark in database_bytes(storage), "the test can not see what it looks for"
+        # Each of the three goes at an age of its own. The one that ended a minute later stays each time.
+        nothing = {"uploads": 0, "attempts": 0, "links": 0, "signups": 0}
+        for days, name, gone in ((1, "attempts", ("attempt", "session")), (7, "signups", ("signup",)),
+                                 (30, "links", ("token", "code"))):
+            at[0] = NOW + days * DAY
+            assert sweeper.run_once() == nothing
+            assert all(old[mark] in database_bytes(storage) for mark in gone)
+            at[0] += 1
+            assert sweeper.run_once() == {**nothing, name: 1}
+            after = database_bytes(storage)
+            assert not [mark for mark in gone if old[mark] in after]
+            assert all(kept[mark] in after for mark in gone)
+            at[0] += 60
+            assert sweeper.run_once() == {**nothing, name: 1}
+            assert not [mark for mark in gone if kept[mark] in database_bytes(storage)]
+        assert rows(storage, "SELECT username FROM users") == [{"username": CAPTAIN}]
+    finally:
+        bystander.close()
+
+
+def test_a_sweep_empties_the_log_once_and_only_after_it_deleted_something(connect, storage, captain, monkeypatch, caplog):
+    _team, pool_id = make_team(connect)
+    clock = SimpleNamespace(time=lambda: NOW + 30 * DAY)
+    sweeper, emptied = make_sweeper(connect, storage, clock), []
+    monkeypatch.setattr(sweep, "empty_write_ahead_log", emptied.append)
+    sweeper.run_once()
+    assert emptied == []
+    seed_ended(storage, pool_id, captain, NOW)
+    assert sweeper.run_once() == {"uploads": 0, "attempts": 1, "links": 1, "signups": 1}
+    assert emptied == [storage / "volleystat.sqlite3"]
+
+    # Neither a log that cannot be emptied nor a step that fails ends the pass, or the thread that runs it.
+    def broken(*_arguments):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    seed_ended(storage, pool_id, captain, NOW)
+    monkeypatch.setattr(sweep, "empty_write_ahead_log", broken)
+    monkeypatch.setattr(links, "sweep", broken)
+    with caplog.at_level(logging.ERROR, logger="app.sweep"):
+        assert sweeper.run_once() == {"uploads": 0, "attempts": 1}
+    assert [record.getMessage() for record in caplog.records] == [
+        "The sweep step links and signups failed", "The sweep could not empty the write-ahead log"]
 
 
 def test_a_closed_link_names_no_creator(connect, key, storage, captain):
