@@ -4,8 +4,7 @@ design v5.1 sections 3.7, 4.1, 4.2, 4.3, 4.4, 4.6 and 9.3; ADR-0120).
 Every signed-in account may create a team (v5, R6). A team always has 6 starter seats and 0 to 6 substitute
 seats, 2 by default, and its captain holds one of them. The server draws the team's tag at random. A person is a
 member of at most 20 teams and the captain of at most 3; both limits are read from the database. An account creates
-at most 3 teams a day; that count lives in the limiter in process memory and starts again when the server restarts
-(design 3.6).
+at most 3 teams a day; that count lives in the limiter in process memory and starts again when the server restarts.
 
 A new team comes with its first invite, and people join through it (joins.py). Every write here that the people who
 join or the captain's live view can see ends in the queue: it gives a freed seat to the next person in the same
@@ -471,8 +470,8 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
         A removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.
         Either frees the member's seat with its type, and the next person in the queue gets it. A captain with other
         members hands the captaincy on first (409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving.
-        Like every deletion (design 8.1), each ends by emptying the write-ahead log after its commit, so no copy of the
-        deleted rows stays in it.
+        Like every deletion, each ends by emptying the write-ahead log after its commit, so no copy of the deleted rows
+        stays in it.
 
         With renewInvite a removal also makes a new invite, whether or not the old one was still live, and answers 200
         with it. Everybody who came through the old one and has not joined yet loses the place. A person whose ACCEPT

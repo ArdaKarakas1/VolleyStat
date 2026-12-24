@@ -89,7 +89,7 @@ def delete_match_rows(db, files: MediaFiles, match_id: str) -> Removed:
 
 
 def delete_team_rows(db, team_id: str) -> str:
-    """Delete a team in the caller's write transaction (design 4.6, step 4), and return the id of its seat pool.
+    """Delete a team in the caller's write transaction, and return the id of its seat pool.
 
     The team row goes; its seat pool, its memberships and the pool's blocks, links and attempts go by cascade, so the
     caller's connection has foreign keys on (db.connector). The logo lives in the team row and goes with it. The caller
