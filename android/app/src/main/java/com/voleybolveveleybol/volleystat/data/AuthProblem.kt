@@ -56,7 +56,7 @@ sealed interface AuthProblem {
     data class PasswordRejected(val rule: PasswordRule) : AuthProblem
     data class SignupClosed(val reason: SignupClosedReason) : AuthProblem
     data object SignupCodeInvalid : AuthProblem
-    /** 404 LINK_NOT_FOUND. Registration sends no link before slice B5, so this answer means a link the server does not hold. */
+    /** 404 LINK_NOT_FOUND: the server knows no invite with the token or the code a registration named. The screens send none yet. */
     data object LinkNotFound : AuthProblem
     data object UsernameTaken : AuthProblem
     data object UsernameInvalid : AuthProblem

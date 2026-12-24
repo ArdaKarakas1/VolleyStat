@@ -1,8 +1,15 @@
 package com.voleybolveveleybol.volleystat.data
 
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
+import com.voleybolveveleybol.volleystat.model.AttemptOutcome
+import com.voleybolveveleybol.volleystat.model.AttemptState
 import com.voleybolveveleybol.volleystat.model.Correction
 import com.voleybolveveleybol.volleystat.model.Coverage
+import com.voleybolveveleybol.volleystat.model.Decision
+import com.voleybolveveleybol.volleystat.model.InviteInfo
+import com.voleybolveveleybol.volleystat.model.JoinAttempt
+import com.voleybolveveleybol.volleystat.model.JoinTarget
+import com.voleybolveveleybol.volleystat.model.LinkRef
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -29,6 +36,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Base64
 
 /**
@@ -81,7 +89,7 @@ class SignedIn(val user: AccountUser, val token: String, val expiresAt: String, 
 enum class SignupMode {
     /** A registration needs neither a link nor an operator code (the default from server 0.10). */
     OPEN,
-    /** A registration needs an operator code until invite links come (slice B5): `VOLLEYSTAT_SIGNUP=link`. */
+    /** A registration needs an invite link or an operator code (`VOLLEYSTAT_SIGNUP=link`). The screens take only the code so far. */
     LINK,
 }
 
@@ -124,6 +132,8 @@ class ApiClient(
 ) {
     companion object {
         const val CORRECTION_TIMEOUT_MS = 15_000
+        /** How much longer than the server's own wait the app waits for the answer to a poll. */
+        const val POLL_MARGIN_MS = 3_000
         /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB (design 4.2). */
         const val LOGO_READ_LIMIT = 64 * 1024
     }
@@ -131,9 +141,14 @@ class ApiClient(
     // ----- Accounts (docs/API_V1.md, section 10) -----
     // A password goes only into the body of these calls. Nothing here logs a body.
 
-    /** Opens an account. [operatorCode] is the operator's one-time sign-up code; null sends none. */
-    fun register(username: String, displayName: String, password: String, operatorCode: String?): SignedIn {
-        val body = JSONObject().put("username", username).put("displayName", displayName).put("password", password).putOpt("operatorCode", operatorCode)
+    /**
+     * Opens an account. [operatorCode] is the operator's one-time sign-up code and [link] an invite; null sends none, and
+     * the server refuses a registration that names both. An invite opens the account and nothing more: the person joins
+     * the team with a [claim] of the new session.
+     */
+    fun register(username: String, displayName: String, password: String, operatorCode: String?, link: LinkRef? = null): SignedIn {
+        val body = JSONObject().put("username", username).put("displayName", displayName).put("password", password)
+            .putOpt("operatorCode", operatorCode).putOpt("link", link?.let(::linkJson))
         // The registration's rule reads the status and the Content-Type of a success the app can not read (ApiException.leavesOutcomeUnknown).
         val received = Received()
         return readable(received) { parseSignedIn(request("POST", "/auth/register", body.toString().toByteArray(), received = received)) }
@@ -309,21 +324,97 @@ class ApiClient(
     private inline fun <reified T : Enum<T>> JSONObject.enumOf(name: String): T =
         enumValues<T>().firstOrNull { it.name == getString(name) } ?: throw org.json.JSONException("$name: ${getString(name)}")
 
+    private fun parseSchedule(team: JSONObject) = team.optJSONObject("schedule")?.let { Schedule(it.getInt("weekday"), it.getString("time")) }
+
     private fun parseSeatCount(json: JSONObject) = SeatCount(json.getInt("seats"), json.getInt("taken"), json.getInt("left"), json.getInt("deciding"))
 
-    /** The Team shape of design 9.3 (B4 form). Its invite is null until slice B5, so the app reads none. */
+    /** The Team shape (docs/API_V1.md section 10, Takımlar). */
     private fun parseTeamInfo(json: JSONObject): TeamInfo {
         val seats = json.getJSONObject("seats")
         return TeamInfo(
             id = json.getString("id"), poolId = json.getString("poolId"), name = json.getString("name"), tag = json.getString("tag"),
-            schedule = json.optJSONObject("schedule")?.let { Schedule(it.getInt("weekday"), it.getString("time")) },
+            schedule = parseSchedule(json),
             logoVersion = json.optJSONObject("logo")?.getInt("version"),
             myRole = json.enumOf("myRole"), mySeat = json.enumOf("mySeat"), myJersey = json.intOrNull("myJersey"), newJoins = json.intOrNull("newJoins"),
             members = json.getJSONArray("members").objects().map(::parseMember),
             seats = SeatCounts(parseSeatCount(seats.getJSONObject("starter")), parseSeatCount(seats.getJSONObject("substitute"))),
             waiting = seats.intOrNull("waiting"),
+            invite = json.optJSONObject("invite")?.let(::parseInvite),
         )
     }
+
+    /** An invite in a Team answer. Only the answer that made it carries the token and the code. */
+    private fun parseInvite(json: JSONObject) = InviteInfo(
+        json.enumOf("state"), json.optStringOrNull("closedReason"), json.getString("expiresAt"), json.optStringOrNull("token"), json.optStringOrNull("code"),
+    )
+
+    // ----- Joining a team (docs/API_V1.md, section 10, Katılma) -----
+    // A person has at most one open attempt at a team, and a repeated decision finds the state that the first one reached,
+    // so the app can send each of these calls again after a lost answer. A token and a code go only into a body.
+
+    /**
+     * Asks for a seat in the team that [link] leads to: the answer keeps a free seat for the person or names the place
+     * in the queue. A person with an open attempt there gets that one back, also from another phone.
+     */
+    fun claim(link: LinkRef): JoinAttempt = postAttempt("", JSONObject().put("link", linkJson(link)))
+
+    /**
+     * Reads the attempt. With the [view] of the last answer the server answers once something changed, or after
+     * [waitSeconds] (15 at most); without one it answers at once. The poll also tells the server that a waiting person
+     * is still there, so the app gives a poll up soon after the server should have answered: a lost answer then costs
+     * no place in the queue.
+     */
+    fun attempt(id: String, view: String?, waitSeconds: Int): JoinAttempt {
+        val seen = if (view == null) "" else "view=${URLEncoder.encode(view, "UTF-8")}&"
+        return readable { parseAttempt(request("GET", "/join-attempts/$id?${seen}wait=$waitSeconds", timeoutMs = waitSeconds * 1_000 + POLL_MARGIN_MS)) }
+    }
+
+    /** Tells the server that the phone shows the offered seat. The person's time to decide starts with it. */
+    fun acknowledge(id: String): JoinAttempt = postAttempt("/$id/ack", JSONObject())
+
+    /** Sends what the person decided about the kept seat, or that the countdown of the phone ended. */
+    fun decide(id: String, decision: Decision): JoinAttempt = postAttempt("/$id/decision", JSONObject().put("decision", decision.name))
+
+    /** Leaves the queue or gives the seat back. Only the route's own 204 counts; a closed attempt gets it too. */
+    fun leaveAttempt(id: String) {
+        request("DELETE", "/join-attempts/$id", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
+    }
+
+    private fun postAttempt(path: String, body: JSONObject): JoinAttempt =
+        readable { parseAttempt(request("POST", "/join-attempts$path", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
+
+    private fun linkJson(link: LinkRef) = when (link) {
+        is LinkRef.Token -> JSONObject().put("token", link.token)
+        is LinkRef.Code -> JSONObject().put("code", link.code)
+    }
+
+    /** Reads the number that the state of the attempt promises, and none that belongs to another state. */
+    private fun parseAttempt(json: JSONObject): JoinAttempt {
+        val state = json.enumOf<AttemptState>("state")
+        val seats = json.getJSONObject("seats")
+        return JoinAttempt(
+            id = json.getString("id"), state = state, reason = json.optStringOrNull("reason"),
+            seat = if (json.isNull("seat")) null else json.enumOf<Seat>("seat"), target = parseTarget(json.getJSONObject("target")),
+            seats = SeatCounts(parseSeatCount(seats.getJSONObject("starter")), parseSeatCount(seats.getJSONObject("substitute"))),
+            ahead = if (state == AttemptState.WAITING) json.getJSONObject("queue").getInt("ahead") else null,
+            offerRemainingMs = if (state == AttemptState.OFFERED) json.getJSONObject("offer").getLong("remainingMs") else null,
+            decisionRemainingMs = if (state == AttemptState.HOLDING) json.getJSONObject("decision").getLong("remainingMs") else null,
+            outcome = if (state.open) null else parseOutcome(json.getJSONObject("outcome")),
+            linkLive = json.getJSONObject("link").getBoolean("live"), view = json.getString("view"),
+            waitedMs = json.getLong("waitedMs"), serverTime = json.getLong("serverTime"), pollLimited = json.optBoolean("pollLimited", false),
+        )
+    }
+
+    /** The invites this app knows lead to a team, so an attempt at anything else has no team to read. */
+    private fun parseTarget(json: JSONObject): JoinTarget {
+        val team = json.getJSONObject("team")
+        return JoinTarget(json.getString("poolId"), team.getString("id"), team.getString("name"), team.getString("tag"), team.intOrNull("logoVersion"), parseSchedule(team))
+    }
+
+    private fun parseOutcome(json: JSONObject) = AttemptOutcome(
+        if (json.isNull("decidedHere")) null else json.getBoolean("decidedHere"), json.getBoolean("lateAccept"), json.getBoolean("acceptArrivedInTime"),
+        json.intOrNull("offerWindowS"),
+    )
 
     fun health(): Health {
         val json = request("GET", "/health", timeoutMs = 5_000)

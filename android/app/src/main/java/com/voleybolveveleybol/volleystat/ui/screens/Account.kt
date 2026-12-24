@@ -168,7 +168,7 @@ fun accountProblemText(problem: AuthProblem, action: AccountAction, signup: Sign
         AuthProblem.UsernameInvalid -> AccountText(R.string.username_invalid)
         AuthProblem.DisplayNameInvalid -> AccountText(R.string.display_name_invalid)
         AuthProblem.PasswordWrong -> AccountText(R.string.password_wrong)
-        // A link answer can not come before the invite links (slice B5): this app sends none.
+        // No screen sends an invite with a registration yet, so no answer about one can come.
         AuthProblem.LinkNotFound, is AuthProblem.Refused -> AccountText(R.string.account_refused)
         // A 5xx may come after the change: the text says that the app does not know, never that nothing changed (third review, B3).
         // Only an answer in the API's envelope is the server's own report; a gateway on the way may send one without it (D4).

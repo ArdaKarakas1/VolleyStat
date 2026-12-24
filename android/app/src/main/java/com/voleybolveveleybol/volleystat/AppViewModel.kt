@@ -1937,7 +1937,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Opens an account. [operatorCode] is the operator's sign-up code (kayıt kodu); a blank one is
      * none. Under open sign-up (the default from server 0.10) the code is optional and gives the larger
-     * quotas; a server started with VOLLEYSTAT_SIGNUP=link needs one until invite links come (slice B5).
+     * quotas; a server started with VOLLEYSTAT_SIGNUP=link needs one, because this call sends no invite.
      */
     fun register(displayName: String, username: String, password: String, operatorCode: String?) {
         val name = normalizeUsername(username)
