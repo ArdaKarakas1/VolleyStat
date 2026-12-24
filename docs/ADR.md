@@ -96,7 +96,7 @@ Geliştirme oturumunun bulut ortamı artık Android SDK'ya erişir ve uygulamay�
 2. **JVM ve gerçek sunucu:** `BackendE2eTest` ve `AppFlowE2eTest` uygulamanın istemcisini ve ekranlarını çalışan bir sunucuya karşı sürer.
 3. **Emülatör (yalnız CI):** `RecordingDeviceTest` ve `DeviceFlowE2eTest` kamerayı, sunucudan klip oynatmayı ve baştan sona akışı dener.
 
-CI testlerden önce emülatörü yan yatırır (`adb emu sensor set acceleration`), çünkü dik duran telefon dik kayıt yapar ve hiçbir test telefonu çeviremez. Emülatörün konsolu komutu reddederse adım kırmızı biter. `RecordingDeviceTest` telefonu çevirme uyarısı kalkmadan kayda başlamaz. Uyarı 30 saniyede kalkmazsa test telefonun dik durduğunu yazar. `DeviceFlowE2eTest` ekranı dikey kilitler ve sonunda eski ayarı geri verir, çünkü test dikey ekranda kaydırmadan görünen düğmelere dokunur.
+CI testlerden önce emülatörü yan yatırır (`adb emu sensor set acceleration`), çünkü dik duran telefon dik kayıt yapar ve hiçbir test telefonu çeviremez. Emülatörün konsolu komutu reddederse adım kırmızı biter. `RecordingDeviceTest` telefonu çevirme uyarısı kalkmadan kayda başlamaz. Uyarı 30 saniyede kalkmazsa test telefonun dik durduğunu yazar. `DeviceFlowE2eTest` uygulamanın ekranı için dikey görüntü ister, çünkü test dikey ekranda kaydırmadan görünen düğmelere dokunur. Test kamera ekranında görüntünün yan döndüğünü ve kameradan sonra yeniden dikleştiğini de dener. Testin ilk hâli telefonun döndürme ayarını `UiAutomation` ile kilitliyordu. CI'da kamera ekranından sonra otomatik döndürme yeniden açıktı ve test ekranın altında kalan bir düğmeye dokundu.
 
 Uçtan uca ve cihaz testleri sunucu ya da kamera yoksa kendilerini atlar. CI'da `tools/require_tests_ran.py` atlanan testi hata sayar.
 
