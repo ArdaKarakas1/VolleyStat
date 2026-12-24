@@ -17,7 +17,7 @@ from app import __main__ as command
 from app import links
 from app.jointypes import JoinSettings
 from app.main import create_app
-from tests.helpers import OWNER, create_team, rows, seed_link, serve, session_for, sign_in, user_id_of, wait_for
+from tests.helpers import OWNER, create_team, serve, session_for, sign_in, wait_for
 from tests.test_join_routes import Club
 
 BACKEND = Path(__file__).parent.parent
@@ -205,8 +205,7 @@ def test_a_key_made_beside_live_links_is_a_warning(monkeypatch, tmp_path, caplog
         # The first start of a new server made the key too. No link is live, so nobody lost a code.
         assert key.is_file() and key_warnings(caplog, key) == []
         team = create_team(client)
-        pool_id = rows(storage, "SELECT id FROM seat_pools WHERE team_id=?", team["id"])[0]["id"]
-        invite = seed_link(storage, pool_id, created_by=user_id_of(storage, OWNER))
+        invite = team["invite"]
     with TestClient(create_app(storage, analyzer="none", start_worker=False)):
         assert key_warnings(caplog, key) == []
     key.unlink()

@@ -1609,7 +1609,7 @@
     "/v1/me/delete": {
       "post": {
         "summary": "Delete Account",
-        "description": "Delete the account with its personal matches: their uploads, videos, analyses and bytes,\nthen the user row, its sessions, its phones, its memberships and its blocks. Nothing of it stays in\nthe file.\n\nEvery team the account captains passes to its earliest-joined other member, or goes when nobody else\nis in it. Matches that belong to no account (LEGACY) stay; the operator deletes them.",
+        "description": "Delete the account with its personal matches: their uploads, videos, analyses and bytes,\nthen the user row, its sessions, its phones, its memberships, its blocks and its attempts to join. Nothing\nof it stays in the file.\n\nEvery team the account captains passes to its earliest-joined other member, or goes when nobody else\nis in it. Every seat that the account had or decided on goes to the next person who waits for it. Matches that\nbelong to no account (LEGACY) stay; the operator deletes them.",
         "operationId": "delete_account_v1_me_delete_post",
         "requestBody": {
           "content": {
@@ -1668,7 +1668,7 @@
     "/v1/teams/{team_id}": {
       "put": {
         "summary": "Put Team",
-        "description": "Create a team under an id the client chose, or return the caller's team that already has it.\n\nThe server draws the tag, creates the team's seat pool (6 starter seats and the substitute seats) and makes\nthe caller its captain on the seat the body names. A repeat by a member answers 200 and changes nothing;\nanother account gets 409 TEAM_ID_TAKEN. A refused body writes nothing and takes no place of the day.",
+        "description": "Create a team under an id the client chose, or return the caller's team that already has it.\n\nThe server draws the tag, creates the team's seat pool (6 starter seats and the substitute seats), makes the\ncaller its captain on the seat the body names and makes the first invite. Only the 201 holds the token and the\ncode of that invite. A repeat by a member answers 200 without them and changes nothing; another account gets\n409 TEAM_ID_TAKEN. A refused body writes nothing and takes no place of the day.",
         "operationId": "put_team_v1_teams__team_id__put",
         "security": [
           {
@@ -1763,7 +1763,7 @@
       },
       "delete": {
         "summary": "Delete Team",
-        "description": "Delete the team with its seat pool, memberships and blocks (captain). Nothing of it stays in the file.",
+        "description": "Delete the team with its seat pool, memberships, blocks, invites and join attempts (captain). Nothing of it\nstays in the file, and everybody who waits for a seat learns that it is gone.",
         "operationId": "delete_team_v1_teams__team_id__delete",
         "security": [
           {
@@ -1969,7 +1969,7 @@
     "/v1/teams/{team_id}/members/{user_id}": {
       "delete": {
         "summary": "Delete Member",
-        "description": "Leave the team (the caller's own id) or remove a member (captain).\n\nA removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.\nEither frees the member's seat with its type. A captain with other members hands the captaincy on first\n(409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving. Like every deletion (design 8.1),\neach ends by emptying the write-ahead log after its commit, so no copy of the deleted rows stays in it.",
+        "description": "Leave the team (the caller's own id) or remove a member (captain).\n\nA removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.\nEither frees the member's seat with its type, and the next person in the queue gets it. A captain with other\nmembers hands the captaincy on first (409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving.\nLike every deletion, each ends by emptying the write-ahead log after its commit, so no copy of the deleted rows\nstays in it.\n\nWith renewInvite a removal also makes a new invite, whether or not the old one was still live, and answers 200\nwith it. Everybody who came through the old one and has not joined yet loses the place. A person whose ACCEPT\nreached the server before this request still joins.",
         "operationId": "delete_member_v1_teams__team_id__members__user_id__delete",
         "security": [
           {
@@ -1994,11 +1994,26 @@
               "type": "string",
               "title": "User Id"
             }
+          },
+          {
+            "name": "renewInvite",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Whether a removal also closes the live invite and makes a new one. A leave ignores it",
+              "default": false,
+              "title": "Renewinvite"
+            },
+            "description": "Whether a removal also closes the live invite and makes a new one. A leave ignores it"
           }
         ],
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "200": {
+            "description": "The member was removed and the team has a new invite (renewInvite)"
           },
           "422": {
             "description": "Validation Error",

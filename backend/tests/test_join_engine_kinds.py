@@ -7,9 +7,11 @@ from collections import Counter
 
 import pytest
 
-from app import links, seats, teams
+from app import accounts, links, seats, teams
+from tests.helpers import as_account, claim, execute, rows, seed_link, seed_open_match, serve, session_for, user_id_of
 from tests.test_join_state_machine import (  # noqa: F401  (bench is a fixture)
     JOINING, START, bench, last_seat, refused, walk_to_the_last_seat, walk_to_the_next_decider)
+from tests.test_match_delete import PASSWORD, cheap_hashing, delete_account  # noqa: F401  (cheap_hashing is a fixture)
 
 
 def players(bench):
@@ -231,3 +233,40 @@ def test_played_and_organiser_gone_close_attempts_like_cancelled(bench, ended, r
     assert (outcome.status, outcome.details["reason"]) == (409, reason) and bench.state("Ada") == f"CLOSED/{reason} STARTER"
     with refused(410, "LINK_CLOSED", reason=ended, kind="OPEN_MATCH", matchDayPassed=False):
         bench.claim("Can")
+
+
+# --- through the routes ---------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("seat", ["STARTER", "SUBSTITUTE"])
+def test_a_player_who_deletes_the_account_frees_the_seat_for_the_queue(storage, fake_clock, cheap_hashing, seat):
+    """No route lets a player leave an open match yet. The end of the account reaches the match all the same: the seat
+    goes to the first person who waits, in the transaction of the deletion."""
+    with serve(storage, "none", clock=fake_clock) as client:
+        match = seed_open_match(storage, "test.duzenleyen", substitutes=2)
+        token = seed_link(storage, match["pool_id"], created_by=match["organiser_id"])["token"]
+        # Twelve starters with the organiser and one substitute, so one seat of a substitute is free.
+        session_for(storage, "test.giden", password=PASSWORD)
+        other = "SUBSTITUTE" if seat == "STARTER" else "STARTER"
+        for number, taken in enumerate([seat, other] + ["STARTER"] * 10):
+            username = f"test.oyuncu{number}" if number else "test.giden"
+            session_for(storage, username)
+            execute(storage, "INSERT INTO open_match_players(match_id, user_id, seat, proposed_side, joined_at)"
+                             " VALUES(?,?,?,?,?)", match["match_id"], user_id_of(storage, username), taken,
+                    "BA"[number % 2], accounts.iso(accounts.now()))
+        people = [as_account(client, storage, username) for username in ("test.bir", "test.iki", "test.uc")]
+        urls = [f"/v1/join-attempts/{claim(person, token).json()['id']}" for person in people]
+
+        def shown():
+            answers = [person.get(url).json() for person, url in zip(people, urls)]
+            return [(answer["state"], answer["seat"], answer["queue"]) for answer in answers]
+
+        deciding = ("HOLDING", "SUBSTITUTE", None)
+        assert shown() == [deciding, ("WAITING", None, {"ahead": 0}), ("WAITING", None, {"ahead": 1})]
+        gone = user_id_of(storage, "test.giden")
+        assert delete_account(as_account(client, storage, "test.giden")).status_code == 204
+        assert shown() == [deciding, ("OFFERED", seat, None), ("WAITING", None, {"ahead": 0})]
+        assert people[1].post(f"{urls[1]}/ack").json()["state"] == "HOLDING"
+        assert people[1].post(f"{urls[1]}/decision", json={"decision": "ACCEPT"}).json()["state"] == "JOINED"
+        players_now = {row["user_id"]: row["seat"] for row in rows(storage, "SELECT user_id, seat FROM open_match_players")}
+        assert len(players_now) == 13 and gone not in players_now
+        assert players_now[user_id_of(storage, "test.iki")] == seat

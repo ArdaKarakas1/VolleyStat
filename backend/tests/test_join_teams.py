@@ -1,22 +1,28 @@
 """What the routes of a team do to the people who join it (docs/API_V1.md, section 10; ADR-0120): the invite that comes
-with a new team, the seat that a leave or a removal frees, the invite that a removal renews, and the end of a team.
+with a new team, the seat that a leave, a removal or the end of an account frees, the invite that a removal renews, whom
+that keeps out, and the end of a team.
 
 Every request goes through the app. The clock is moved by hand and the server runs without its threads, so nothing
 settles a pool but the request a test sends. The teams and the people are made up.
 """
+import json
+import logging
+import re
+from dataclasses import dataclass
+
 import pytest
 
-from app import access, accounts, deletion, joins, links
+from app import access, accounts, deletion, joins, links, seats
 from app.db import new_id
 from tests.helpers import (
-    NO_SESSION, OWNER, As, as_account, claim, create_team, execute, invite_of, rows, seed_member, user_id_of,
+    NO_SESSION, OWNER, As, as_account, bearer, claim, create_team, execute, invite_of, rows, seed_member, user_id_of,
 )
 from tests.test_access import refused_as, snapshot
 from tests.test_join_routes import (  # noqa: F401 (served, club and waiting are fixtures)
     Club, club, refusal, served, slow_decision, waiting,
 )
 from tests.test_match_delete import (  # noqa: F401 (cheap_hashing is a fixture)
-    cheap_hashing, delete_account, deleting_account,
+    PASSWORD, cheap_hashing, delete_account, deleting_account,
 )
 from tests.webp_fixtures import LARGE, SMALL, b64
 
@@ -41,6 +47,38 @@ def links_of(club):
 
 def resolved(caller, **reference):
     return caller.post("/v1/links/resolve", json=reference)
+
+
+def end_account(club, username):
+    """The person deletes the account, as the route asks for it: with the password."""
+    execute(club.storage, "UPDATE users SET password_hash=? WHERE username=?", accounts.hash_password(PASSWORD), username)
+    return delete_account(club.person(username))
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One answer of the server, and what was asked."""
+    method: str
+    path: str
+    status: int
+    headers: bytes
+    body: bytes
+
+
+@pytest.fixture
+def answers(served, monkeypatch) -> list[Answer]:
+    """Every answer that the server gives in the test, in order."""
+    given, send = [], served.request
+
+    def request(method, url, **options):
+        response = send(method, url, **options)
+        given.append(Answer(method, response.url.path, response.status_code, repr(response.headers.raw).encode(),
+                            response.content))
+        return response
+
+    # Every caller of a test, also one of another account, goes through this method of the client.
+    monkeypatch.setattr(served, "request", request)
+    return given
 
 
 # --- the invite that comes with a team --------------------------------------------------------------------------
@@ -163,6 +201,51 @@ def test_a_freed_seat_goes_to_the_head_of_the_queue_with_its_type(served, storag
         assert refusal(back) == (403, "JOIN_BLOCKED", {})
 
 
+@pytest.mark.parametrize("who, seat", [("member", "STARTER"), ("member", "SUBSTITUTE"), ("captain", "STARTER")])
+def test_a_seat_that_an_account_deletion_frees_goes_to_the_head_of_the_queue_with_its_type(
+        served, storage, fake_clock, waiting, cheap_hashing, who, seat):
+    club = Club(served, storage, fake_clock)
+    assert club.captain.put(url_of(club, "seats"), json={"substituteSeats": 1}).status_code == 200
+    seed_member(storage, club.id, "test.yedek", seat="SUBSTITUTE")
+    holder, second, third = club.claims("test.bir", "test.iki", "test.uc")
+    polls = [waiting(person.poll, view=person.shown["view"], wait=15) for person in (second, third)]
+    captains = waiting(club.live, view=club.live().json()["view"], wait=15)
+
+    gone = OWNER if who == "captain" else {"STARTER": "test.as1", "SUBSTITUTE": "test.yedek"}[seat]
+    assert end_account(club, gone).status_code == 204
+    offered, behind = (poll.result(timeout=10) for poll in polls)
+    assert (offered["state"], offered["seat"], offered["offer"]) == ("OFFERED", seat, {"remainingMs": 8000})
+    assert (behind["state"], behind["queue"]) == ("WAITING", {"ahead": 0})
+    assert holder.poll()["state"] == "HOLDING"
+    if who == "captain":
+        # The phone is logged out. The member who joined first is the captain now, of the same people and the same invite.
+        refused_as(captains.result(timeout=10), 401, "AUTH_REQUIRED")
+        live = club.person("test.as0").get(url_of(club, "live")).json()
+    else:
+        live = captains.result(timeout=10).json()
+    counts = [tuple(live["seats"][kind][name] for name in ("taken", "left", "deciding")) for kind in ("starter", "substitute")]
+    assert counts == ([(4, 2, 2), (1, 0, 0)] if seat == "STARTER" else [(5, 1, 1), (0, 1, 1)])
+    assert (live["seats"]["waiting"], live["invite"]["state"]) == (1, "LIVE")
+
+
+def test_the_place_of_a_deleted_account_goes_to_the_people_behind_it(club, waiting, cheap_hashing):
+    """Nobody in this scene has a seat of the team. They wait, are offered the seat or decide on it."""
+    holder, second, third, fourth = club.claims("test.bir", "test.iki", "test.uc", "test.dort")
+
+    def after_the_end_of(person, *behind):
+        polls = [waiting(each.poll, view=each.shown["view"], wait=15) for each in behind]
+        state = person.poll()["state"]
+        assert end_account(club, person.username).status_code == 204
+        return state, [poll.result(timeout=10)["view"].split(".")[:2] for poll in polls]
+
+    until = str(round((club.clock.time() + 8) * 1000))
+    assert after_the_end_of(second, third, fourth) == ("WAITING", [["W", "0"], ["W", "1"]])
+    assert after_the_end_of(holder, third, fourth) == ("HOLDING", [["O", until], ["W", "0"]])
+    assert after_the_end_of(third, fourth) == ("OFFERED", [["O", until]])
+    assert fourth.ack().json()["state"] == "HOLDING"
+    assert fourth.decide("ACCEPT").json()["state"] == "JOINED"
+
+
 def test_a_seat_that_nobody_waits_for_stays_free_and_opens_no_closed_invite_again(club):
     [joiner] = club.claims("test.bir")
     assert joiner.decide("ACCEPT").json()["state"] == "JOINED"
@@ -277,6 +360,200 @@ def test_a_refused_removal_leaves_the_invite_alone(club):
         assert after[0][table] == before[0][table], table
 
 
+# --- whom a new invite keeps out --------------------------------------------------------------------------------
+
+def register(club, username, display_name, link=None):
+    """Somebody without a session opens an account, through this link or without one."""
+    body = {"username": username, "displayName": display_name, "password": PASSWORD, **({} if link is None else {"link": link})}
+    return As(club.client, NO_SESSION).post("/v1/auth/register", json=body)
+
+
+class Account:
+    """An account that a person opened through the server, signed in, and what an answer can name it by."""
+
+    def __init__(self, club, username, display_name, link=None):
+        opened = register(club, username, display_name, link)
+        assert opened.status_code == 201, opened.text
+        self.club, self.username = club, username
+        self.id = opened.json()["user"]["id"]
+        self.names = [name.encode() for name in (self.id, username, display_name)]
+        self.caller = As(club.client, bearer(opened.json()["session"]["token"]))
+
+    def joins(self, token) -> str:
+        """Claim a seat and take it. Returns the state after the two."""
+        attempt = claim(self.caller, token)
+        assert attempt.json()["state"] == "HOLDING", attempt.text
+        return self.caller.post(f"/v1/join-attempts/{attempt.json()['id']}/decision", json={"decision": "ACCEPT"}).json()["state"]
+
+    def named_in(self, answer) -> bool:
+        return any(name in answer.body for name in self.names)
+
+
+def nobody_is_told(answers, first, second) -> None:
+    """No answer names both accounts, so none says that they belong to one person. Each of them stands in some."""
+    assert any(map(first.named_in, answers)) and any(map(second.named_in, answers))
+    both = [(answer.method, answer.path) for answer in answers if first.named_in(answer) and second.named_in(answer)]
+    assert both == []
+
+
+def test_a_removed_person_comes_back_with_a_new_account_while_the_old_link_lives(
+        served, storage, fake_clock, cheap_hashing, answers):
+    """A block holds one account and not the person. The person still has the message with the invite, and the invite
+    opens a second account. For the server that is somebody else."""
+    club = Club(served, storage, fake_clock, free=2)
+    old = {"token": club.token}
+    first = Account(club, "ilk.hesap", "İlk Ad", old)
+    assert first.joins(club.token) == "JOINED"
+    removed = remove(club.captain, club, first.username)
+    assert (removed.status_code, removed.content) == (204, b"")
+    assert refusal(claim(first.caller, club.token)) == (403, "JOIN_BLOCKED", {})
+
+    fake_clock.advance(DAY)
+    second = Account(club, "ikinci.hesap", "İkinci Ad", old)
+    assert resolved(second.caller, **old).json()["me"] == {"member": False, "blocked": False, "attempt": None}
+    assert second.joins(club.token) == "JOINED"
+    for caller in (club.captain, second.caller):
+        members = caller.get(url_of(club)).json()["members"]
+        assert (second.id in [member["userId"] for member in members], len(members)) == (True, 5)
+    blocked = club.captain.get(url_of(club, "blocks")).json()["blocked"]
+    assert [entry["userId"] for entry in blocked] == [first.id]
+    assert club.live().json()["newJoins"] == 1
+    nobody_is_told(answers, first, second)
+
+
+def test_a_renewed_link_keeps_the_new_account_of_a_removed_person_out(
+        served, storage, fake_clock, cheap_hashing, answers):
+    """The captain removes the same person and renews the invite with it. Now the message that the person has leads
+    nowhere: not to a new account, and not into the team with an account that was opened in another way."""
+    club = Club(served, storage, fake_clock, free=2)
+    first = Account(club, "ilk.hesap", "İlk Ad", {"token": club.token})
+    assert first.joins(club.token) == "JOINED"
+    # The person was faster than the captain: another account came through the invite and waits for a seat already.
+    others = club.claims("test.bir", "test.iki")
+    early = Account(club, "erken.hesap", "Erken Ad", {"code": club.invite["code"]})
+    waits = claim(early.caller, club.token).json()
+    assert waits["state"] == "WAITING"
+
+    removed = remove(club.captain, club, first.username, renewInvite="true")
+    assert removed.status_code == 200, removed.text
+    new = removed.json()["invite"]["token"]
+    # Everybody who came through the old invite and has no seat yet loses the place, this account too.
+    ended = [person.poll() for person in others] + [early.caller.get(f"/v1/join-attempts/{waits['id']}").json()]
+    assert [(attempt["state"], attempt["reason"]) for attempt in ended] == [("CLOSED", "LINK_RENEWED")] * 3
+
+    closed = (410, "LINK_CLOSED", {"reason": "RENEWED", "kind": "TEAM_INVITE", "teamName": "Kuzey Spor"})
+    for old in ({"token": club.token}, {"code": club.invite["code"]}):
+        assert refusal(register(club, "ikinci.hesap", "İkinci Ad", old)) == closed
+    # Everybody may open an account without a link. It does not lead into the team either.
+    second = Account(club, "ikinci.hesap", "İkinci Ad")
+    for old in ({"token": club.token}, {"code": club.invite["code"]}):
+        for account in (second, early):
+            assert refusal(account.caller.post("/v1/join-attempts", json={"link": old})) == closed
+            assert refusal(resolved(account.caller, **old)) == closed
+    # The first account stays outside, whatever link it has.
+    assert refusal(claim(first.caller, club.token)) == closed
+    assert refusal(claim(first.caller, new)) == (403, "JOIN_BLOCKED", {})
+    assert {first.id, second.id, early.id}.isdisjoint(
+        member["userId"] for member in club.captain.get(url_of(club)).json()["members"])
+    # The others come back through the new invite.
+    assert claim(others[0].caller, new).json()["state"] == "HOLDING"
+    blocked = club.captain.get(url_of(club, "blocks")).json()["blocked"]
+    assert [entry["userId"] for entry in blocked] == [first.id]
+    assert club.live().json()["seats"]["waiting"] == 0
+    nobody_is_told(answers, first, second)
+    nobody_is_told(answers, first, early)
+
+
+# --- the token and the code of an invite ------------------------------------------------------------------------
+
+def test_token_and_code_leave_the_server_only_when_an_invite_is_made(
+        served, storage, fake_clock, waiting, cheap_hashing, answers, caplog, monkeypatch):
+    """Whoever has them can join and can open accounts, so the server says them once: when a team is made, when the
+    captain asks for a new invite, and when a removal renews it. The test sends every request about a team, a link and
+    an attempt, right ones and wrong ones, and looks for both of them and for their digests in all other answers and in
+    the log."""
+    caplog.set_level(logging.DEBUG)
+    club = Club(served, storage, fake_clock, free=2)
+    captain, nobody = club.captain, As(served, NO_SESSION)
+    member, somebody, removed = (club.person(username) for username in ("test.as0", "test.bakan", "test.as1"))
+    # The team came with the first one, and the captain asked for the second one.
+    invites = [json.loads(answers[0].body)["invite"], club.invite]
+
+    def everybody_asks(invite):
+        """What each caller may read of the team, and what this token and this code say to everybody."""
+        for caller in (captain, member, somebody):
+            for url in ("/v1/me", "/v1/teams", url_of(club), *(url_of(club, part) for part in ("invite", "live", "blocks"))):
+                caller.get(url)
+            caller.put(url_of(club), json={"name": "Kuzey Spor"})
+        token, code = {"token": invite["token"]}, {"code": invite["code"]}
+        for link in (token, code, {**token, **code}, {"token": invite["code"]}, {"token": invite["token"] + "x"}):
+            for caller in (nobody, member, somebody):
+                resolved(caller, **link)
+            for caller in (member, removed):
+                assert caller.post("/v1/join-attempts", json={"link": link}).status_code >= 400
+            assert register(club, OWNER, "Ad", link).status_code >= 400
+        nobody.post("/v1/auth/register", json={"username": "x", "displayName": "Ad", "password": PASSWORD, "link": token,
+                                               "operatorCode": invite["code"]})
+        fake_clock.advance(1)
+
+    # Two people decide, two wait, one of them leaves, and the polls of their phones wake.
+    holder, second, third, fourth = club.claims("test.bir", "test.iki", "test.uc", "test.dort")
+    polls = [waiting(club.live, view=club.live().json()["view"], wait=15),
+             waiting(third.poll, view=third.shown["view"], wait=15)]
+    assert (holder.decide("REJECT").status_code, fourth.ack().status_code) == (200, 409)
+    assert (polls[0].result(timeout=10).status_code, polls[1].result(timeout=10)["state"]) == (200, "OFFERED")
+    assert fourth.caller.delete(fourth.url).status_code == 204
+    assert third.ack().json()["state"] == "HOLDING" and claim(third.caller, club.token).status_code == 200
+    assert second.decide("ACCEPT").json()["state"] == "JOINED"
+    # A step of the clock that fails is what the server writes into its log about a pool.
+    fake_clock.advance(13)
+    with monkeypatch.context() as patch:
+        patch.setattr(seats, "settle", lambda *_arguments: 1 / 0)
+        club.queue.tick()
+    assert f"could not settle pool {club.pool_id}" in caplog.text and "ZeroDivisionError" in caplog.text
+
+    invites.append(remove(captain, club, "test.as1", renewInvite="true").json()["invite"])
+    for invite in invites:
+        everybody_asks(invite)
+    invites.append(invite_of(served, club.id))
+    everybody_asks(invites[-1])
+    assert claim(somebody, invites[-1]["token"]).json()["state"] == "HOLDING"
+
+    # The other routes of the captain. The last one hands the team over.
+    owner_id, member_id, removed_id = (user_id_of(storage, username) for username in (OWNER, "test.as0", "test.as1"))
+    for method, parts, body in (
+            ("PUT", ["settings"], {"name": "Güney Spor", "schedule": None}), ("PUT", ["seats"], {"substituteSeats": 1}),
+            ("PUT", ["members", owner_id, "jersey"], {"jersey": 7}), ("PUT", ["logo"], {"large": b64(LARGE), "small": b64(SMALL)}),
+            ("GET", ["logo?size=small"], None), ("DELETE", ["logo"], None), ("DELETE", ["blocks", removed_id], None),
+            ("POST", ["joins-seen"], {"upTo": "2026-11-17T12:00:00Z"}), ("DELETE", ["invite"], None),
+            ("POST", ["captain"], {"userId": member_id})):
+        answer = captain.request(method, url_of(club, *parts), json=body)
+        assert answer.status_code < 300, (method, parts, answer.text)
+    everybody_asks(invites[-1])
+    digests = [digest for link in links_of(club) for digest in (link["token_hash"], link["code_hmac"] or link["closed_code_hmac"])]
+    assert len(set(digests)) == 2 * len(invites)
+    assert member.delete(url_of(club)).status_code == 204
+    everybody_asks(invites[-1])
+
+    # Every route about a team, a link or an attempt gave at least one answer that is no refusal.
+    routes = {(method.upper(), path) for path, methods in served.app.openapi()["paths"].items() for method in methods
+              if path.startswith(("/v1/teams", "/v1/links", "/v1/join-attempts"))} | {("GET", "/v1/me")}
+    assert {(method, path) for method, path in routes for answer in answers if answer.status < 300
+            and answer.method == method and re.fullmatch(re.sub(r"{\w+}", "[^/]+", path), answer.path)} == routes
+
+    secrets = [secret for invite in invites
+               for secret in (invite["token"], invite["code"], f"{invite['code'][:4]}-{invite['code'][4:]}")]
+    told = [(answer.method, answer.path, answer.status) for answer in answers
+            if any(secret.encode() in answer.headers + answer.body for secret in secrets)]
+    assert told == [("PUT", url_of(club), 201), ("POST", url_of(club, "invite"), 201),
+                    ("DELETE", url_of(club, "members", removed_id), 200), ("POST", url_of(club, "invite"), 201)]
+    # The digests are for the server alone. Not even an answer that makes an invite holds them.
+    for digest in digests:
+        assert not any(digest.encode() in answer.headers + answer.body for answer in answers)
+    for word in (*secrets, *digests):
+        assert word not in caplog.text
+
+
 # --- what the polls of a team learn -----------------------------------------------------------------------------
 
 def set_logo(club):
@@ -375,6 +652,27 @@ def test_the_polls_of_a_deleted_team_learn_that_it_is_gone(served, storage, fake
     assert club.live().json()["seats"]["substitute"]["seats"] == 3
     assert claim(holder.caller, again["invite"]["token"]).status_code == 201
     assert club.live().json()["seats"]["starter"]["deciding"] == 1
+
+
+def test_a_captain_alone_who_deletes_the_account_ends_the_queue_of_the_team(
+        served, storage, fake_clock, waiting, cheap_hashing):
+    """Nobody else is in the team, so it goes with the account. The people who came through its invite learn it, and the
+    server keeps nothing of the team in its memory."""
+    club = Club(served, storage, fake_clock, free=5)
+    people = club.claims("test.bir", "test.iki", "test.uc", "test.dort", "test.bes", "test.alti")
+    assert [person.shown["state"] for person in people] == ["HOLDING"] * 5 + ["WAITING"]
+    polls = [waiting(person.caller.get, person.url, params={"view": person.shown["view"], "wait": 15})
+             for person in (people[0], people[-1])]
+    captains = waiting(club.live, view=club.live().json()["view"], wait=15)
+    assert end_account(club, OWNER).status_code == 204
+    assert [refusal(poll.result(timeout=10)) for poll in polls] == [(404, "ATTEMPT_NOT_FOUND", {})] * 2
+    refused_as(captains.result(timeout=10), 401, "AUTH_REQUIRED")
+    assert club.queue.known(club.pool_id) is None and club.queue.pool_of_team(club.id) is None
+    assert refusal(people[1].caller.get(people[1].url)) == (404, "ATTEMPT_NOT_FOUND", {})
+    assert refusal(claim(people[1].caller, club.token)) == (404, "LINK_NOT_FOUND", {})
+    # The clock has nothing left to settle, and nobody holds a place that would count against the limit of three.
+    club.queue.tick()
+    assert rows(storage, "SELECT * FROM join_attempts") == rows(storage, "SELECT * FROM seat_pools") == []
 
 
 def test_a_captain_who_deletes_the_account_leaves_the_invite_open(storage, cheap_hashing):

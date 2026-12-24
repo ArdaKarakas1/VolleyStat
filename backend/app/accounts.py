@@ -924,11 +924,12 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
     @routes.post("/v1/me/delete", status_code=204)
     async def delete_account(payload: PasswordInput, caller: Caller = Depends(current_user)):
         """Delete the account with its personal matches: their uploads, videos, analyses and bytes,
-        then the user row, its sessions, its phones, its memberships and its blocks. Nothing of it stays in
-        the file.
+        then the user row, its sessions, its phones, its memberships, its blocks and its attempts to join. Nothing
+        of it stays in the file.
 
         Every team the account captains passes to its earliest-joined other member, or goes when nobody else
-        is in it. Matches that belong to no account (LEGACY) stay; the operator deletes them.
+        is in it. Every seat that the account had or decided on goes to the next person who waits for it. Matches that
+        belong to no account (LEGACY) stay; the operator deletes them.
         """
         moment = now()
         user = caller.user
@@ -955,7 +956,7 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                     "SELECT pool_id FROM pool_holders WHERE user_id=?1"
                     " UNION SELECT pool_id FROM join_attempts WHERE user_id=?1", (user["id"],))}
                 # A captaincy passes on past the captain limit, so no team stays without a captain (design 3.7).
-                deleted = deletion.hand_over_or_delete_teams(db, user["id"], iso(now())) or []
+                deleted = deletion.hand_over_or_delete_teams(db, user["id"], iso(now()))
                 removed = [deletion.delete_match_rows(db, files, match_id) for match_id in owned]
                 # No row names the deleted account afterwards (design 3.7, step 5).
                 db.execute("UPDATE uploads SET started_by=NULL WHERE started_by=?", (user["id"],))

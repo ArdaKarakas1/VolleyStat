@@ -25,6 +25,7 @@ from tests.helpers import (
     seed_link, seed_member, seed_open_match, serve, session_for, user_id_of, wait_for,
 )
 from tests.test_access import refused_as, snapshot
+from tests.test_match_delete import PASSWORD, cheap_hashing, delete_account  # noqa: F401 (cheap_hashing is a fixture)
 from tests.webp_fixtures import LARGE, SMALL, b64
 
 HOUR = 3600
@@ -177,7 +178,7 @@ def refusal(response) -> tuple[int, str, dict]:
 
 # --- the way in ---------------------------------------------------------------------------------------------
 
-def test_a_newcomer_joins_a_team_by_code_from_registration_to_the_member_list(served, storage, fake_clock):
+def test_a_newcomer_joins_a_team_by_code_from_registration_to_the_member_list(served, storage, fake_clock, cheap_hashing):
     team = create_team(served, name="Kuzey Spor")
     invite = invite_of(served, team["id"])
     # A person types the code the way it was read out.
@@ -188,8 +189,12 @@ def test_a_newcomer_joins_a_team_by_code_from_registration_to_the_member_list(se
     assert seen.json() == {"kind": "TEAM_INVITE", "signup": True,
                            "team": {"name": "Kuzey Spor", "tag": team["tag"], "logo": None}}
 
-    # The account of an invited person. It is written straight into the database, as every account of these tests is.
-    newcomer = as_account(served, storage, "test.yeni", signup_via="INVITE")
+    # The person has no account yet. The same code opens one, and the phone is signed in with it.
+    registered = anonymous.post("/v1/auth/register", json={
+        "username": "yeni.kisi", "displayName": "Yeni Kişi", "password": PASSWORD, "link": typed})
+    assert registered.status_code == 201, registered.text
+    newcomer = As(served, bearer(registered.json()["session"]["token"]))
+    assert newcomer.get("/v1/me").json()["teams"] == []
     opened = newcomer.post("/v1/links/resolve", json=typed).json()
     assert (opened["availability"], opened["me"]) == ("OPEN", {"member": False, "blocked": False, "attempt": None})
     claimed = newcomer.post("/v1/join-attempts", json={"link": typed})
@@ -205,8 +210,13 @@ def test_a_newcomer_joins_a_team_by_code_from_registration_to_the_member_list(se
     # The phone polls once more and learns that nothing else comes.
     assert newcomer.get(f"/v1/join-attempts/{attempt['id']}").json()["view"] == "C.JOINED.-"
 
-    members = {member["userId"]: member["seat"] for member in newcomer.get(f"/v1/teams/{team['id']}").json()["members"]}
-    assert members == {user_id_of(storage, OWNER): "STARTER", user_id_of(storage, "test.yeni"): "STARTER"}
+    # The captain and the newcomer read the same list of members.
+    for caller in (served, newcomer):
+        members = caller.get(f"/v1/teams/{team['id']}").json()["members"]
+        assert [(member["userId"], member["displayName"], member["role"], member["seat"]) for member in members] == [
+            (user_id_of(storage, OWNER), "Test test.sahip", "CAPTAIN", "STARTER"),
+            (registered.json()["user"]["id"], "Yeni Kişi", "MEMBER", "STARTER")]
+    assert [mine["id"] for mine in newcomer.get("/v1/me").json()["teams"]] == [team["id"]]
     live = served.get(f"/v1/teams/{team['id']}/live").json()
     assert (live["seats"]["starter"]["taken"], live["newJoins"], live["invite"]["state"]) == (2, 1, "LIVE")
     again = newcomer.post("/v1/links/resolve", json=typed).json()
@@ -402,8 +412,7 @@ def test_resolve_says_what_a_claim_would_meet(club):
 def test_a_pool_whose_seats_are_all_taken_is_full(served, storage):
     # The invite of a full team closes with its last seat. Here the last seats were taken past the server.
     team = create_team(served, substituteSeats=0)
-    pool_id = rows(storage, "SELECT id FROM seat_pools")[0]["id"]
-    link = seed_link(storage, pool_id, created_by=user_id_of(storage, OWNER))
+    link = team["invite"]
     for number in range(5):
         seed_member(storage, team["id"], f"test.as{number}")
     caller = as_account(served, storage, "test.bir")
@@ -665,14 +674,36 @@ def test_the_waiting_polls_of_an_account_count_together(served, storage, fake_cl
 
 
 def test_a_poll_whose_team_is_deleted_learns_that_it_is_gone(club, waiting):
-    [holder] = club.claims("test.bir")
-    polls = [waiting(holder.caller.get, holder.url, params={"view": holder.shown["view"], "wait": 15}),
-             waiting(club.live, view=club.live().json()["view"], wait=15)]
-    with club.queue.connect(write=True) as db:
-        db.execute("DELETE FROM teams WHERE id=?", (club.id,))
-        club.queue.gone(db, club.pool_id)
+    holder, second = club.claims("test.bir", "test.iki")
+    polls = [*(waiting(person.caller.get, person.url, params={"view": person.shown["view"], "wait": 15})
+               for person in (holder, second)), waiting(club.live, view=club.live().json()["view"], wait=15)]
+    assert club.captain.delete(f"/v1/teams/{club.id}").status_code == 204
     assert [refusal(poll.result(timeout=10)) for poll in polls] == [
-        (404, "ATTEMPT_NOT_FOUND", {}), (404, "TEAM_NOT_FOUND", {})]
+        (404, "ATTEMPT_NOT_FOUND", {}), (404, "ATTEMPT_NOT_FOUND", {}), (404, "TEAM_NOT_FOUND", {})]
+
+
+def test_a_logout_ends_a_waiting_poll_with_401(club, waiting):
+    """A logout wakes nobody. The phone that logged out learns it when its poll would have answered: with the next news,
+    or when the time of the poll is over. The other phone of the same person goes on."""
+    holder, second = club.claims("test.bir", "test.iki")
+    phones = {name: another_phone(club, name) for name in ("test.bir", "test.iki")}
+
+    def poll(caller, joiner, wait=15):
+        return waiting(caller.get, joiner.url, params={"view": joiner.shown["view"], "wait": wait})
+
+    no_news = poll(holder.caller, holder, wait=1)
+    ended, goes_on = poll(second.caller, second), poll(phones["test.iki"], second)
+    captains = waiting(club.live, view=club.live().json()["view"], wait=15)
+    for caller in (holder.caller, second.caller, club.captain):
+        assert caller.post("/v1/auth/logout").status_code == 204
+    refused_as(no_news.result(timeout=10), 401, "AUTH_REQUIRED")
+    assert not any(poll.done() for poll in (ended, goes_on, captains))
+
+    given_back = phones["test.bir"].post(f"{holder.url}/decision", json={"decision": "REJECT"})
+    assert given_back.json()["state"] == "REJECTED"
+    for poll in (ended, captains):
+        refused_as(poll.result(timeout=10), 401, "AUTH_REQUIRED")
+    assert goes_on.result(timeout=10).json()["state"] == "OFFERED"
 
 
 def test_a_poll_trusts_no_session_beyond_its_end(club):
@@ -693,13 +724,31 @@ def test_a_session_that_ends_while_a_poll_reads_it_is_not_remembered(club, monke
 
     def ends_after_the_read(*arguments):
         user = read(*arguments)
-        execute(club.storage, "DELETE FROM sessions WHERE token_hash=?", arguments[1])
-        club.queue.sessions.evict(arguments[1])
+        # The person logs out at this moment. The logout reads its session too, so it gets the function back.
+        monkeypatch.setattr(accounts, "signed_in", read)
+        assert phone.post("/v1/auth/logout").status_code == 204
         return user
 
     monkeypatch.setattr(accounts, "signed_in", ends_after_the_read)
     # The poll looks for the session once more before it answers. The first read left nothing behind that says yes.
     refused_as(phone.get(holder.url), 401, "AUTH_REQUIRED")
+
+
+def test_a_transfer_ends_the_former_captains_waiting_live_view(club, waiting):
+    """The captaincy moves while the view of the former captain waits. Nothing else happens, and the view ends at once."""
+    holder, second = club.claims("test.bir", "test.iki")
+    captains = waiting(club.live, view=club.live().json()["view"], wait=15)
+    joiners = waiting(second.poll, view=second.shown["view"], wait=15)
+    heir, heir_id = club.person("test.as0"), user_id_of(club.storage, "test.as0")
+    assert club.captain.post(f"/v1/teams/{club.id}/captain", json={"userId": heir_id}).status_code == 200
+    assert refusal(captains.result(timeout=5)) == (403, "CAPTAIN_ONLY", {})
+    assert refusal(club.live()) == (403, "CAPTAIN_ONLY", {})
+    # The new captain sees the same people deciding and waiting. For them nothing changed, so nobody woke them.
+    live = heir.get(f"/v1/teams/{club.id}/live").json()
+    assert (live["seats"]["starter"]["deciding"], live["seats"]["waiting"], live["invite"]["state"]) == (1, 1, "LIVE")
+    assert not joiners.done()
+    holder.decide("REJECT")
+    assert joiners.result(timeout=10)["state"] == "OFFERED"
 
 
 def test_a_captain_who_handed_the_team_over_gets_no_live_view(club, waiting):
@@ -829,6 +878,31 @@ def test_an_attempt_belongs_to_its_person(club):
                        other.post(f"{url}/decision", json={"decision": "REJECT"})):
             assert refusal(answer) == refused
     assert join_rows(club.storage, club.pool_id) == before
+
+
+@pytest.mark.parametrize("state", ["WAITING", "HOLDING", "REJECTED", "JOINED"])
+def test_a_deleted_account_leaves_no_attempt_to_ask_for(club, cheap_hashing, state):
+    """Another account that has the id of an attempt is told that the attempt is somebody else's. After the deletion of
+    the account nobody is told anything, also not from the memory of the server, where a closed attempt stays for a while."""
+    session_for(club.storage, "test.giden", password=PASSWORD)
+    people = club.claims(*(("test.bir", "test.giden") if state == "WAITING" else ("test.giden",)))
+    going = people[-1]
+    if state in ("REJECTED", "JOINED"):
+        going.decide({"REJECTED": "REJECT", "JOINED": "ACCEPT"}[state])
+    assert going.poll()["state"] == state and club.queue.attempt(going.id) is not None
+    other = club.person("test.yabanci")
+    assert refusal(other.get(going.url)) == (403, "NOT_YOUR_ATTEMPT", {})
+
+    assert delete_account(going.caller).status_code == 204
+    assert club.queue.attempt(going.id) is None
+    club.clock.advance(1)  # Five requests a second are all that one attempt may see.
+    for answer in (other.get(going.url), other.post(f"{going.url}/ack"), other.delete(going.url),
+                   other.post(f"{going.url}/decision", json={"decision": "ACCEPT"})):
+        assert refusal(answer) == (404, "ATTEMPT_NOT_FOUND", {})
+    assert [row["user_id"] for row in join_rows(club.storage, club.pool_id)] == [
+        user_id_of(club.storage, person.username) for person in people[:-1]]
+    # The account is gone, so its phone is logged out. That comes before any word about the attempt.
+    refused_as(going.caller.get(going.url), 401, "AUTH_REQUIRED")
 
 
 def test_an_ack_and_a_decision_need_the_right_state(club):
