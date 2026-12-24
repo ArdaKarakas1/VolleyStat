@@ -120,8 +120,8 @@ class TeamE2eTest {
     /**
      * Plan P7 on the real server: the logo that the platform's encoder (Skia, which the test runtime runs) writes and the
      * app rewrites as a simple lossy WebP is taken with 200 and read back byte for byte; Logoyu Kaldır; the own jersey;
-     * the captain's empty Çıkarılanlar and the transfer to oneself (plan U29); a sole captain's leave deletes the team
-     * (plan U8). Removal and a transfer to another member need a second member, whom this test does not bring in.
+     * the captain's empty Çıkarılanlar and the transfer to oneself (plan U29); a sole captain's leave deletes the
+     * team. Removal and a transfer to another member need a second member, whom this test does not bring in.
      */
     @Test fun theLogoAndTheMemberCallsOfTheAppWorkOnTheRealServer() {
         val api = account()
