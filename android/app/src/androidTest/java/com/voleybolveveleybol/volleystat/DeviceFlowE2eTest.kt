@@ -1,7 +1,7 @@
 package com.voleybolveveleybol.volleystat
 
 import android.Manifest
-import android.app.UiAutomation
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.provider.Settings
@@ -39,7 +39,6 @@ import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.rallyTarget
 import com.voleybolveveleybol.volleystat.ui.formatClock
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -75,26 +74,7 @@ class DeviceFlowE2eTest {
     private fun storedMatch() = accountFolder()?.let { LocalStore(File(it, "volleystat.json")).load().matches.singleOrNull() }
 
     @get:Rule(order = 0) val camera: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.CAMERA)
-    /**
-     * The journey taps what a tall display shows without scrolling, and the device lies on its side for the tests of the recording. So the
-     * display stays upright whatever the device feels. The camera screen turns it all the same.
-     */
-    @get:Rule(order = 1) val tallDisplay = object : ExternalResource() {
-        private val automation get() = InstrumentationRegistry.getInstrumentation().uiAutomation
-        private var usual = UiAutomation.ROTATION_UNFREEZE
-
-        override fun before() {
-            val settings = target.contentResolver
-            // A display that is locked already has its rotation in the settings, as the number UiAutomation takes.
-            if (Settings.System.getInt(settings, Settings.System.ACCELEROMETER_ROTATION, 1) == 0) usual = Settings.System.getInt(settings, Settings.System.USER_ROTATION, UiAutomation.ROTATION_FREEZE_0)
-            assertTrue("the display could not be locked upright", automation.setRotation(UiAutomation.ROTATION_FREEZE_0))
-        }
-
-        override fun after() {
-            automation.setRotation(usual)
-        }
-    }
-    @get:Rule(order = 2) val firstLaunchWithServer = object : ExternalResource() {
+    @get:Rule(order = 1) val firstLaunchWithServer = object : ExternalResource() {
         override fun before() {
             assumeTrue("this device has no camera", target.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
             assumeTrue("needs the backend on ${BuildConfig.API_URL_EMULATOR}", runCatching { api.health() }.isSuccess)
@@ -109,7 +89,7 @@ class DeviceFlowE2eTest {
             runCatching { client.deleteAccount(password) }
         }
     }
-    @get:Rule(order = 3) val app = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 2) val app = createAndroidComposeRule<MainActivity>()
 
     private fun text(id: Int, vararg args: Any) = target.getString(id, *args)
 
@@ -162,6 +142,10 @@ class DeviceFlowE2eTest {
         return clock.split(":").fold(0L) { seconds, part -> seconds * 60 + part.toLong() } * 1000 + tenths.toLong() * 100
     }
 
+    private fun orientation() = app.activity.resources.configuration.orientation
+
+    private fun waitForUpright(moment: String) = waitFor("The upright display $moment") { orientation() == Configuration.ORIENTATION_PORTRAIT }
+
     private fun addAndPickTeam(name: String) {
         app.onAllNodesWithText(text(R.string.match_team_pick)).onFirst().performClick()
         app.onNodeWithText(text(R.string.teams_new_label)).performTextInput(name)
@@ -170,6 +154,11 @@ class DeviceFlowE2eTest {
     }
 
     @Test fun aMatchIsRecordedUploadedAnalysedReviewedAndReported() {
+        // The journey taps what a tall display shows without scrolling, and the device lies on its side for the tests of the recording.
+        // So the activity asks for an upright display, whatever the phone's settings say. The camera screen turns it and gives this
+        // request back.
+        app.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        waitForUpright("at the start")
         // 01, then a new account through the start screen and the register form (version 0.8).
         app.onNodeWithText(text(R.string.action_start)).performClick()
         app.onNodeWithText(text(R.string.action_create_account)).performClick()
@@ -189,6 +178,7 @@ class DeviceFlowE2eTest {
         // 06: record until the recorder's own clock shows six seconds.
         val start = text(R.string.record_start)
         waitFor("The record button") { app.onAllNodesWithContentDescription(start).fetchSemanticsNodes().isNotEmpty() }
+        waitFor("The wide display of the camera") { orientation() == Configuration.ORIENTATION_LANDSCAPE }
         app.onNodeWithContentDescription(start).performClick()
         waitFor("Six recorded seconds on the recorder's clock", 60_000) {
             (6L..40L).any { second -> app.onAllNodesWithText(formatClock(second * 1000)).fetchSemanticsNodes().isNotEmpty() }
@@ -197,7 +187,7 @@ class DeviceFlowE2eTest {
 
         // The phone's own reading of the file, then the rights statement and the upload.
         waitForText(text(R.string.check_title))
-        waitFor("The display upright again after the camera") { app.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
+        waitForUpright("after the camera")
         app.onNodeWithText(text(R.string.check_rights)).performScrollTo().performClick()
         app.onNodeWithText(text(R.string.action_start_upload)).assertIsEnabled().performClick()
 
