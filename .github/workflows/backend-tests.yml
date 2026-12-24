@@ -24,3 +24,5 @@ jobs:
       - run: pytest -q
         env:
           VOLLEYSTAT_REQUIRE_FFMPEG: "1"
+      # The join tests that need minutes of real time: a server that stands still, a flood, limits on the polls.
+      - run: pytest -q -m slow
