@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
@@ -95,12 +96,12 @@ def start(storage: Path, *, join: JoinSettings | None = None, port: int = 0) -> 
     environment = {**os.environ, "VOLLEYSTAT_STORAGE": str(storage), "VOLLEYSTAT_DISK_FLOOR_GIB": "0",
                    links.KEY_VARIABLE: str(Path(folder.name) / "link.key")}
     with open(Path(folder.name) / "said.txt", "wb") as output:
-        process = subprocess.Popen([sys.executable, *program, "--port", str(port), "--analyzer", "none"], cwd=BACKEND,
-                                   env=environment, stdout=output, stderr=subprocess.STDOUT)
+        process = subprocess.Popen([sys.executable, *program, "--port", str(port), "--analyzer", "none"],
+                                   cwd=BACKEND, env=environment, stdout=output, stderr=subprocess.STDOUT)
     server = Server(process, port, storage, folder)
     try:
         until = time.monotonic() + 30
-        while (listening := re.search(r"running on http://127\.0\.0\.1:(\d+)", server.said())) is None:
+        while (listening := re.search(r"running on http://127\.0\.0\.1:(\d+) ", server.said())) is None:
             assert process.poll() is None and time.monotonic() < until, f"the server did not start: {server.said()}"
             time.sleep(0.01)
     except BaseException:
@@ -131,7 +132,8 @@ class Window:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["path"] == WINDOW_PATH:
             published = {pool_id: list(snapshot.waiting) for pool_id, snapshot in list(self.queue._snapshots.items())}
-            await JSONResponse({"readsByPolls": self.reads_by_polls, "waitingPolls": len(self.queue._polls),
+            waiting = Counter(poll.pool_id for poll in list(self.queue._polls.values()))
+            await JSONResponse({"readsByPolls": self.reads_by_polls, "waitingPolls": waiting,
                                 "published": published})(scope, receive, send)
             return
         poll = scope["type"] == "http" and scope["method"] == "GET" and scope["path"].startswith("/v1/join-attempts/")
@@ -272,16 +274,14 @@ db.execute("ROLLBACK")
 
 
 async def lock_from_outside(storage: Path, seconds: float) -> asyncio.Future:
-    """Another program holds the database for so many seconds, as an operator command does. Returns once it has the lock.
-    The future is done when the program ended, and its result is the moment at which it had the lock."""
+    """Another program holds the database for so many seconds, as an operator command does. Returns once it has the
+    lock. The future is done when the program ended."""
     program = await asyncio.create_subprocess_exec(sys.executable, "-c", FOREIGN_WRITER, str(storage / DATABASE),
                                                    str(seconds), stdout=asyncio.subprocess.PIPE)
     assert await program.stdout.readline() == b"locked\n"
-    locked_at = time.time()
 
-    async def ended() -> float:
+    async def ended() -> None:
         assert await program.wait() == 0
-        return locked_at
 
     return asyncio.ensure_future(ended())
 

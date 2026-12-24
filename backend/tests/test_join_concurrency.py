@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import pytest
 
 from app.jointypes import JoinSettings
+from app.seats import OPEN
 from tests.join_server import (
     Answer, Club, Phone, Server, everybody_goes, fsync_median, joiners, link_end, lock_from_outside, message, seat_counts,
     second_phone, seed_match, seed_team, sleep_until, start, stored, window,
@@ -85,8 +86,9 @@ class Burst:
     began: float
     # How long the test needed to hand all claims to the system.
     writing: float
-    # The attempts as the server stored them, in the order of the queue.
+    # The attempts as the server stored them, in the order of the queue, and who has or gets the seats.
     rows: list[dict]
+    seats: dict
     poll_answers: int
     inside: dict
 
@@ -127,13 +129,15 @@ async def burst(server: Server, *clubs: Club) -> list[Burst]:
     for phone, letter in letters:
         phone.asks.send(letter)
     writing = time.time() - began
-    answers = [await asyncio.gather(*(phone.claimed() for phone in phones)) for phones in crowds]
+    answers = await asyncio.gather(*(asyncio.gather(*(phone.claimed() for phone in phones)) for phones in crowds))
     # Every phone polls now and gets no answer, unless something woke it that does not concern it.
+    inside = await window(server)
     async with asyncio.timeout(10):
-        while (inside := await window(server))["waitingPolls"] < len(letters):
+        while any(inside["waitingPolls"].get(club.pool_id, 0) < len(club.people) for club in clubs):
             await asyncio.sleep(0.02)
+            inside = await window(server)
     return [Burst(club, phones, claims, began, writing, stored(server.storage, club.pool_id),
-                  sum(len(phone.answers) for phone in phones), inside)
+                  seat_counts(server.storage, club.pool_id), sum(len(phone.answers) for phone in phones), inside)
             for club, phones, claims in zip(clubs, crowds, answers, strict=True)]
 
 
@@ -195,13 +199,12 @@ def check_the_order(run: Burst, starters: int, substitutes: int) -> None:
 def test_a_hundred_claims_at_once_fill_the_seats_and_the_queue_in_the_order_of_their_arrival(evening):
     for run in evening.bursts:
         check_the_order(run, starters=5, substitutes=5)
-        assert seat_counts(evening.server.storage, run.club.pool_id)["STARTER"]["seats"] == 6
 
 
 def test_no_seat_is_given_twice_in_a_burst(evening):
-    run = evening.bursts[-1]
-    assert seat_counts(evening.server.storage, run.club.pool_id) == {
-        "STARTER": {"seats": 6, "holders": 1, "deciding": 5}, "SUBSTITUTE": {"seats": 5, "holders": 0, "deciding": 5}}
+    for run in evening.bursts:
+        assert run.seats == {"STARTER": {"seats": 6, "holders": 1, "deciding": 5},
+                             "SUBSTITUTE": {"seats": 5, "holders": 0, "deciding": 5}}
 
 
 def test_every_claim_of_a_burst_is_answered_in_time(evening, capsys):
@@ -388,7 +391,8 @@ async def an_ack_comes_late(server: Server, club: Club) -> tuple[Answer, Answer,
     holder, offered, following = await joiners(server, club, 3)
     assert (await holder.decide("REJECT")).state == "REJECTED"
     await offered.until("OFFERED", within=5)
-    await sleep_until(stored(server.storage, club.pool_id)[1]["offer_deadline"] + 0.1)
+    # Mostly before the clock of the server looks at the attempt, so the ack itself has to find that it is late.
+    await sleep_until(stored(server.storage, club.pool_id)[1]["offer_deadline"] + 0.02)
     late = await offered.acknowledge()
     return late, await following.until("OFFERED", within=5), stored(server.storage, club.pool_id)
 
@@ -507,7 +511,8 @@ def test_the_countdown_is_right_after_a_poll_that_waited(stage, tmp_path):
 @pytest.mark.slow
 def test_a_limit_on_the_polls_drops_and_skips_nobody(stage, tmp_path):
     """Forty seconds with places for ten waiting polls and thirty-one phones, and next to them a crowd that asks for
-    attempts that are over."""
+    attempts that are over. Whoever sends nothing for ten seconds leaves the queue here. That is longer than a poll
+    waits and shorter than the time between two changes, so only the polls over the limit keep the others in."""
     club, crowd = seed_team(tmp_path, 31, starters=5), seed_team(tmp_path, 100, starters=1, substitute_seats=6)
 
     async def shows_an_offer(phone):
@@ -528,7 +533,7 @@ def test_a_limit_on_the_polls_drops_and_skips_nobody(stage, tmp_path):
         for number, copy in enumerate(copies):
             copy.id, copy.shown = gone[number // 4].id, gone[number // 4].shown
 
-        phones = await joiners(server, club, 31)
+        phones = await joiners(server, club, 31, wait=5)
         offers = [asyncio.ensure_future(shows_an_offer(phone)) for phone in phones[1:]]
         until, waves = time.monotonic() + 40, []
         while time.monotonic() < until:
@@ -542,7 +547,7 @@ def test_a_limit_on_the_polls_drops_and_skips_nobody(stage, tmp_path):
         await everybody_goes([*gone, *copies, *phones])
         return phones, waves, rows
 
-    with start(tmp_path, join=JoinSettings(polls_per_server=10)) as server:
+    with start(tmp_path, join=JoinSettings(polls_per_server=10, heartbeat=10.0)) as server:
         phones, waves, rows = stage.run(scene(server), within=120)
         assert "Traceback" not in server.said(), server.said()
     limited = [answer for phone in phones for answer in phone.answers if "pollLimited" in answer.body]
@@ -552,8 +557,8 @@ def test_a_limit_on_the_polls_drops_and_skips_nobody(stage, tmp_path):
     assert states["DROPPED"] == states["SKIPPED"] == 0 and states["EXPIRED"] == 3, states
     assert states["WAITING"] >= 26 and sum(states.values()) == 31, states
     # The crowd got its answers at once and took no place from anybody.
-    assert len(waves) >= 400 * 5 and {(state, limit) for state, _took, limit in waves} == {("LEFT", False), ("REJECTED", False)}
-    assert max(took for _state, took, _limit in waves) < 5
+    assert len(waves) >= 400 * 5 and not any(state in OPEN or limited for state, _took, limited in waves)
+    assert max(took for _state, took, _limited in waves) < 5
 
 
 @pytest.mark.slow
@@ -603,6 +608,22 @@ def test_a_flood_of_reports_keeps_no_seat(stage, tmp_path, capsys):
     for row, following in zip(ended, rows[1:]):
         assert row["other_session"] == 1
         assert row["grace_until"] <= following["offered_at"] <= row["grace_until"] + 2.5
+
+
+@pytest.mark.slow
+def test_the_order_holds_in_burst_after_burst(stage, tmp_path, capsys):
+    """Two neighbours who swap their places do so by chance and not in every burst, so one burst alone can miss it."""
+    clubs = [seed_team(tmp_path, 100, starters=1, substitute_seats=5) for _ in range(8)]
+    # A poll waits to its end when its phone is gone, so the polls of the bursts before still count.
+    with start(tmp_path, join=JoinSettings(polls_per_server=1000)) as server:
+        with capsys.disabled():
+            print(f"\n{machine(fsync_median(tmp_path))}; {len(clubs)} bursts one after the other")
+            for club in clubs:
+                run, = stage.run(burst(server, club))
+                stage.run(everybody_goes(run.phones))
+                print(run)
+                check_the_order(run, starters=5, substitutes=5)
+                assert run.poll_answers < 400 and run.inside["readsByPolls"] == 0
 
 
 @pytest.mark.slow

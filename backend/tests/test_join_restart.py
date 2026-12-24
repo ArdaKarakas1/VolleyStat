@@ -5,6 +5,7 @@ waits for a seat can do anything about that, so nobody may lose a place for a me
 real process stands still, dies and stops while phones poll it. The teams and the people are made up.
 """
 import asyncio
+import signal
 import time
 
 import pytest
@@ -148,6 +149,7 @@ def test_a_stop_with_open_polls_ends_within_four_seconds(tmp_path):
 SHORT = JoinSettings(hold=3.0, offer_ack=2.0, heartbeat=3.0, ticket_wait=3.0)
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="this system cannot stop a process and let it go on")
 @pytest.mark.parametrize("stop, join, wait", [
     pytest.param(5.0, SHORT, 1, id="five seconds with short times"),
     pytest.param(35.0, None, 15, id="35 seconds with the times of the product", marks=pytest.mark.slow),
