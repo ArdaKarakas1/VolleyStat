@@ -291,9 +291,9 @@ data class TeamsUi(
     /** The app reads and encodes the picture that Logo Seç picked. It has sent nothing yet, so the form waits for no server (AP-7). */
     val preparingLogo: Boolean = false,
     /**
-     * The screen whose action the server took and which has not closed yet (AP-2). The navigation reads it from here: a dark
-     * theme, a text size or a language builds the activity anew while a call is on its way, and only the activity that is
-     * on the screen when the answer comes can close the screen or open the next one.
+     * The screen whose action the server took and which has not closed yet (AP-2). The navigation reads it from here: a
+     * text size or a language builds the activity anew while a call is on its way, and only the activity that is on the
+     * screen when the answer comes can close the screen or open the next one.
      */
     val done: TeamDone? = null,
 ) {
@@ -351,6 +351,13 @@ data class AppUiState(
     val serverTest: ServerTest = ServerTest.IDLE,
     val recordings: List<RecordingFile> = emptyList(),
     val readingVideo: Boolean = false,
+    /**
+     * The recorder ended, and [videoRead]: the phone read the video the user picked or recorded. Both are marks for the
+     * navigation, which clears them and closes the recorder or opens the check screen: they reach the navigation of the
+     * activity that is on the screen now, also after a rebuild (A-RB-1).
+     */
+    val captureEnded: Boolean = false,
+    val videoRead: Boolean = false,
     val sourceProblem: SourceProblem? = null,
     /** The match whose removal the server did not confirm; the record is kept and the screen says why. */
     val removalProblem: RemovalProblem? = null,
@@ -427,6 +434,10 @@ data class AnalysisUi(
     val correctionProblem: CorrectionProblem? = null,
     /** With OVERLAP: the number of the rally that is in the way, when it is on the list. */
     val overlapsRally: Int? = null,
+    /** The screen (its back stack entry) whose correction the server applied. That screen clears this and closes. */
+    val correctedOn: String? = null,
+    /** The screen that sent the correction [correctionProblem] is about. */
+    val problemOn: String? = null,
 ) {
     val card: ReviewCard? get() = deck?.cards?.getOrNull(cursor)
 
@@ -453,6 +464,7 @@ data class AnalysisUi(
         return copy(
             job = job, jobLoad = load, deck = null, cursor = 0, saving = false, reviewProblem = null,
             rallies = null, ralliesLoad = RalliesLoad.LOADING, correcting = false, correctionProblem = null, overlapsRally = null,
+            correctedOn = null, problemOn = null,
         )
     }
 }
@@ -503,6 +515,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val resolver = application.contentResolver
     private val recordingsFolder: File get() = (space ?: signedOut).recordings
     @Volatile private var uploadJob: Job? = null
+    /** The read of a picked or recorded video on its way. It ends with the account whose draft waits for it. */
+    @Volatile private var readJob: Job? = null
 
     private val _state: MutableStateFlow<AppUiState>
     val state: StateFlow<AppUiState>
@@ -539,6 +553,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         state = _state.asStateFlow()
         // A question put before the phone remembered whom it was put to belongs to the account that sees it now.
         if (legacy != null && asked == null) saved?.let { changeDevice { settings -> settings.copy(legacyAskedUser = sha256Hex(it.userId)) } }
+        claimRecording()
     }
 
     /**
@@ -612,7 +627,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun discardDraft() = change { it.copy(draft = Draft()) }
 
-    /** Creates the private file the in-app recorder writes to and remembers it across process death. */
+    /** Creates the private file the in-app recorder writes to. The stored draft names it, so that a next start can take it over ([claimRecording]). */
     fun prepareCapture(): File {
         recordingsFolder.mkdirs()
         // An earlier attempt that recorded nothing leaves an empty placeholder behind.
@@ -624,8 +639,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onCameraMissing() = _state.update { it.copy(sourceProblem = SourceProblem.CAMERA_MISSING) }
 
-    /** The file decides whether something was recorded, not the recorder's last callback. */
-    fun onCaptureFinished(onReady: () -> Unit) {
+    /** The recorder ended. The file decides whether something was recorded, not the recorder's last callback. */
+    fun onCaptureFinished() {
+        _state.update { it.copy(captureEnded = true) }
         val path = _state.value.draft.pendingCapturePath ?: return
         val file = File(path)
         if (file.length() <= 0) {
@@ -633,24 +649,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             change { it.copy(draft = it.draft.copy(pendingCapturePath = null), sourceProblem = SourceProblem.CAMERA_EMPTY) }
             return
         }
-        readVideo(onReady) { inspector.describeRecording(file) }
+        readVideo { inspector.describeRecording(file) }
     }
 
-    fun onVideoPicked(uri: Uri, onReady: () -> Unit) = readVideo(onReady) { inspector.describePicked(uri) }
+    fun onVideoPicked(uri: Uri) = readVideo { inspector.describePicked(uri) }
 
-    private fun readVideo(onReady: () -> Unit, describe: () -> LocalVideo?) {
-        _state.update { it.copy(readingVideo = true, sourceProblem = null) }
-        viewModelScope.launch {
+    fun clearCaptureEnded() = _state.update { it.copy(captureEnded = false) }
+
+    fun clearVideoRead() = _state.update { it.copy(videoRead = false) }
+
+    /**
+     * Takes over the recording a stored draft still waits for: the app or the session ended before the recorder's file reached
+     * the draft. The source screen then offers it, and nothing opens by itself. A recorder that was cut off can leave a file
+     * no player reads. The phone finds no length in such a file, so the draft stays as it was, and Profil still lists the file.
+     */
+    private fun claimRecording() {
+        val path = _state.value.draft.pendingCapturePath ?: return
+        val file = File(path).takeIf { it.length() > 0 } ?: return
+        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null } }
+    }
+
+    /**
+     * Reads a video into the draft. The user just picked or recorded it, so the end of the read opens the check screen or says
+     * what went wrong. Nobody waits for a [claimed] recording. It goes into the draft only while the draft still waits for that
+     * file: the user may have started the next recording meanwhile, and the draft then waits for the new one.
+     */
+    private fun readVideo(claimed: String? = null, describe: () -> LocalVideo?) {
+        val userWaits = claimed == null
+        _state.update { it.copy(readingVideo = true, videoRead = false, sourceProblem = null) }
+        readJob = viewModelScope.launch {
             val video = withContext(Dispatchers.IO) { runCatching(describe).getOrNull() }
             change {
+                if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false)
                 it.copy(
-                    readingVideo = false,
+                    readingVideo = false, videoRead = userWaits && video != null,
                     draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null),
-                    sourceProblem = if (video == null) SourceProblem.UNREADABLE else null,
+                    sourceProblem = if (userWaits && video == null) SourceProblem.UNREADABLE else null,
                     recordings = listRecordings(),
                 )
             }
-            if (video != null) onReady()
         }
     }
 
@@ -1131,35 +1168,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // Each correction says how it is recognised on a list: the ids of the rallies it leaves
     // there, or null when the list does not show it. That is how the app finds a correction
     // whose answer was lost.
+    // Each also names the [screen] that sent it, by its back stack entry. The state carries the outcome
+    // back to that screen (correctedOn and problemOn), also when Android rebuilt the activity meanwhile.
 
-    fun addRally(startMs: Long, endMs: Long, onDone: () -> Unit) =
-        correct(onDone, found = { list -> list.rallies.filter { !it.fromAnalyzer && it.startMs == startMs && it.endMs == endMs }.map { it.id }.ifEmpty { null } }) { api, jobId, version ->
+    fun addRally(startMs: Long, endMs: Long, screen: String? = null, onDone: () -> Unit = {}) =
+        correct(screen, onDone, found = { list -> list.rallies.filter { !it.fromAnalyzer && it.startMs == startMs && it.endMs == endMs }.map { it.id }.ifEmpty { null } }) { api, jobId, version ->
             api.addRally(jobId, startMs, endMs, version)
         }
 
-    fun moveRally(rallyId: String, startMs: Long, endMs: Long, onDone: () -> Unit) =
-        correct(onDone, found = { list -> list.rallies.filter { it.id == rallyId && it.startMs == startMs && it.endMs == endMs }.map { it.id }.ifEmpty { null } }) { api, _, version ->
+    fun moveRally(rallyId: String, startMs: Long, endMs: Long, screen: String? = null, onDone: () -> Unit = {}) =
+        correct(screen, onDone, found = { list -> list.rallies.filter { it.id == rallyId && it.startMs == startMs && it.endMs == endMs }.map { it.id }.ifEmpty { null } }) { api, _, version ->
             api.moveRally(rallyId, startMs, endMs, version)
         }
 
     /** The later part keeps the id of the rally and starts where the cut was made. The new part ends there. */
-    fun splitRally(rallyId: String, atMs: Long, onDone: () -> Unit) =
-        correct(onDone, found = { list ->
+    fun splitRally(rallyId: String, atMs: Long, screen: String? = null, onDone: () -> Unit = {}) =
+        correct(screen, onDone, found = { list ->
             list.rallies.firstOrNull { it.id == rallyId && it.startMs == atMs }?.let { later -> listOfNotNull(list.rallies.firstOrNull { it.endMs == atMs }?.id, later.id) }
         }) { api, _, version -> api.splitRally(rallyId, atMs, version) }
 
     /** The rally stays and starts where the rally before it started. */
-    fun mergeWithPrevious(rallyId: String, onDone: () -> Unit) {
+    fun mergeWithPrevious(rallyId: String, screen: String? = null, onDone: () -> Unit = {}) {
         val before = _analysis.value.rallies?.rallies.orEmpty()
         val startOfPrevious = before.firstOrNull { it.id == rallyId }?.let { rally -> before.firstOrNull { it.sequence == rally.sequence - 1 } }?.startMs
-        correct(onDone, found = { list -> list.rallies.filter { startOfPrevious != null && it.id == rallyId && it.startMs == startOfPrevious }.map { it.id }.ifEmpty { null } }) { api, _, version ->
+        correct(screen, onDone, found = { list -> list.rallies.filter { startOfPrevious != null && it.id == rallyId && it.startMs == startOfPrevious }.map { it.id }.ifEmpty { null } }) { api, _, version ->
             api.mergeWithPrevious(rallyId, version)
         }
     }
 
     /** The user's statement that the list holds every rally of the video, for the list that is on screen. */
-    fun confirmRallyList(onDone: () -> Unit) =
-        correct(onDone, found = { list -> emptyList<String>().takeIf { list.confirmed } }) { api, jobId, version ->
+    fun confirmRallyList(screen: String? = null, onDone: () -> Unit = {}) =
+        correct(screen, onDone, found = { list -> emptyList<String>().takeIf { list.confirmed } }) { api, jobId, version ->
             Correction(emptyList(), emptyList(), api.confirmRallyList(jobId, version))
         }
 
@@ -1169,18 +1208,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * corrections stay, so the cards are not read again. A lost answer is found on the list: the
      * list names the rule it was counted with.
      */
-    fun changeMatchRules(rules: MatchRules, onDone: () -> Unit) {
+    fun changeMatchRules(rules: MatchRules, screen: String? = null, onDone: () -> Unit = {}) {
         val matchId = _analysis.value.matchId ?: return
         val serverMatchId = _state.value.matches.firstOrNull { it.localId == matchId }?.session?.serverMatchId ?: return
         // The request names the rule of the list the app last read: the one the list on screen was counted with.
         val seen = _analysis.value.rallies?.rules ?: return
-        correct(onDone, found = { list -> emptyList<String>().takeIf { list.rules == rules } }, readsCards = false) { api, _, _ ->
+        correct(screen, onDone, found = { list -> emptyList<String>().takeIf { list.rules == rules } }, readsCards = false) { api, _, _ ->
             api.putMatchRules(serverMatchId, rules, seen)
             Correction(emptyList(), emptyList(), job = null)
         }
     }
 
-    fun clearCorrectionProblem() = _analysis.update { it.copy(correctionProblem = null, overlapsRally = null) }
+    fun clearCorrectionProblem() = _analysis.update { it.copy(correctionProblem = null, overlapsRally = null, problemOn = null) }
+
+    fun clearCorrected() = _analysis.update { it.copy(correctedOn = null) }
 
     /**
      * Sends one correction made on the list that is on screen. Whatever the outcome, the list is
@@ -1194,6 +1235,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * the user to redo the correction would apply it to another rally.
      */
     private fun correct(
+        screen: String?,
         onDone: () -> Unit,
         found: (RallyList) -> List<String>?,
         readsCards: Boolean = true,
@@ -1204,7 +1246,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val jobId = ui.job?.id ?: return
         val list = ui.rallies ?: return
         if (ui.correcting) return
-        _analysis.update { it.copy(correcting = true, correctionProblem = null, overlapsRally = null) }
+        _analysis.update { it.copy(correcting = true, correctionProblem = null, overlapsRally = null, correctedOn = null, problemOn = null) }
         viewModelScope.launch {
             val sent = withContext(Dispatchers.IO) {
                 try {
@@ -1271,6 +1313,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     deck = deck ?: current.deck, cursor = cursor ?: current.cursor,
                     correcting = false, correctionProblem = problem,
                     overlapsRally = rallies?.rallies?.firstOrNull { it.id == blocker }?.sequence,
+                    correctedOn = screen.takeIf { applied }, problemOn = screen.takeUnless { applied },
                 )
             }
             if (shown && job != null) rememberAnalysis(matchId, job.summary)
@@ -2385,6 +2428,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun switchAccount(next: Session?, nextSpace: AccountSpace?, account: (AccountUi) -> AccountUi) {
         uploadJob?.cancel()
+        readJob?.cancel()
         watchJob?.cancel()
         // The team calls of the account that leaves stop, and its pending Takım Kur id goes (plan D1).
         cancelTeamCalls()
@@ -2395,13 +2439,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     matches = stored.matches, teams = stored.teams, draft = stored.draft, upload = null, readingVideo = false,
-                    sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
+                    captureEnded = false, videoRead = false, sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
                     serverTeams = TeamsUi(),
                 )
             }
         }
         _analysis.value = AnalysisUi()
         pendingDecision = null
+        claimRecording()
     }
 
     /**

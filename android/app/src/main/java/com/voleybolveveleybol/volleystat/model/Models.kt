@@ -156,7 +156,7 @@ data class Draft(
     val homeTeamId: String? = null,
     val awayTeamId: String? = null,
     val video: LocalVideo? = null,
-    /** Camera target handed to the recorder; kept so a recreated activity can still claim it. */
+    /** The recorder's file until its video is in [video]. An app that was ended in between takes it over at its next start. */
     val pendingCapturePath: String? = null,
     /** Every new match starts with the FIVB rule, so a standard match needs no touch. */
     val rules: MatchRules = MatchRules.FIVB,

@@ -240,21 +240,13 @@ fun VolleyStatApp(
     }
     fun roster(teamId: String?) = state.teams.firstOrNull { it.id == teamId }?.players.orEmpty()
 
-    /**
-     * Runs [then] once with the team's id when the server took the action that the team screen [screen] (its back stack entry)
-     * sent. The answer comes through the state, so it reaches the navigation of the activity that is on the screen now, also
-     * when the one that sent the call was rebuilt meanwhile for a dark theme, a text size or a language (AP-2).
-     */
+    /** Runs [then] once with the team's id when the server took the action that the team screen [screen] (its back stack entry) sent. */
     @Composable
-    fun WhenTeamDone(screen: String, then: (teamId: String) -> Unit) {
-        val done = state.serverTeams.done?.takeIf { it.screen == screen }
-        LaunchedEffect(done) {
-            if (done != null) {
-                viewModel.clearTeamDone()
-                then(done.teamId)
-            }
-        }
-    }
+    fun WhenTeamDone(screen: String, then: (teamId: String) -> Unit) =
+        OnMark(state.serverTeams.done?.takeIf { it.screen == screen }, viewModel::clearTeamDone) { then(it.teamId) }
+
+    /** The check screen on top of the source screen. If the user has left the source screen by now, nothing opens on its own. */
+    fun openCheck() { if (nav.currentDestination?.route == Routes.NEW_VIDEO) go(Routes.NEW_CHECK) }
 
     val itemColors = NavigationSuiteDefaults.itemColors(
         navigationBarItemColors = NavigationBarItemDefaults.colors(
@@ -271,13 +263,14 @@ fun VolleyStatApp(
      * The analysis state for a screen of the rally list. The shared state may still hold another
      * match, and a list that was read before the last winner decision is not the list the server
      * holds any more: the screen then waits for the new one instead of showing the old one.
+     * [entry] is the screen itself.
      */
     @Composable
-    fun rallyState(match: MatchRecord): AnalysisUi {
+    fun rallyState(entry: NavBackStackEntry, match: MatchRecord): AnalysisUi {
         val own = if (analysis.matchId == match.localId) analysis else AnalysisUi(matchId = match.localId)
         LaunchedEffect(match.localId) {
-            // A problem belongs to the screen it happened on.
-            viewModel.clearCorrectionProblem()
+            // A problem belongs to the screen it happened on. That screen keeps it when Android rebuilds the activity.
+            if (analysis.problemOn != entry.id) viewModel.clearCorrectionProblem()
             if (analysis.matchId != match.localId || analysis.job == null) viewModel.watchAnalysis(match.localId, startIfMissing = false)
         }
         // Without a job there is no list to wait for. The screens read the reason from the job itself (jobProblem).
@@ -296,6 +289,9 @@ fun VolleyStatApp(
         // The shared state may still hold another match. This screen only ever shows its own.
         val shown = if (analysis.matchId == match.localId) analysis else AnalysisUi(matchId = match.localId)
         LaunchedEffect(match.localId) {
+            // A problem belongs to the screen it happened on (see rallyState). The answers given here may take away the
+            // reason the list below was refused for, so the list does not repeat it on the way back.
+            viewModel.clearCorrectionProblem()
             if (analysis.matchId != match.localId || analysis.job == null) viewModel.watchAnalysis(match.localId, startIfMissing = false)
         }
         // Opening the screen goes to the card it was opened for. Coming back to it, from the range
@@ -346,7 +342,8 @@ fun VolleyStatApp(
         // Closes this editor, once. An applied correction closes it, and so does a list that no longer holds what
         // it was opened on. After an added rally both happen, and the second one must not close the screen below.
         val done: () -> Unit = { if (nav.currentBackStackEntry?.id == entry.id) nav.popBackStack() }
-        val shown = rallyState(match)
+        val shown = rallyState(entry, match)
+        OnMark(shown.correctedOn?.takeIf { it == entry.id }, viewModel::clearCorrected) { done() }
         // Opened from the review, the list in memory is older than the answers the user just gave. It can also
         // turn old while this screen is open, when the answer to a winner decision arrives late.
         val missing = shown.rallies == null
@@ -366,10 +363,10 @@ fun VolleyStatApp(
                 val fromReview = below == Routes.REVIEW || below == Routes.REVIEW_AT
                 RallyEditorScreen(
                     target, shown, editorVideo(url, startMs, viewModel.playbackHeaders()),
-                    onMove = { start, end -> if (rally != null) viewModel.moveRally(rally.id, start, end) { done() } },
-                    onSplit = { at -> if (rally != null) viewModel.splitRally(rally.id, at) { done() } },
-                    onMerge = { if (rally != null) viewModel.mergeWithPrevious(rally.id) { done() } },
-                    onAdd = { start, end -> viewModel.addRally(start, end) { done() } },
+                    onMove = { start, end -> if (rally != null) viewModel.moveRally(rally.id, start, end, entry.id) },
+                    onSplit = { at -> if (rally != null) viewModel.splitRally(rally.id, at, entry.id) },
+                    onMerge = { if (rally != null) viewModel.mergeWithPrevious(rally.id, entry.id) },
+                    onAdd = { start, end -> viewModel.addRally(start, end, entry.id) },
                     onBack = { nav.popBackStack() },
                     onChooseWinner = if (rally == null || fromReview) null else ({
                         nav.navigate(Routes.reviewAt(match.localId, rally.id)) { popUpTo(route) { inclusive = true }; launchSingleTop = true }
@@ -392,7 +389,8 @@ fun VolleyStatApp(
         }
         // Closes this screen, once, and never the screen below it.
         val done: () -> Unit = { if (nav.currentBackStackEntry?.id == entry.id) nav.popBackStack() }
-        val shown = rallyState(match)
+        val shown = rallyState(entry, match)
+        OnMark(shown.correctedOn?.takeIf { it == entry.id }, viewModel::clearCorrected) { done() }
         val missing = shown.rallies == null
         LaunchedEffect(shown.job?.id, missing) { if (shown.job != null && missing) viewModel.loadRallies(match.localId) }
         // The user's choice, not saved yet. A winner answer that lands now moves the list on, and screen 13
@@ -403,7 +401,7 @@ fun VolleyStatApp(
             RallyEditorWaiting(stringResource(R.string.rule_title), shown, onRetry = { viewModel.retryRallies(match.localId) }, onBack = { nav.popBackStack() })
         } else {
             MatchRulesScreen(
-                list.rules, onSave = { rules -> viewModel.changeMatchRules(rules) { done() } },
+                list.rules, onSave = { rules -> viewModel.changeMatchRules(rules, entry.id) },
                 // A problem belongs to this screen. Cleared on the way out, it does not flash on the list below.
                 onBack = { viewModel.clearCorrectionProblem(); nav.popBackStack() },
                 onList = true, listConfirmed = list.confirmed, sending = shown.correcting, problem = shown.correctionProblem,
@@ -415,6 +413,15 @@ fun VolleyStatApp(
             )
         }
     }
+
+    // A video on its way into the draft. These two watch over every screen: a mark that waited for its own screen would open
+    // the check screen when the user comes back to the source screen later. The recorder closes first: the source screen
+    // under it says when nothing was recorded, and the check screen opens on top of the source screen only.
+    OnMark(state.captureEnded.takeIf { it }, viewModel::clearCaptureEnded) {
+        if (nav.currentDestination?.route == Routes.NEW_RECORD) nav.popBackStack(Routes.NEW_VIDEO, inclusive = false)
+    }
+    // Reading a video takes a moment.
+    OnMark(state.videoRead.takeIf { it }, viewModel::clearVideoRead) { openCheck() }
 
     NavigationSuiteScaffold(
         // Task screens have no bottom bar: one step, one action, and back pops one step.
@@ -699,14 +706,11 @@ fun VolleyStatApp(
                     onOpenRoster = { go(Routes.roster(it.id)) }, onContinue = { go(Routes.NEW_VIDEO) }, onBack = { nav.popBackStack() },
                 )
             }
-            composable(Routes.NEW_VIDEO) { VideoRoute(state, viewModel, nav) }
+            composable(Routes.NEW_VIDEO) { VideoRoute(state, viewModel, nav, onCheck = ::openCheck) }
             composable(Routes.NEW_RECORD) {
-                // Reading the file takes a moment. If the user has left the source screen by then, nothing opens on its own.
-                val toCheck = { if (nav.currentDestination?.route == Routes.NEW_VIDEO) nav.navigate(Routes.NEW_CHECK) { popUpTo(Routes.NEW_VIDEO); launchSingleTop = true } }
                 RecordRoute(
                     prepareFile = viewModel::prepareCapture,
-                    // Back to the source screen first: if nothing was recorded, that is where the message appears.
-                    onRecorded = { nav.popBackStack(Routes.NEW_VIDEO, inclusive = false); viewModel.onCaptureFinished(toCheck) },
+                    onRecorded = viewModel::onCaptureFinished,
                     onUseGallery = { nav.popBackStack() }, onBack = { nav.popBackStack() },
                 )
             }
@@ -789,7 +793,7 @@ fun VolleyStatApp(
                 if (match?.check?.videoId == null) {
                     LaunchedEffect(Unit) { leave(Routes.RALLIES) }
                 } else {
-                    val shown = rallyState(match)
+                    val shown = rallyState(entry, match)
                     // Read again whenever the screen comes back: a decision made in review changes the scores of the
                     // list. Read once more when the list in memory turns out to be old: the answer to a winner
                     // decision can arrive after this screen opened, and nothing else would fetch the list it moved on.
@@ -804,7 +808,7 @@ fun VolleyStatApp(
                     RalliesScreen(
                         match, shown,
                         onOpenRally = { go(Routes.rally(match.localId, it.id)) }, onOpenGap = { go(Routes.gap(match.localId, it)) },
-                        onConfirm = { viewModel.confirmRallyList {} },
+                        onConfirm = { viewModel.confirmRallyList(entry.id) },
                         // A new screen on top, so that back leads to this list again.
                         onOpenReview = { go(Routes.reviewAt(match.localId, it.id)) },
                         onRetry = { viewModel.retryRallies(match.localId) }, onBack = { nav.popBackStack() },
@@ -826,8 +830,23 @@ fun VolleyStatApp(
 }
 
 /**
+ * Runs [then] once for a [mark] that the view model left in its state, after [clear] took the mark out. A callback given to the
+ * view model holds the navigation of the activity it came from. Android may have rebuilt that activity (for a text size or a
+ * language) by the time the call ends. A mark in the state reaches the navigation that is on the screen now (AP-2).
+ */
+@Composable
+private fun <T : Any> OnMark(mark: T?, clear: () -> Unit, then: (T) -> Unit) {
+    LaunchedEffect(mark) {
+        if (mark != null) {
+            clear()
+            then(mark)
+        }
+    }
+}
+
+/**
  * Stops the account call of a screen the user leaves: a busy server's repeats end there (design
- * 10.7, R10). A screen the system recreates for a dark theme, a language or a font size is not
+ * 10.7, R10). A screen the system recreates for a language or a font size is not
  * left. Its call goes on, and the answer reaches the screen that comes back (review finding F8).
  */
 @Composable
@@ -852,17 +871,15 @@ private fun teamBack(busy: Boolean, onBack: () -> Unit): () -> Unit {
 
 /** 05 with its system launcher. The picker hands over exactly one video and needs no storage permission. */
 @Composable
-private fun VideoRoute(state: AppUiState, viewModel: AppViewModel, nav: NavHostController) {
+private fun VideoRoute(state: AppUiState, viewModel: AppViewModel, nav: NavHostController, onCheck: () -> Unit) {
     val context = LocalContext.current
     var camera by rememberSaveable { mutableStateOf(true) }
-    // Reading a picked video takes a moment. If the user has left this screen by then, nothing opens on its own.
-    val toCheck = { if (nav.currentDestination?.route == Routes.NEW_VIDEO) nav.navigate(Routes.NEW_CHECK) { launchSingleTop = true } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         // A dismissed picker returns null and leaves the current choice alone.
         if (uri != null) {
             // Keep read access across restarts so an interrupted upload can continue later.
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            viewModel.onVideoPicked(uri, toCheck)
+            viewModel.onVideoPicked(uri)
         }
     }
     VideoSourceScreen(
@@ -870,6 +887,6 @@ private fun VideoRoute(state: AppUiState, viewModel: AppViewModel, nav: NavHostC
         onSelect = { camera = it },
         onGo = { if (camera) nav.navigate(Routes.NEW_RECORD) { launchSingleTop = true } else picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
         onOpenGuide = { nav.navigate(Routes.GUIDE) { launchSingleTop = true } }, onBack = { nav.popBackStack() },
-        existing = state.draft.video, onContinueExisting = toCheck,
+        existing = state.draft.video, onContinueExisting = onCheck,
     )
 }

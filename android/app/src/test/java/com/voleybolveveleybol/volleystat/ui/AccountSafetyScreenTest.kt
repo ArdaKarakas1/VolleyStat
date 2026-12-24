@@ -232,7 +232,7 @@ class AccountSafetyScreenTest {
     }
 
     /**
-     * The second review's R2-D: a dark theme switch rebuilds the screen while the change is on its way, and the
+     * The second review's R2-D: a new text size rebuilds the screen while the change is on its way, and the
      * call goes on (F8). The rebuilt screen has empty fields by design, so it can not commit the new password.
      * It says so instead of closing as if the password manager had it.
      */
