@@ -189,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         if not db_path.is_file():
             print(f"The folder {storage} holds no VolleyStat database.", file=sys.stderr)
             return 1
+        # Storage of an earlier server gets its new tables here, as the next start of the server would give them.
         migrate(db_path)
         return storage_top(db_path, args.top)
     storage.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -8,13 +8,14 @@ from app import admin
 from app.db import migrate, new_id
 from app.quotas import GIB
 from tests.helpers import execute, session_for, user_id_of
+from tests.test_migration_accounts import back_to_before_accounts
 
 
 def give_video(storage, username, size, status="COMPLETED", match_status="PERSONAL"):
     """A match of the account with one upload of `size` bytes. No byte of it is on the disk."""
     match_id = new_id()
-    owner = user_id_of(storage, username) if match_status == "PERSONAL" else None
-    execute(storage, "INSERT INTO matches(id, home_team, away_team, status, owner_user_id) VALUES(?,'A','B',?,?)", match_id, match_status, owner)
+    execute(storage, "INSERT INTO matches(id, home_team, away_team, status, owner_user_id) VALUES(?,'A','B',?,?)",
+            match_id, match_status, user_id_of(storage, username))
     execute(storage, "INSERT INTO uploads(id, match_id, file_name, mime_type, expected_size, status)"
                      " VALUES(?,?,'mac.mp4','video/mp4',?,?)",
             new_id(), match_id, size, status)
@@ -33,9 +34,9 @@ def filled(storage):
     give_video(storage, "test.cok", 5 * GIB // 2, status="UPLOADING")
     give_video(storage, "test.bir", 2 * GIB, status="FINALIZING")
     give_video(storage, "test.iki", 2 * GIB)
-    # An upload that ended without a video and a match of no account.
+    # An upload that ended without a video, and a match that is not personal: the quota counts neither of them.
     give_video(storage, "test.bos", 3 * GIB, status="ABORTED")
-    give_video(storage, None, 3 * GIB, match_status="LEGACY")
+    give_video(storage, "test.bos", 3 * GIB, match_status="LEGACY")
     return storage
 
 
@@ -84,6 +85,13 @@ def test_the_command_writes_nothing(filled):
         before = seen()
         assert run(filled, "--top") == 0
         assert seen() == before
+
+
+def test_the_storage_of_a_server_before_accounts_answers_too(filled, capsys):
+    """The operator may ask right after an update, before the new server opened the storage once."""
+    back_to_before_accounts(filled)
+    assert run(filled, "--top") == 0
+    assert capsys.readouterr().out == "Hiçbir hesap kişisel video tutmuyor.\n"
 
 
 def test_a_folder_without_a_server_is_not_made_into_one(tmp_path, capsys):

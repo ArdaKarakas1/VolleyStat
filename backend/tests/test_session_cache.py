@@ -142,6 +142,9 @@ def test_a_password_change_ends_the_polls_of_the_other_phones_at_once(joining):
     assert refused.status_code == 403 and joining.polls() == [200, 200, 200]
     changed = joining.phones[1].put("/v1/me/password", json={"currentPassword": PASSWORD, "newPassword": NEW_PASSWORD})
     assert changed.status_code == 200, changed.text
+    # The phone that changed the password goes on from the memory. Its next poll has no session to read again.
+    hashes = [accounts.digest(phone.headers["Authorization"][7:]) for phone in joining.phones]
+    assert [token_hash in joining.sessions._entries for token_hash in hashes] == [False, True]
     assert joining.polls() == [401, 200, 200]
 
 
