@@ -9,6 +9,7 @@ import com.voleybolveveleybol.volleystat.data.Session
 import com.voleybolveveleybol.volleystat.data.SessionStore
 import com.voleybolveveleybol.volleystat.data.SignedIn
 import com.voleybolveveleybol.volleystat.data.StoredState
+import com.voleybolveveleybol.volleystat.model.LinkRef
 import com.voleybolveveleybol.volleystat.model.Settings
 import java.io.File
 import java.util.UUID
@@ -36,13 +37,13 @@ object TestAccounts {
         DeviceStore(File(context.filesDir, "device.json"), File(context.filesDir, "volleystat.json")).save(settings)
 
     /**
-     * Opens a fresh account on a backend that runs with VOLLEYSTAT_SIGNUP=open and returns it. The
-     * caller deletes it afterwards with [deleteOnBackend].
+     * Opens a fresh account on a backend that runs with VOLLEYSTAT_SIGNUP=open, through the invite
+     * [link] when the test names one, and returns it. The caller deletes it afterwards with [deleteOnBackend].
      */
-    fun registerOnBackend(url: String): Pair<SignedIn, String> {
+    fun registerOnBackend(url: String, link: LinkRef? = null): Pair<SignedIn, String> {
         val password = "e2e şifresi ${UUID.randomUUID()}"
         val username = "e2e_" + UUID.randomUUID().toString().replace("-", "").take(20)
-        return ApiClient(url).register(username, "E2E Kullanıcı", password, null) to password
+        return ApiClient(url).register(username, "E2E Kullanıcı", password, null, link) to password
     }
 
     /** Deletes the account; from server 0.9 on the server deletes the account's matches with it. */
