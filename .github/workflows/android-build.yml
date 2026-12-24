@@ -134,9 +134,15 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
           working-directory: android
-          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          # The emulator lies on its side, as a phone on the tripod does: a phone that feels upright records upright, and no test can
+          # turn a device. Each line runs in a shell of its own, and the first one that fails ends the step. adb answers with 0 even when the
+          # console refuses a command, so the second line reads the sensor back.
+          script: |
+            adb emu sensor set acceleration 9.81:0:0
+            adb emu sensor get acceleration | grep 'acceleration = 9[.]8' || { echo 'The emulator does not lie on its side.'; exit 1; }
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest
       - name: The device tests must have run, not skipped
-        run: python tools/require_tests_ran.py android/app/build/outputs/androidTest-results 4
+        run: python tools/require_tests_ran.py android/app/build/outputs/androidTest-results 5
       # A failed device run is diagnosed from this log: every request the app made and its status.
       - name: Backend log
         if: always()
@@ -192,7 +198,11 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           working-directory: android
-          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.voleybolveveleybol.volleystat.LogoDeviceTest
+          # This emulator lies as the one of the device job does, so a test that moves here meets the same phone. See there for the two lines.
+          script: |
+            adb emu sensor set acceleration 9.81:0:0
+            adb emu sensor get acceleration | grep 'acceleration = 9[.]8' || { echo 'The emulator does not lie on its side.'; exit 1; }
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.voleybolveveleybol.volleystat.LogoDeviceTest
       - name: The logo tests must have run, not skipped
         run: python tools/require_tests_ran.py android/app/build/outputs/androidTest-results 2
       - name: Backend log

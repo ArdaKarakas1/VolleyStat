@@ -10,6 +10,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -24,9 +28,11 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -57,6 +63,8 @@ import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.PlayerLine
 import com.voleybolveveleybol.volleystat.model.Rally
+import com.voleybolveveleybol.volleystat.model.RecordingRoom
+import com.voleybolveveleybol.volleystat.model.RoomLimit
 import com.voleybolveveleybol.volleystat.model.RallyList
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
@@ -76,6 +84,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.MatchCreateScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchTeamsScreen
 import com.voleybolveveleybol.volleystat.ui.screens.PlayersScreen
 import com.voleybolveveleybol.volleystat.ui.screens.RallyEditorScreen
+import com.voleybolveveleybol.volleystat.ui.screens.FRAMING_TAG
 import com.voleybolveveleybol.volleystat.ui.screens.RecordOverlay
 import com.voleybolveveleybol.volleystat.ui.screens.RecordUi
 import com.voleybolveveleybol.volleystat.ui.screens.RegisterScreen
@@ -119,16 +128,23 @@ class SmallScreenTest {
 
     @After fun usualTextAgain() = RuntimeEnvironment.setFontScale(1f)
 
-    /** [content] on [phone]. A [keyboard] of 250 dp is one the test reports to the screen; no real one opens here. */
-    private fun on(phone: Phone, keyboard: Boolean = false, content: @Composable () -> Unit, check: () -> Unit) {
+    /** Where the bar with the three buttons stands on a phone that lies on its side. */
+    private enum class Bar { SIDE, BELOW }
+
+    /**
+     * [content] on [phone]. A [keyboard] of 250 dp is one the test reports to the screen; no real one opens here. With a [bar] the system
+     * takes its part of the screen, and without one the content has all of it.
+     */
+    private fun on(phone: Phone, keyboard: Boolean = false, bar: Bar? = null, content: @Composable () -> Unit, check: () -> Unit) {
         val side = if (phone.width > phone.height) "land" else "port"
         RuntimeEnvironment.setQualifiers("+w${phone.width}dp-h${phone.height}dp-$side-xhdpi")
         RuntimeEnvironment.setFontScale(phone.scale)
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 activity.setContent {
+                    val insets = if (keyboard) keyboardInsets() else bar?.let(::systemBars)
                     VolleyStatTheme(dark = false) {
-                        if (keyboard) DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(keyboardInsets())) { content() } else content()
+                        if (insets != null) DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) { content() } else content()
                     }
                 }
             }
@@ -137,8 +153,14 @@ class SmallScreenTest {
         }
     }
 
+    private fun px(dp: Int) = Math.round(dp * density)
+
+    private fun systemBars(bar: Bar): WindowInsetsCompat = WindowInsetsCompat.Builder()
+        .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, px(24), 0, 0))
+        .setInsets(WindowInsetsCompat.Type.navigationBars(), if (bar == Bar.SIDE) Insets.of(0, 0, px(48), 0) else Insets.of(0, 0, 0, px(48)))
+        .build()
+
     private fun keyboardInsets(): WindowInsetsCompat {
-        fun px(dp: Int) = Math.round(dp * density)
         return WindowInsetsCompat.Builder()
             .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, px(24), 0, 0))
             .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, px(48)))
@@ -269,13 +291,15 @@ class SmallScreenTest {
 
     // ----- 06: the record screen -----
 
-    private val low = RecordUi(freeBytes = 1_200_000_000)
+    private val low = RecordUi(room = RecordingRoom(24, RoomLimit.SPACE, short = true))
     @Composable private fun Overlay(ui: RecordUi, onStart: () -> Unit = {}, onStop: () -> Unit = {}) = RecordOverlay(ui, onStart, onStop, {}, {}, {}) { Box(Modifier.fillMaxSize()) }
+    private val size = RecordingRoom(107, RoomLimit.SIZE, short = false)
 
     @Test fun noMessageTakesTheRoomOfTheRecordButton() {
         val states = mapOf(
-            "ready" to RecordUi(freeBytes = 40_000_000_000), "low space" to low, "stopped by itself" to low.copy(failed = true),
+            "ready" to RecordUi(room = RecordingRoom(107, RoomLimit.SIZE, short = false)), "low space" to low, "stopped by itself" to low.copy(failed = true),
             "no camera" to low.copy(cameraUnavailable = true), "running" to low.copy(recording = true, elapsedMs = 5_400_000),
+            "wide lens" to low.copy(smallestZoom = 0.6f), "no wide lens" to low.copy(smallestZoom = 1f),
         )
         listOf(smallest, large, largest, narrowLargest, Phone(568, 320, 1f), Phone(568, 320, 2f)).forEach { phone ->
             states.forEach { (name, ui) ->
@@ -289,13 +313,117 @@ class SmallScreenTest {
         }
     }
 
+    @Test fun theLensSwitchKeepsItsSizeBesideTheRecordButton() {
+        listOf(smallest, large, largest, narrowLargest, Phone(568, 320, 1f), Phone(568, 320, 2f)).forEach { phone ->
+            on(phone, content = { Overlay(low.copy(smallestZoom = 0.6f)) }) {
+                listOf(text(R.string.record_zoom_wide, "0,6x"), text(R.string.record_zoom_normal)).forEach { lens ->
+                    val bounds = compose.onNode(hasClickAction() and hasContentDescription(lens)).fetchSemanticsNode().boundsInRoot
+                    assertEquals("the height of $lens on $phone", 48f, bounds.height / density, 0.5f)
+                    assertEquals("the width of $lens on $phone", 48f, bounds.width / density, 0.5f)
+                }
+            }
+        }
+    }
+
     @Test fun everyMessageOfTheRecordScreenCanBeReadToItsEnd() {
         listOf(largest, narrowLargest, Phone(568, 320, 1.5f), Phone(568, 320, 2f)).forEach { phone ->
             on(phone, content = { Overlay(low.copy(failed = true)) }) {
                 reach("the error on $phone", word(text(R.string.record_error)))
-                reach("the space that is left on $phone", compose.onNode(hasText(text(R.string.record_free_space, "").trim(), substring = true), useUnmergedTree = true))
+                reach("the space that is left on $phone", compose.onNode(hasText(text(R.string.record_room_short, 20), substring = true), useUnmergedTree = true))
             }
         }
+    }
+
+    /** The captain fits the court into the brackets, so no message may move them or lie over them. */
+    @Test fun noMessageMovesOrCoversTheBrackets() {
+        val states = mapOf(
+            "nothing to say" to RecordUi(), "ready" to RecordUi(room = size), "low space" to low, "no space" to RecordUi(room = RecordingRoom(0, RoomLimit.SPACE, short = true)),
+            "stopped by itself" to low.copy(failed = true), "no camera" to low.copy(cameraUnavailable = true), "held upright" to low.copy(heldUpright = true),
+            "wide lens" to low.copy(smallestZoom = 0.6f), "no wide lens" to RecordUi(room = size, smallestZoom = 1f), "no wide lens and low space" to low.copy(smallestZoom = 1f),
+        )
+        listOf(
+            Triple(Phone(800, 360, 1f), null, 200f), Triple(Phone(568, 320, 1f), null, 180f),
+            Triple(Phone(800, 360, 1f), Bar.SIDE, 200f), Triple(Phone(568, 320, 1f), Bar.SIDE, 180f), Triple(Phone(568, 320, 1f), Bar.BELOW, 130f),
+        ).forEach { (phone, bar, least) ->
+            val places = states.mapValues { (name, ui) ->
+                var brackets = Rect.Zero
+                on(phone, bar = bar, content = { Overlay(ui) }) {
+                    brackets = compose.onNodeWithTag(FRAMING_TAG).fetchSemanticsNode().boundsInRoot
+                    val arm = 28 * density
+                    val corners = listOf(brackets.topLeft, brackets.topRight - Offset(arm, 0f), brackets.bottomLeft - Offset(0f, arm), brackets.bottomRight - Offset(arm, arm)).map { Rect(it, Size(arm, arm)) }
+                    everyWord().forEach { words -> assertFalse("$name on $phone: ${words.config[SemanticsProperties.Text]} lies over a bracket", corners.any { it.overlaps(words.boundsInRoot) }) }
+                }
+                brackets
+            }
+            assertEquals("the brackets on $phone, $bar: $places", 1, places.values.toSet().size)
+            val shown = places.values.first()
+            assertTrue("$phone, $bar: ${shown.width / density} x ${shown.height / density}", shown.height >= least * density && shown.width >= 300 * density)
+        }
+    }
+
+    /** The brackets frame what the file will hold. The picture can be narrower than the screen or lower, and the black beside it is not filmed. */
+    @Test fun theBracketsStandInsideThePicture() {
+        val tall = Phone(360, 900, 1f)
+        listOf(
+            Triple(Phone(800, 360, 1f), true, null), Triple(Phone(800, 360, 1f), true, Bar.SIDE), Triple(Phone(568, 320, 1f), true, Bar.BELOW),
+            Triple(tall, false, null), Triple(tall, false, Bar.BELOW),
+            // A window of a split screen has another shape than the display, and the picture keeps the shape of the display.
+            Triple(Phone(411, 600, 1f), true, null), Triple(Phone(600, 411, 1f), false, null),
+        ).forEach { (phone, wide, bar) ->
+            on(phone, bar = bar, content = { RecordOverlay(RecordUi(), {}, {}, {}, {}, {}, pictureWide = wide) { Box(Modifier.fillMaxSize().testTag("picture")) } }) {
+                val picture = compose.onNodeWithTag("picture").fetchSemanticsNode().boundsInRoot
+                val brackets = compose.onNodeWithTag(FRAMING_TAG).fetchSemanticsNode().boundsInRoot
+                assertEquals("$phone, wide $wide, $bar: $brackets in $picture", brackets, brackets.intersect(picture))
+            }
+        }
+    }
+
+    /** The box about the lens has its button at its side, so a box that is cut off can hide the way to close it. */
+    @Test fun withTheUsualTextSizeEveryBoxShowsWhole() {
+        val states = mapOf(
+            "ready" to RecordUi(room = size), "low space" to low, "held upright" to RecordUi(room = size, heldUpright = true), "held upright and low space" to low.copy(heldUpright = true),
+            "no wide lens" to RecordUi(room = size, smallestZoom = 1f), "no wide lens and low space" to low.copy(smallestZoom = 1f),
+            "camera error" to RecordUi(room = size, failed = true), "camera error and low space" to low.copy(failed = true),
+        )
+        listOf(568 to 320, 640 to 360, 731 to 411, 780 to 360, 891 to 411).forEach { (width, height) ->
+            Bar.entries.forEach { bar ->
+                states.forEach { (name, ui) ->
+                    on(Phone(width, height, 1f), bar = bar, content = { Overlay(ui) }) {
+                        val close = compose.onAllNodesWithContentDescription(text(R.string.record_no_wide_close)).fetchSemanticsNodes()
+                        // An error keeps the line about the space below it on purpose, and the lowest screen has no room for both. So the error shows
+                        // whole, and the person scrolls to the line.
+                        val words = if (ui.failed) listOf(word(text(R.string.record_error)).fetchSemanticsNode()) else everyWord()
+                        (words + close).forEach { box ->
+                            assertEquals("$name on $width x $height, $bar: ${box.config.getOrNull(SemanticsProperties.Text) ?: "the close button"}", box.size.height / density, box.boundsInRoot.height / density, 0.6f)
+                        }
+                        if (ui.failed) reach("the line below the error, $name on $width x $height, $bar", compose.onNode(hasText("yaklaşık", substring = true), useUnmergedTree = true))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Every text, with the part of it that the screen shows. */
+    private fun everyWord() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+
+    /** The near corners of the court lie in the lower half of the picture. Larger text gets a larger part of it. */
+    @Test fun theLongestWordsLeaveTheNearHalfOfThePictureFree() {
+        val states = listOf(low.copy(smallestZoom = 1f), low.copy(failed = true))
+        listOf(Phone(800, 360, 1f), Phone(568, 320, 1f), Phone(568, 320, 1.3f)).forEach { phone ->
+            (Bar.entries + null).forEach { bar ->
+                states.forEach { ui ->
+                    on(phone, bar = bar, content = { Overlay(ui) }) {
+                        val end = everyWord().maxOf { it.boundsInRoot.bottom } / density
+                        assertTrue("on $phone, $bar the words end at $end", end <= phone.height / 2f * phone.scale + 0.5f)
+                    }
+                }
+            }
+        }
+    }
+
+    /** A window with no room for two arms and a gap between them would draw crosses. */
+    @Test fun aWindowThatIsTooLowForTheBracketsShowsNone() = on(Phone(568, 170, 1f), content = { Overlay(RecordUi()) }) {
+        compose.onNodeWithTag(FRAMING_TAG).assertDoesNotExist()
     }
 
     // ----- 12: the range editor -----

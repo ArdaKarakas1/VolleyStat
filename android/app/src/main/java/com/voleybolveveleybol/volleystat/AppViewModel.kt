@@ -36,8 +36,10 @@ import com.voleybolveveleybol.volleystat.data.UploadException
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.VideoBytes
+import com.voleybolveveleybol.volleystat.data.WaitClock
 import com.voleybolveveleybol.volleystat.data.VideoInspector
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.Correction
@@ -48,6 +50,7 @@ import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.ServerTarget
 import com.voleybolveveleybol.volleystat.model.Settings
@@ -57,9 +60,11 @@ import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.TeamDraft
 import com.voleybolveveleybol.volleystat.model.TeamInfo
 import com.voleybolveveleybol.volleystat.model.BlockedMember
+import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.data.LogoCodec
 import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
+import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.uploadFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -80,6 +85,19 @@ import java.time.LocalDate
 import java.util.UUID
 import org.json.JSONException
 
+/**
+ * How long an upload without a connection counts as one that may go on in a moment: ten minutes. A router that starts
+ * again, a walk to the next Wi-Fi or a server that restarts is over by then. After that nobody can say when the
+ * connection returns, and a phone that waits on its battery through the night should have some of it left in the morning.
+ */
+const val LONG_WAIT_MS = 10 * 60_000L
+
+/** How long the lists wait for one answer. A resume that comes later can ask again only when the round has ended. */
+private const val REFRESH_TIMEOUT_MS = 15_000
+
+/** The Idempotency-Key of the first analysis of a video. The server keeps the keys of every video apart. */
+private const val FIRST_JOB_KEY = "app-first-analysis"
+
 /** Live progress of the one upload the app runs at a time. */
 data class UploadProgress(
     val matchId: String,
@@ -88,6 +106,10 @@ data class UploadProgress(
     val totalBytes: Long = 0,
     val running: Boolean = false,
     val pausedByUser: Boolean = false,
+    /** The connection to the server is lost, and the running upload tries again on its own. */
+    val connectionLost: Boolean = false,
+    /** No step of the running upload went through for [LONG_WAIT_MS]. */
+    val waitingLong: Boolean = false,
     val failure: UploadFailure? = null,
     val serverCode: String? = null,
     /** The server's refusal, read from its answer, when the screen has words of its own for it. Null keeps the general text. */
@@ -149,7 +171,7 @@ sealed interface UploadRefusal {
 
 enum class ServerTest { IDLE, TESTING, OK, OK_NO_PROBE, UNREACHABLE }
 
-enum class SourceProblem { CAMERA_MISSING, CAMERA_EMPTY, UNREADABLE }
+enum class SourceProblem { CAMERA_MISSING, CAMERA_EMPTY, CAMERA_NO_SPACE, UNREADABLE }
 
 data class RecordingFile(val name: String, val path: String, val sizeBytes: Long)
 
@@ -633,23 +655,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // An earlier attempt that recorded nothing leaves an empty placeholder behind.
         _state.value.draft.pendingCapturePath?.let(::File)?.takeIf { it.length() == 0L }?.delete()
         val target = File(recordingsFolder, "kayit-${System.currentTimeMillis()}.mp4")
-        change { it.copy(draft = it.draft.copy(pendingCapturePath = target.absolutePath), sourceProblem = null) }
+        change { it.copy(draft = it.draft.copy(pendingCapturePath = target.absolutePath, pendingEarlyEnd = EarlyEnd.UNKNOWN), sourceProblem = null) }
         return target
     }
 
     fun onCameraMissing() = _state.update { it.copy(sourceProblem = SourceProblem.CAMERA_MISSING) }
 
-    /** The recorder ended. The file decides whether something was recorded, not the recorder's last callback. */
-    fun onCaptureFinished() {
+    /** The recorder ended. The file decides whether something was recorded, not the recorder's last callback. [earlyEnd] is null when the person ended it. */
+    fun onCaptureFinished(earlyEnd: EarlyEnd? = null) {
         _state.update { it.copy(captureEnded = true) }
         val path = _state.value.draft.pendingCapturePath ?: return
         val file = File(path)
         if (file.length() <= 0) {
             file.delete()  // the empty placeholder the recorder never filled
-            change { it.copy(draft = it.draft.copy(pendingCapturePath = null), sourceProblem = SourceProblem.CAMERA_EMPTY) }
+            val problem = if (earlyEnd == EarlyEnd.SPACE) SourceProblem.CAMERA_NO_SPACE else SourceProblem.CAMERA_EMPTY
+            change { it.copy(draft = it.draft.copy(pendingCapturePath = null, pendingEarlyEnd = null), sourceProblem = problem) }
             return
         }
-        readVideo { inspector.describeRecording(file) }
+        change { it.copy(draft = it.draft.copy(pendingEarlyEnd = earlyEnd)) }
+        readVideo { inspector.describeRecording(file)?.copy(earlyEnd = earlyEnd) }
     }
 
     fun onVideoPicked(uri: Uri) = readVideo { inspector.describePicked(uri) }
@@ -666,7 +690,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun claimRecording() {
         val path = _state.value.draft.pendingCapturePath ?: return
         val file = File(path).takeIf { it.length() > 0 } ?: return
-        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null } }
+        val earlyEnd = _state.value.draft.pendingEarlyEnd
+        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null }?.copy(earlyEnd = earlyEnd) }
     }
 
     /**
@@ -683,7 +708,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false)
                 it.copy(
                     readingVideo = false, videoRead = userWaits && video != null,
-                    draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null),
+                    draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null, pendingEarlyEnd = null),
                     sourceProblem = if (userWaits && video == null) SourceProblem.UNREADABLE else null,
                     recordings = listRecordings(),
                 )
@@ -718,12 +743,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val format = uploadFormat(match.video.mimeType, match.video.fileName)
         val total = match.video.sizeBytes
         _state.update { it.copy(upload = UploadProgress(matchId, UploadPhase.CONNECTING, match.session.sentBytes, total, running = true)) }
+        // Every request of this upload carries the session it began with, whoever is signed in when it leaves.
+        val api = api()
         uploadJob = viewModelScope.launch {
             val job = coroutineContext[Job]!!
             val outcome = withContext(Dispatchers.IO) {
                 try {
                     if (format == null) throw UploadException(UploadFailure.SOURCE_UNREADABLE)
-                    val check = UploadEngine(api()).run(
+                    val check = UploadEngine(api, uploadClock).run(
                         initial = match.session,
                         match = MatchInfo(match.homeTeam, match.awayTeam, match.name, match.playedOn, match.venue, match.kind.name, match.rules),
                         fileName = "video.${format.extension}", mimeType = format.mimeType,
@@ -733,28 +760,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             // The engine sends or verifies only once the server opened or resumed this match's upload
                             // for this account: the server shows the match to it again.
                             if (phase == UploadPhase.SENDING || phase == UploadPhase.VERIFYING) markAccess(matchId, noAccess = false)
-                            _state.update { it.copy(upload = it.upload?.copy(phase = phase, doneBytes = done, totalBytes = all)) }
+                            changeUpload(matchId) { it.copy(phase = phase, doneBytes = done, totalBytes = all) }
                         },
                         cancelled = { !job.isActive || stopRequested },
+                        onConnection = { lost, sinceMs -> changeUpload(matchId) { it.copy(connectionLost = lost, waitingLong = sinceMs >= LONG_WAIT_MS) } },
                     )
-                    Result.success(check)
+                    // The analysis starts here, whatever screen is open. The check comes out together with the job, so a
+                    // status screen that waits for the check finds the job and asks for no second one.
+                    Result.success(check to if (job.isActive && !stopRequested) firstJob(api, check) else null)
                 } catch (error: IOException) {
                     Result.failure(error)
                 }
             }
-            outcome.onSuccess { check ->
+            outcome.onSuccess { (check, analysis) ->
                 change { state ->
                     state.copy(
                         upload = null,
                         // The server took the video of the match for this account, so it shows the match to it.
-                        matches = state.matches.map { m -> if (m.localId == matchId) m.copy(check = check, checkedAtMs = System.currentTimeMillis(), noAccess = false) else m },
+                        matches = state.matches.map { m ->
+                            if (m.localId == matchId) m.copy(check = check, checkedAtMs = System.currentTimeMillis(), noAccess = false, analysis = analysis?.summary ?: m.analysis) else m
+                        },
                     )
                 }
             }.onFailure { error ->
                 if (UploadRefusal.of(error) == UploadRefusal.NoAccess) markAccess(matchId, noAccess = true)
                 val sent = _state.value.matches.firstOrNull { it.localId == matchId }?.session?.sentBytes ?: 0
                 _state.update { state ->
-                    val current = state.upload ?: UploadProgress(matchId)
+                    val current = (state.upload ?: UploadProgress(matchId)).copy(connectionLost = false, waitingLong = false)
                     state.copy(
                         upload = when (error) {
                             is UploadCancelled -> current.copy(running = false, phase = null, doneBytes = sent)
@@ -769,9 +801,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** How long one question of the lists waits for its answer. A test waits less. */
+    @Volatile internal var refreshTimeoutMs = REFRESH_TIMEOUT_MS
+
+    /** The time a running upload waits on. A test puts its own clock here. */
+    @Volatile internal var uploadClock = WaitClock()
+
+    /** What a running upload says about itself. An upload whose account left can still speak once, and is then not on screen any more. */
+    private fun changeUpload(matchId: String, transform: (UploadProgress) -> UploadProgress) =
+        _state.update { state -> state.copy(upload = state.upload?.let { if (it.matchId == matchId) transform(it) else it }) }
+
     @Volatile private var stopRequested = false
 
-    /** Stops the running upload at the next chunk boundary. The server keeps what it has. */
+    /** Stops the running upload at the next chunk boundary, or in the middle of a wait for the connection. The server keeps what it has. */
     private suspend fun stopUpload() {
         stopRequested = true
         uploadJob?.join()
@@ -934,6 +976,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.copy(analysis = summary) else it })
     }
 
+    /** The round of [refreshMatches] that runs. */
+    @Volatile private var refreshJob: Job? = null
+
+    /**
+     * Asks the server once about every match that waited for it when the phone last looked: a job that was queued or ran,
+     * and a file without a job, which gets its first one here. The lists ask when they open and on every resume, and nothing
+     * asks while the app is in the background. A call during a round changes nothing: the round reads the same matches.
+     *
+     * An answer counts only for the account that asked and for a match that still says what it said when the question left:
+     * the status screen may know more by now, and a removed match does not come back. A failure shows nothing, because
+     * nobody asked for anything here, and the lists keep the last state the server gave.
+     */
+    fun refreshMatches() {
+        val token = session?.token ?: return
+        if (refreshJob?.isActive == true) return
+        val api = api()
+        fun waiting(match: MatchRecord) = match.status == MatchStatus.ANALYZING || match.status == MatchStatus.FILE_ACCEPTED
+        refreshJob = viewModelScope.launch {
+            // One "no analyzer" speaks for every match of the round.
+            var analyzer = true
+            for (id in _state.value.matches.filter(::waiting).map { it.localId }) {
+                val asked = _state.value.matches.firstOrNull { it.localId == id }?.takeIf(::waiting) ?: continue
+                val videoId = asked.check?.videoId ?: continue
+                val answer = withContext(Dispatchers.IO) {
+                    try {
+                        Result.success(jobOf(api, videoId, startIfMissing = analyzer, timeoutMs = refreshTimeoutMs))
+                    } catch (error: IOException) {
+                        Result.failure(error)
+                    } catch (error: JSONException) {
+                        Result.failure(error)
+                    }
+                }
+                if (session?.token != token) return@launch
+                fun take(transform: (MatchRecord) -> MatchRecord) = change { state ->
+                    if (session?.token != token) state
+                    else state.copy(matches = state.matches.map { if (it.localId == id && it.check == asked.check && it.analysis == asked.analysis) transform(it) else it })
+                }
+                val error = answer.exceptionOrNull()
+                val job = answer.getOrNull()
+                when {
+                    job != null -> if (job.summary != asked.analysis) take { it.copy(analysis = job.summary) }
+                    (error as? ApiException)?.code == "NOT_A_MEMBER" -> take { it.copy(noAccess = true) }
+                    (error as? ApiException)?.code == "MODEL_NOT_CONFIGURED" -> analyzer = false
+                    // No answer came. The next matches would wait as long for the same nothing.
+                    error is IOException && error !is ApiException -> return@launch
+                }
+            }
+        }
+    }
+
     // ----- Analysis, review and report of the open match -----
 
     private val _analysis = MutableStateFlow(AnalysisUi())
@@ -941,7 +1033,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var watchJob: Job? = null
 
     private fun videoIdOf(matchId: String) = _state.value.matches.firstOrNull { it.localId == matchId }?.check
-        ?.takeIf { it.status == com.voleybolveveleybol.volleystat.model.VideoCheck.READY }?.videoId
+        ?.takeIf { it.status == VideoCheck.READY }?.videoId
+
+    /**
+     * The one way to a job: the job the video has, or a new one with [startIfMissing]. The upload, the status screen and
+     * the lists can ask at the same moment, so all of them name the first job of a video with the same key: the server
+     * keeps the keys per video and answers every one of them with one job. [restartKey] asks for a new job after one that
+     * ended without a result.
+     */
+    private fun jobOf(api: ApiClient, videoId: String, startIfMissing: Boolean, restartKey: String? = null, timeoutMs: Int = 60_000): AnalysisJob? =
+        if (restartKey != null) api.startAnalysis(videoId, restartKey)
+        else api.latestAnalysis(videoId, timeoutMs) ?: if (startIfMissing) api.startAnalysis(videoId, FIRST_JOB_KEY, timeoutMs) else null
+
+    /**
+     * The job of a video the server has just accepted, or null when there is none: the server has no analyzer, or the
+     * request failed. The upload is done all the same, and the status screen or the next look at the lists asks again.
+     */
+    private fun firstJob(api: ApiClient, check: VideoCheck): AnalysisJob? {
+        val videoId = check.videoId.takeIf { check.status == VideoCheck.READY } ?: return null
+        return try {
+            jobOf(api, videoId, startIfMissing = true)
+        } catch (error: IOException) {
+            null
+        } catch (error: JSONException) {
+            null
+        }
+    }
 
     /** The server answered about the match's job, so it shows the match to this account. */
     private fun publish(matchId: String, job: AnalysisJob?) {
@@ -976,14 +1093,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         watchJob = viewModelScope.launch {
             // One key for the whole watch: when the answer to a start request is lost, the retry
             // gets the same job back instead of a second analysis.
-            val startKey = UUID.randomUUID().toString()
-            var mustStart = startNow
+            var restartKey = if (startNow) UUID.randomUUID().toString() else null
             while (isActive) {
                 val outcome = withContext(Dispatchers.IO) {
                     try {
-                        val job = if (mustStart) api().startAnalysis(videoId, startKey)
-                        else api().latestAnalysis(videoId) ?: if (startIfMissing) api().startAnalysis(videoId, startKey) else null
-                        Result.success(job)
+                        Result.success(jobOf(api(), videoId, startIfMissing, restartKey))
                     } catch (error: IOException) {
                         Result.failure(error)
                     }
@@ -1006,7 +1120,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     error != null -> _analysis.update { if (it.matchId == matchId) it.copy(jobLoad = JobLoad.UNREACHABLE) else it }
                     else -> {
-                        mustStart = false
+                        restartKey = null
                         publish(matchId, job)
                     }
                 }
@@ -2430,6 +2544,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         uploadJob?.cancel()
         readJob?.cancel()
         watchJob?.cancel()
+        refreshJob?.cancel()
         // The team calls of the account that leaves stop, and its pending Takım Kur id goes (plan D1).
         cancelTeamCalls()
         synchronized(storeLock) {

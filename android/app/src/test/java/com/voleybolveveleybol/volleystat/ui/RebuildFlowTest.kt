@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.ProviderInfo
 import android.content.res.Configuration
 import android.database.MatrixCursor
@@ -247,6 +248,136 @@ class RebuildFlowTest {
         compose.waitForIdle()
     }
 
+    // ----- The display stays on while an upload or the camera needs it, on every screen -----
+
+    /** Whether the window on screen now keeps the display on: Android asks its visible views for that. */
+    private fun awake(): Boolean {
+        fun android.view.View.asks(): Boolean = keepScreenOn || (this is android.view.ViewGroup && (0 until childCount).any { getChildAt(it).asks() })
+        var asks = false
+        compose.waitForIdle()
+        scenario!!.onActivity { asks = it.window.decorView.asks() }
+        return asks
+    }
+
+    @Test fun anUploadKeepsTheDisplayOnOnEveryScreenUntilItEnds() {
+        val answer = CountDownLatch(1).also { standIn.hold["GET /health"] = it }
+        val film = File(TestAccounts.space(context).recordings.apply { mkdirs() }, "kayit-7.mp4").apply { writeBytes(ByteArray(10)) }
+        val video = LocalVideo(film.path, VideoSource.CAMERA, film.name, 10, "video/mp4", null, null, null, null)
+        launch(StoredState(matches = listOf(MatchRecord("U", "Ev", "Misafir", 1L, video))))
+        assertFalse("nothing runs yet", awake())
+
+        viewModel.resumeUpload("U")
+        assertTrue("on Home", awake())
+        compose.onNodeWithText(text(R.string.nav_profile)).performClick()
+        assertTrue("on another tab", awake())
+        compose.onNodeWithText(text(R.string.nav_matches)).performClick()
+        compose.onNodeWithText("Ev - Misafir").performClick()
+        waitFor(R.string.status_title)
+        assertTrue("on the match's own screen", awake())
+        rebuild()
+        assertTrue("in the window Android built again", awake())
+
+        button(R.string.action_pause).performClick()
+        answer.countDown()
+        until("the pause") { viewModel.state.value.upload?.running == false }
+        assertFalse("a paused upload needs no display", awake())
+    }
+
+    @Test fun theCameraScreenKeepsTheDisplayOnAndLetsItGoWhenItCloses() {
+        slowCamera()
+        launch(StoredState(draft = draft))
+        toSource()
+        assertFalse(awake())
+        button(R.string.action_record).performClick()
+        until("the camera screen") { described(R.string.record_start) }
+        assertTrue(awake())
+        cameraMayStart()
+        systemBack()
+        waitFor(R.string.source_title)
+        assertFalse(awake())
+    }
+
+    /** Nobody films there: the app still asks for the camera, or the phone has none. */
+    @Test fun aCameraScreenWithoutACameraLetsTheDisplayGo() {
+        shadowOf(context).denyPermissions(Manifest.permission.CAMERA)
+        launch(StoredState(draft = draft))
+        toSource()
+        button(R.string.action_record).performClick()
+        waitFor(R.string.record_permission_title)
+        assertFalse("the question for the camera", awake())
+        systemBack()
+        waitFor(R.string.source_title)
+
+        slowCamera()
+        button(R.string.action_record).performClick()
+        until("the camera screen") { described(R.string.record_start) }
+        assertTrue("the camera may still come", awake())
+        cameraMayStart()
+        waitFor(R.string.record_no_camera)
+        assertFalse(awake())
+    }
+
+    // ----- Home and Maçlar ask the server for the state of a match -----
+
+    private val analysing = MatchRecord(
+        "M", "Ev", "Misafir", 1L, LocalVideo("/none/mac.mp4", VideoSource.CAMERA, "mac.mp4", 10, "video/mp4", null, null, null, null),
+        session = UploadSession("sha", "server-1", "upload-1", 10),
+        check = VideoCheck("video-7", VideoCheck.READY, null, null, null, null, null, null, emptyList()),
+        analysis = AnalysisSummary("j7", AnalysisSummary.QUEUED, mock = false, reviewOpen = 0, reviewTotal = 0),
+    )
+    private val question = "GET /videos/video-7/analyses/latest"
+    private fun answerWith(state: String) {
+        standIn.answers[question] = {
+            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                JSONObject().put("id", "j7").put("videoId", "video-7").put("state", state).put("mock", false).put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE"))
+                    .put("counts", JSONObject().put("rallies", 3).put("reviewOpen", 3).put("reviewTotal", 3)).toString(),
+            )
+        }
+    }
+
+    /** The app asks while it starts, when it does not know the stand-in's address yet. Once that round ended, the stand-in gets its first question. */
+    private fun firstQuestion() = until("the first question") {
+        // A round that has asked can end before the next look here, and another call would then ask a second time.
+        if (count(question) == 0) viewModel.refreshMatches()
+        count(question) > 0
+    }
+
+    @Test fun homeShowsTheNewStateOfAMatchAlsoWhenTheAnswerComesAfterARebuild() {
+        val answer = CountDownLatch(1).also { standIn.hold[question] = it }
+        answerWith("PROCESSING")
+        launch(StoredState(matches = listOf(analysing)))
+        firstQuestion()
+        rebuild()
+        answer.countDown()
+        until("the answer") { viewModel.state.value.matches.single().analysis?.state == "PROCESSING" }
+        assertEquals("the rebuilt Home joins the round that runs", 1, count(question))
+
+        // The server ends its work while the phone is in a pocket, and nothing asks for that.
+        answerWith("NEEDS_REVIEW")
+        scenario!!.moveToState(Lifecycle.State.CREATED)
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, count(question))
+        scenario!!.moveToState(Lifecycle.State.RESUMED)
+        waitFor(R.string.status_needs_review)
+        assertEquals(2, count(question))
+    }
+
+    @Test fun openingTheMatchListAndHomeAsksAgain() {
+        fun state(name: String) = until(name) { viewModel.state.value.matches.single().analysis?.state == name }
+        answerWith("PROCESSING")
+        launch(StoredState(matches = listOf(analysing)))
+        firstQuestion()
+        state("PROCESSING")
+        // The server started again and put the job back into its queue.
+        answerWith("QUEUED")
+        compose.onNodeWithText(text(R.string.nav_matches)).performClick()
+        state("QUEUED")
+        answerWith("NEEDS_REVIEW")
+        compose.onNodeWithText(text(R.string.nav_home)).performClick()
+        waitFor(R.string.status_needs_review)
+    }
+
     // ----- A picked or a recorded video (A-RB-1, A-RB-2 and A-RB-5) -----
 
     private val draft = Draft(homeTeam = "Liste Ev", awayTeam = "Liste Misafir")
@@ -358,7 +489,7 @@ class RebuildFlowTest {
     private fun record(bytes: Int): File {
         toSource()
         button(R.string.action_record).performClick()
-        waitFor(R.string.record_ready)
+        until("the camera screen") { described(R.string.record_start) }
         compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
         compose.waitForIdle()
         cameraMayStart()
@@ -373,9 +504,50 @@ class RebuildFlowTest {
         rebuild()
         waitFor(R.string.check_title)
         assertEquals("the recording went into the draft", file.path, viewModel.state.value.draft.video?.location)
+        assertTrue("nobody ended this recording, and the screen says so", shown(R.string.check_early_unknown))
         systemBack()
         waitFor(R.string.source_title)
-        assertFalse("the recorder closed", shown(R.string.record_ready))
+        assertFalse("the recorder closed", described(R.string.record_start) || described(R.string.record_stop))
+    }
+
+    private fun askedOrientation(): Int {
+        var asked = 0
+        scenario!!.onActivity { asked = it.requestedOrientation }
+        return asked
+    }
+
+    /** A recording the person ends with [end] opens the check screen and carries no mark. */
+    private fun thePersonEndsARecording(end: () -> Unit) {
+        slowCamera()
+        launch(StoredState(draft = draft))
+        val before = askedOrientation()
+        val file = record(bytes = 4096)
+        assertEquals("the camera lies on its side", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, askedOrientation())
+        end()
+        waitFor(R.string.check_title)
+        until("the display as it was before the camera") { askedOrientation() == before }
+        assertEquals(file.path, viewModel.state.value.draft.video?.location)
+        assertFalse("the person ended it", shown(R.string.check_early_note))
+    }
+
+    @Test fun aRecordingThePersonEndsWithTheButtonIsWhole() =
+        thePersonEndsARecording { compose.onNodeWithContentDescription(text(R.string.record_stop)).performClick() }
+
+    @Test fun aRecordingThePersonEndsInTheExitQuestionIsWhole() = thePersonEndsARecording {
+        systemBack()
+        button(R.string.record_exit_confirm, inDialog = true).performClick()
+    }
+
+    /** The question is still open when the recorder stops by itself. Nobody has answered it. */
+    @Test fun aRecordingThatStopsUnderTheExitQuestionEndedEarly() {
+        slowCamera()
+        launch(StoredState(draft = draft))
+        record(bytes = 4096)
+        systemBack()
+        assertTrue(shown(R.string.record_exit_title))
+        rebuild()
+        waitFor(R.string.check_title)
+        assertTrue(shown(R.string.check_early_unknown))
     }
 
     @Test fun aRebuildDuringARecordingThatHoldsNothingSaysSoOnTheSourceScreen() {
@@ -384,7 +556,7 @@ class RebuildFlowTest {
         record(bytes = 0)
         rebuild()
         waitFor(R.string.source_camera_cancelled)
-        assertFalse("the recorder closed", shown(R.string.record_ready))
+        assertFalse("the recorder closed", described(R.string.record_start) || described(R.string.record_stop))
     }
 
     private fun night(on: Boolean, now: Configuration) = Configuration(now).apply {
@@ -520,7 +692,7 @@ class RebuildFlowTest {
         try {
             viewModel = ViewModelProvider(controller.get())[AppViewModel::class.java]
             viewModel.baseUrlOverride = standIn.baseUrl
-            waitFor(R.string.record_ready)
+            until("the camera screen") { described(R.string.record_start) }
             assertTrue("the phone reads the old file", viewModel.state.value.readingVideo)
             compose.onNodeWithContentDescription(text(R.string.record_start)).performClick()
             compose.waitForIdle()

@@ -63,6 +63,7 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ServerTest
 import com.voleybolveveleybol.volleystat.UploadProgress
 import com.voleybolveveleybol.volleystat.data.UploadPhase
+import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -109,6 +110,7 @@ fun matchChips(match: MatchRecord, upload: UploadProgress?): List<Pair<String, T
     chips += when (match.status) {
         MatchStatus.NO_ACCESS -> stringResource(R.string.status_no_access) to Tone.CAUTION
         MatchStatus.UPLOAD_PENDING -> when {
+            own?.running == true && own.connectionLost -> stringResource(R.string.status_no_connection) to Tone.CAUTION
             own?.running == true -> stringResource(R.string.status_uploading) to Tone.ACTIVE
             own?.failure != null -> stringResource(R.string.status_upload_stopped) to Tone.CAUTION
             own?.pausedByUser == true -> stringResource(R.string.status_paused) to Tone.NEUTRAL
@@ -116,11 +118,12 @@ fun matchChips(match: MatchRecord, upload: UploadProgress?): List<Pair<String, T
         }
         MatchStatus.FILE_REJECTED -> stringResource(R.string.status_file_rejected) to Tone.NEGATIVE
         MatchStatus.FILE_UNVERIFIED -> stringResource(R.string.status_file_unverified) to Tone.CAUTION
-        MatchStatus.FILE_ACCEPTED -> stringResource(R.string.status_file_accepted) to Tone.POSITIVE
+        MatchStatus.FILE_ACCEPTED -> stringResource(R.string.status_no_analysis) to Tone.NEUTRAL
         MatchStatus.ANALYZING -> stringResource(R.string.status_analyzing) to Tone.ACTIVE
         MatchStatus.NEEDS_REVIEW -> stringResource(R.string.status_needs_review) to Tone.CAUTION
         MatchStatus.REPORT_READY -> stringResource(R.string.status_report_ready) to Tone.POSITIVE
-        MatchStatus.ANALYSIS_FAILED -> stringResource(R.string.status_analysis_failed) to Tone.NEGATIVE
+        // A cancelled job did not fail, so it stopped without the colour and the icon of an error.
+        MatchStatus.ANALYSIS_FAILED -> stringResource(R.string.status_analysis_failed) to if (match.analysis?.state == AnalysisSummary.CANCELLED) Tone.NEUTRAL else Tone.NEGATIVE
     }
     // A match the server does not show has no analysis this account can read, demo or not.
     if (match.analysis?.mock == true && match.status != MatchStatus.NO_ACCESS) chips += stringResource(R.string.status_demo) to Tone.CAUTION
@@ -192,6 +195,13 @@ private fun NewMatchCard(onClick: () -> Unit) {
     }
 }
 
+/**
+ * What is not finished: unfinished uploads, rejected files, analysis in progress, stopped analyses, open reviews and files without an
+ * analysis. The last ones stand at the end: nothing runs there and the person has nothing to do, and Home shows only the first few.
+ */
+internal fun unfinished(matches: List<MatchRecord>): List<MatchRecord> =
+    matches.filter { it.status != MatchStatus.REPORT_READY }.sortedBy { it.status == MatchStatus.FILE_ACCEPTED }
+
 @Composable
 fun HomeScreen(
     state: AppUiState,
@@ -207,8 +217,7 @@ fun HomeScreen(
     // The teams the server holds (slice B4). While the list is unread, or its read failed, the row names no count: "Henüz
     // takım yok" would be false for an account with teams (plan D2).
     val serverTeams = state.serverTeams.teams
-    // What needs the user now: unfinished uploads, rejected files, analysis in progress, open reviews.
-    val attention = state.matches.filter { it.status != MatchStatus.REPORT_READY && it.status != MatchStatus.FILE_ACCEPTED }
+    val attention = unfinished(state.matches)
     TabScaffold {
         Text(
             if (name.isEmpty()) stringResource(R.string.home_greeting) + " 👋" else stringResource(R.string.home_greeting_name, name) + " 👋",

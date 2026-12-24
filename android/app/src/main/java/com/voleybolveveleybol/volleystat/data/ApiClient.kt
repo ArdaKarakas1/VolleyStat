@@ -27,9 +27,13 @@ import com.voleybolveveleybol.volleystat.model.VideoCheck
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A reply the server sent with an error status. [code] is the server's error code. [retryAfterSeconds]
@@ -56,6 +60,22 @@ class ApiException(
      */
     val leavesOutcomeUnknown: Boolean
         get() = (status in 500..599 && status != 511 && code != "SERVER_BUSY") || (status in 200..299 && code == "UNEXPECTED_ANSWER" && namesJson(contentType))
+
+    /** An error status whose body carried no envelope of this API. Every error the API itself answers with has one, a wrong route included. */
+    val withoutEnvelope: Boolean get() = code == "HTTP_$status"
+
+    /**
+     * No route of this API answers so: something between the phone and the server spoke in its place, a gateway that can not reach
+     * it or a network that wants a login first. The server never saw the request, or its answer never came. A 5xx outside this list
+     * can be the server itself, broken at the request, and so can a success in JSON that the app can not read.
+     */
+    val answeredByAnother: Boolean
+        get() = when (status) {
+            in 200..299 -> code == "UNEXPECTED_ANSWER" && !namesJson(contentType)
+            in 300..399 -> true
+            in 400..499, 502, 503, 504, 511 -> withoutEnvelope
+            else -> false
+        }
 }
 
 /** Whether a Content-Type header names JSON, as the API's answers do: application/json, with any parameters. */
@@ -121,9 +141,16 @@ class ApiClient(
     val correctionTimeoutMs: Int = CORRECTION_TIMEOUT_MS,
     private val token: String? = null,
     private val onAuthRequired: ((String) -> Unit)? = null,
+    /** How long a body may stand still on its way out before the app calls the connection lost. */
+    private val writeStallMs: Long = WRITE_STALL_MS,
 ) {
     companion object {
         const val CORRECTION_TIMEOUT_MS = 15_000
+        /** As long as the app waits for an answer. */
+        const val WRITE_STALL_MS = 60_000L
+        private const val WRITE_PART_BYTES = 64 * 1024
+        /** Looks after the bodies on their way out. The thread sleeps while there is none. */
+        private val writeWatch by lazy { Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "write-watch").apply { isDaemon = true } } }
         /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB (design 4.2). */
         const val LOGO_READ_LIMIT = 64 * 1024
     }
@@ -325,25 +352,37 @@ class ApiClient(
         )
     }
 
+    /**
+     * Every version of the server names the size of the videos it takes. An answer without it comes from something else at this
+     * address, a network that says yes to everything among them.
+     */
     fun health(): Health {
-        val json = request("GET", "/health", timeoutMs = 5_000)
-        return Health(
-            maxVideoBytes = json.optLong("maxVideoBytes", 4L * 1024 * 1024 * 1024),
-            probeAvailable = json.optString("mediaProbe") == "available",
-            // Server 0.10 names the mode in accounts.signup. Anything else (no accounts, no signup, another value) is unread.
-            signup = json.optJSONObject("accounts")?.opt("signup")?.let { value -> SignupMode.entries.firstOrNull { it.name == value } },
-        )
+        val received = Received()
+        return readable(received) {
+            val json = request("GET", "/health", timeoutMs = 5_000, received = received)
+            Health(
+                maxVideoBytes = json.getLong("maxVideoBytes"),
+                probeAvailable = json.optString("mediaProbe") == "available",
+                // Server 0.10 names the mode in accounts.signup. Anything else (no accounts, no signup, another value) is unread.
+                signup = json.optJSONObject("accounts")?.opt("signup")?.let { value -> SignupMode.entries.firstOrNull { it.name == value } },
+            )
+        }
     }
 
     /**
      * Creates the match under [matchId], an id this phone chose, or finds it already there.
-     * The call can be repeated: the server never creates a second match and never changes the first.
+     * The call can be repeated: the server never creates a second match and never changes the first. The call reads
+     * nothing from the answer but its Content-Type: an empty page of a captive portal is no match the server has.
      */
     fun putMatch(matchId: String, match: MatchInfo) {
         val body = JSONObject().put("homeTeamName", match.homeTeam).put("awayTeamName", match.awayTeam)
             .putOpt("name", match.name).putOpt("playedOn", match.playedOn).putOpt("venue", match.venue)
             .put("kind", match.kind).put("rules", rulesJson(match.rules))
-        request("PUT", "/matches/$matchId", body.toString().toByteArray())
+        val received = Received()
+        request("PUT", "/matches/$matchId", body.toString().toByteArray(), received = received)
+        if (!namesJson(received.contentType)) {
+            throw ApiException(received.status, "UNEXPECTED_ANSWER", "The answer is not JSON", JSONObject(), contentType = received.contentType)
+        }
     }
 
     /**
@@ -367,24 +406,37 @@ class ApiClient(
     fun createUpload(matchId: String, fileName: String, sizeBytes: Long, mimeType: String, sha256: String): UploadTicket {
         val body = JSONObject().put("fileName", fileName).put("sizeBytes", sizeBytes).put("mimeType", mimeType)
             .put("rightsAttested", true).put("allowTraining", false).put("clientSha256", sha256)
-        val json = request("POST", "/matches/$matchId/uploads", body.toString().toByteArray())
-        return UploadTicket(json.getString("uploadId"), json.getLong("nextOffset"), json.getInt("chunkSizeBytes"))
+        val received = Received()
+        return readable(received) {
+            val json = request("POST", "/matches/$matchId/uploads", body.toString().toByteArray(), received = received)
+            UploadTicket(json.getString("uploadId"), json.getLong("nextOffset"), json.getInt("chunkSizeBytes"))
+        }
     }
 
     fun uploadStatus(uploadId: String): UploadStatus {
-        val json = request("GET", "/uploads/$uploadId")
-        return UploadStatus(json.getLong("nextOffset"), json.getString("status"), json.optStringOrNull("videoId"))
+        val received = Received()
+        return readable(received) {
+            val json = request("GET", "/uploads/$uploadId", received = received)
+            UploadStatus(json.getLong("nextOffset"), json.getString("status"), json.optStringOrNull("videoId"))
+        }
     }
 
     /** Returns the offset the server expects next. */
-    fun putChunk(uploadId: String, offset: Long, buffer: ByteArray, length: Int): Long =
-        request("PUT", "/uploads/$uploadId/chunks?offset=$offset", buffer, length, "application/octet-stream").getLong("nextOffset")
+    fun putChunk(uploadId: String, offset: Long, buffer: ByteArray, length: Int): Long {
+        val received = Received()
+        return readable(received) { request("PUT", "/uploads/$uploadId/chunks?offset=$offset", buffer, length, "application/octet-stream", received = received).getLong("nextOffset") }
+    }
 
     /** The server hashes and probes the whole file here, so this call can take minutes. */
-    fun complete(uploadId: String): VideoCheck =
-        parseVideo(request("POST", "/uploads/$uploadId/complete", ByteArray(0), timeoutMs = 300_000))
+    fun complete(uploadId: String): VideoCheck {
+        val received = Received()
+        return readable(received) { parseVideo(request("POST", "/uploads/$uploadId/complete", ByteArray(0), timeoutMs = 300_000, received = received)) }
+    }
 
-    fun video(videoId: String): VideoCheck = parseVideo(request("GET", "/videos/$videoId"))
+    fun video(videoId: String): VideoCheck {
+        val received = Received()
+        return readable(received) { parseVideo(request("GET", "/videos/$videoId", received = received)) }
+    }
 
     /**
      * Removes the match and everything the server holds for it: uploads, videos, analyses and decisions.
@@ -400,12 +452,12 @@ class ApiClient(
     fun videoContentUrl(videoId: String): String = baseUrl.trimEnd('/') + "/videos/$videoId/content"
 
     /** Asks for an analysis. Throws ApiException with code MODEL_NOT_CONFIGURED when the server has no analyzer. */
-    fun startAnalysis(videoId: String, idempotencyKey: String): AnalysisJob =
-        parseJob(request("POST", "/videos/$videoId/analyses", ByteArray(0), headers = mapOf("Idempotency-Key" to idempotencyKey)))
+    fun startAnalysis(videoId: String, idempotencyKey: String, timeoutMs: Int = 60_000): AnalysisJob =
+        parseJob(request("POST", "/videos/$videoId/analyses", ByteArray(0), timeoutMs = timeoutMs, headers = mapOf("Idempotency-Key" to idempotencyKey)))
 
     /** The latest job of a video, or null when it never had one. A video the server does not know is an error, not "no job". */
-    fun latestAnalysis(videoId: String): AnalysisJob? = try {
-        parseJob(request("GET", "/videos/$videoId/analyses/latest"))
+    fun latestAnalysis(videoId: String, timeoutMs: Int = 60_000): AnalysisJob? = try {
+        parseJob(request("GET", "/videos/$videoId/analyses/latest", timeoutMs = timeoutMs))
     } catch (error: ApiException) {
         if (error.code != "ANALYSIS_NOT_FOUND") throw error
         null
@@ -642,7 +694,7 @@ class ApiClient(
             } catch (error: IOException) {
                 throw RequestNotSent(error)
             }
-            if (body != null) connection.outputStream.use { it.write(body, 0, length) }
+            if (body != null) connection.outputStream.use { it.writeWatched(body, length, connection) }
             val status = connection.responseCode
             if (status !in 200..299) {
                 val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -666,6 +718,32 @@ class ApiClient(
             return read(connection, status)
         } finally {
             connection.disconnect()
+        }
+    }
+
+    /**
+     * Writes [body] in small parts and closes [connection] when no part moves for [writeStallMs]. HttpURLConnection has
+     * no timeout for a write. Behind a router that lost its own line, a chunk would stand still for many minutes until
+     * TCP gives up: the upload would show no reason, and a pause would wait as long. A small body needs no watch,
+     * because the socket takes it whole and the wait for the answer has a timeout.
+     */
+    private fun OutputStream.writeWatched(body: ByteArray, length: Int, connection: HttpURLConnection) {
+        if (length <= WRITE_PART_BYTES) return write(body, 0, length)
+        val movedAt = AtomicLong(System.nanoTime())
+        val every = (writeStallMs / 4).coerceAtLeast(1)
+        val watch = writeWatch.scheduleWithFixedDelay({
+            if (System.nanoTime() - movedAt.get() > writeStallMs * 1_000_000) connection.disconnect()
+        }, every, every, TimeUnit.MILLISECONDS)
+        try {
+            var written = 0
+            while (written < length) {
+                val part = minOf(WRITE_PART_BYTES, length - written)
+                write(body, written, part)
+                written += part
+                movedAt.set(System.nanoTime())
+            }
+        } finally {
+            watch.cancel(false)
         }
     }
 }

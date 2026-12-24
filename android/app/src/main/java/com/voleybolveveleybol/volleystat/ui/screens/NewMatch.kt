@@ -80,6 +80,7 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.SourceProblem
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.MAX_VIDEO_BYTES
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -390,6 +391,7 @@ fun VideoSourceScreen(
         }
         when (problem) {
             SourceProblem.CAMERA_MISSING -> Notice(stringResource(R.string.source_camera_missing), Tone.CAUTION)
+            SourceProblem.CAMERA_NO_SPACE -> Notice(stringResource(R.string.source_camera_no_space), Tone.CAUTION)
             SourceProblem.CAMERA_EMPTY -> Notice(stringResource(R.string.source_camera_cancelled), Tone.NEUTRAL)
             SourceProblem.UNREADABLE -> Notice(stringResource(R.string.source_pick_failed), Tone.CAUTION)
             null -> Unit
@@ -400,16 +402,21 @@ fun VideoSourceScreen(
                 Text(stringResource(R.string.source_recommended), style = MaterialTheme.typography.titleSmall)
             }
             Spacer(Modifier.height(8.dp))
-            listOf(R.string.source_tip_1, R.string.source_tip_2, R.string.source_tip_3, R.string.source_tip_4).forEach { tip ->
+            // The app's own camera has no setting for the resolution or the frame rate, so these tips are for a video from elsewhere.
+            val tips = if (cameraSelected) listOf(R.string.source_tip_1, R.string.source_tip_4) else listOf(R.string.source_tip_1, R.string.source_tip_2, R.string.source_tip_3, R.string.source_tip_4)
+            tips.forEach { tip ->
                 Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.positive, modifier = Modifier.size(18.dp))
                     Text(stringResource(tip), style = MaterialTheme.typography.bodyMedium)
                 }
             }
+            // The tips ask for a large file, and the phone's own camera stops at no limit of the server.
+            if (!cameraSelected) Text(stringResource(R.string.phone_camera_size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
             TextButton(onClick = onOpenGuide, modifier = Modifier.heightIn(min = Dimens.touchTarget)) {
                 Text(stringResource(R.string.source_guide_link), style = MaterialTheme.typography.labelLarge)
             }
         }
+        if (cameraSelected) Text(stringResource(R.string.source_app_camera), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(stringResource(R.string.source_limits), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -487,6 +494,19 @@ fun GuideScreen(onBack: () -> Unit) {
                 }
             }
         }
+        VsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                listOf(
+                    Triple(R.string.guide_app_camera, R.string.guide_app_camera_body, R.string.record_keep_open),
+                    Triple(R.string.guide_phone_camera, R.string.guide_phone_camera_body, R.string.phone_camera_size),
+                ).forEach { (camera, body, limit) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(stringResource(camera), style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(body) + " " + stringResource(limit), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
         Notice(stringResource(R.string.guide_note), Tone.NEUTRAL)
     }
 }
@@ -509,6 +529,12 @@ private fun ValueOrUnreadable(value: String?) {
     } else {
         Text(stringResource(R.string.state_unreadable), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+private fun earlyEndText(end: EarlyEnd): Int = when (end) {
+    EarlyEnd.SPACE -> R.string.check_early_space
+    EarlyEnd.SIZE_LIMIT -> R.string.check_early_size
+    EarlyEnd.UNKNOWN -> R.string.check_early_unknown
 }
 
 /** Between choosing a video and uploading it: what the phone could read, what nobody checked, and the rights statement. */
@@ -558,6 +584,8 @@ fun VideoCheckScreen(
                 ValueOrUnreadable(if (video.width == null || video.height == null) null else stringResource(R.string.file_resolution, video.width, video.height))
             }
             FactRow(stringResource(R.string.check_duration)) { ValueOrUnreadable(video.durationMs?.let(::formatDuration)) }
+            // Twelve minutes look like any other length. The reason stands right under it, and the video stays usable.
+            video.earlyEnd?.let { Notice(stringResource(earlyEndText(it)) + " " + stringResource(R.string.check_early_note), Tone.CAUTION) }
             FactRow(stringResource(R.string.check_size)) { ValueOrUnreadable(formatBytes(video.sizeBytes)) }
             FactRow(stringResource(R.string.check_type)) { ValueOrUnreadable(format?.extension?.uppercase()) }
         }

@@ -97,7 +97,7 @@ Her ekran dört durumu çizer: yükleniyor, boş, hata ve dolu. Hata mesajı ney
 - Ekran görüntüsü testleri her ana ekranı 411 dp ve 320 dp genişlikte, açık ve koyu temada ve 1,5 kat yazı boyutunda üretir.
 - Dar ekranda ve büyük yazıda oyuncu tablosu adı sayıların üstüne taşır. Doğrulama ekranı iki takımı yan yana koyar, böylece yanıtlar klibin yanında kalır. Bir yanıt kendi yarısında iki satıra sığmazsa ekran o iki yanıtı alt alta koyar ve ikisini de tam yazar.
 - Ralli düzenleyici 320 dp telefonda videoyu, konum çubuğunu, adım düğmelerini ve işaret düğmelerini kaydırmadan gösterir.
-- Kayıt ekranı yatay tutuş için tasarlanmıştır. Dikey tutuşta ekran kullanıcıdan telefonu çevirmesini ister.
+- Kayıt ekranı yatay tutuş için tasarlanmıştır. Uygulama kamera açıkken ekranı yatay tutar. Dikey tutuşta ekran kullanıcıdan telefonu çevirmesini ister.
 
 ## Uygulama simgesi
 
