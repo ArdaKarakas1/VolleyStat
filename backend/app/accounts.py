@@ -562,6 +562,17 @@ def user_payload(user) -> dict[str, Any]:
             "createdAt": user["created_at"], "passwordTemporary": user["password_temporary_until"] is not None}
 
 
+def organised_pools(db, user_id: str) -> list[str]:
+    """The seat pools of the open matches that the account organises.
+
+    Whoever joins such a match sees the display name of its organiser, who may have no seat of it. The answers about a
+    pool come from memory (joinlive.py), so a change of the name has to end in JoinQueue.finish for each of these.
+    """
+    return [row["id"] for row in db.execute(
+        "SELECT p.id FROM open_matches o JOIN seat_pools p ON p.match_id = o.match_id WHERE o.organiser_user_id=?",
+        (user_id,))]
+
+
 def bearer_token(request: Request) -> str | None:
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
@@ -891,7 +902,11 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
             fail("DISPLAY_NAME_INVALID", "The display name does not meet the rule", 422)
         with connect(write=True) as db:
             user = still_signed_in(db, caller.token_hash, moment)
-            db.execute("UPDATE users SET display_name=? WHERE id=?", (display_name, user["id"]))
+            if display_name != user["display_name"]:
+                db.execute("UPDATE users SET display_name=? WHERE id=?", (display_name, user["id"]))
+                present = queue.moment()
+                for pool_id in organised_pools(db, user["id"]):
+                    queue.finish(db, pool_id, present)
             return {"user": user_payload(db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())}
 
     @routes.put("/v1/me/password")
@@ -950,11 +965,12 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                 # matches: the same refusal as DELETE /v1/matches/{id}, before any row or file goes.
                 if any(deletion.finalizing(db, match_id, at) for match_id in owned):
                     fail("UPLOAD_FINALIZING", "An upload of this account is being verified", 409)
-                # The pools that show this account: it has a seat there, or it tried to get one. Read while its rows
-                # still say so.
+                # The pools that show this account: it has a seat there, it tried to get one, or it organises the match.
+                # Read while its rows still say so.
                 shown_in = {row["pool_id"] for row in db.execute(
                     "SELECT pool_id FROM pool_holders WHERE user_id=?1"
                     " UNION SELECT pool_id FROM join_attempts WHERE user_id=?1", (user["id"],))}
+                shown_in.update(organised_pools(db, user["id"]))
                 # A captaincy passes on past the captain limit, so no team stays without a captain (design 3.7).
                 deleted = deletion.hand_over_or_delete_teams(db, user["id"], iso(now()))
                 removed = [deletion.delete_match_rows(db, files, match_id) for match_id in owned]

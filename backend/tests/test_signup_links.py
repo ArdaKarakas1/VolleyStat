@@ -233,6 +233,16 @@ def test_the_links_of_one_creator_open_400_accounts_in_seven_days(invited, stora
     assert invited.register("gec.kalan").status_code == 201
 
 
+def test_an_invite_that_a_removal_renewed_counts_for_its_captain(invited, storage):
+    member = seed_member(storage, invited.team["id"], "test.giden")
+    invited.count(of_the_creator=399)
+    removed = invited.client.delete(f"/v1/teams/{invited.team['id']}/members/{member}", params={"renewInvite": "true"})
+    link = {"token": removed.json()["invite"]["token"]}
+    assert invited.register(link=link).status_code == 201
+    assert refusal(invited.register("gec.kalan", link)) == (
+        403, "SIGNUP_LINK_LIMIT", {"scope": "CREATOR", "untilAt": "2026-11-24T12:00:00Z"})
+
+
 def test_an_account_that_was_deleted_still_counts(invited, storage):
     invited.count(of_the_creator=399)
     person = As(invited.client, bearer(invited.register().json()["session"]["token"]))
@@ -300,6 +310,13 @@ def test_a_link_that_ends_while_the_password_is_hashed_opens_no_account(invited,
     assert invited.usernames() == {OWNER} and rows(storage, "SELECT * FROM link_signups") == []
     # The codes were right when they came, so none of them counts as a guess.
     assert invited.client.app.state.limiter._entries[BREAKER]["reserved"] == []
+
+
+def test_a_sign_up_counts_from_the_moment_in_which_the_account_is_stored(invited, storage, monkeypatch):
+    came = invited.clock.time()
+    hold_hash(monkeypatch, "hash_password", lambda: invited.clock.advance(20))
+    assert invited.register().status_code == 201
+    assert rows(storage, "SELECT at FROM link_signups") == [{"at": came + 20}]
 
 
 def test_guesses_of_others_do_not_stop_a_registration_that_passed_the_gate(invited, monkeypatch):

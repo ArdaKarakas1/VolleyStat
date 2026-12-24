@@ -8,7 +8,9 @@ from collections import Counter
 import pytest
 
 from app import accounts, links, seats, teams
-from tests.helpers import as_account, claim, execute, rows, seed_link, seed_open_match, serve, session_for, user_id_of
+from tests.helpers import (
+    as_account, claim, create_team, execute, rows, seed_link, seed_open_match, serve, session_for, user_id_of,
+)
 from tests.test_join_state_machine import (  # noqa: F401  (bench is a fixture)
     JOINING, START, bench, last_seat, refused, walk_to_the_last_seat, walk_to_the_next_decider)
 from tests.test_match_delete import PASSWORD, cheap_hashing, delete_account  # noqa: F401  (cheap_hashing is a fixture)
@@ -270,3 +272,57 @@ def test_a_player_who_deletes_the_account_frees_the_seat_for_the_queue(storage, 
         players_now = {row["user_id"]: row["seat"] for row in rows(storage, "SELECT user_id, seat FROM open_match_players")}
         assert len(players_now) == 13 and gone not in players_now
         assert players_now[user_id_of(storage, "test.iki")] == seat
+
+
+class Organised:
+    """An open match with a link, and a person who decides on a seat of it. The organiser may have a seat or not."""
+
+    def __init__(self, client, storage, plays=True):
+        self.client, self.storage = client, storage
+        self.organiser = as_account(client, storage, "test.duzenleyen")
+        execute(storage, "UPDATE users SET password_hash=?", accounts.hash_password(PASSWORD))
+        self.match = seed_open_match(storage, "test.duzenleyen")
+        if not plays:
+            execute(storage, "DELETE FROM open_match_players")
+        self.token = seed_link(storage, self.match["pool_id"], created_by=self.match["organiser_id"])["token"]
+        self.player = as_account(client, storage, "test.bir")
+        self.url = f"/v1/join-attempts/{claim(self.player, self.token).json()['id']}"
+
+    def names(self) -> list[str | None]:
+        """Whose match it is, for the person who decides and for somebody who opens the link."""
+        answers = (self.player.get(self.url),
+                   as_account(self.client, self.storage, "test.iki").post("/v1/links/resolve", json={"token": self.token}))
+        return [answer.json()["target"]["openMatch"]["organiserName"] for answer in answers]
+
+    def version(self) -> int:
+        return rows(self.storage, "SELECT queue_version FROM seat_pools WHERE id=?", self.match["pool_id"])[0]["queue_version"]
+
+
+@pytest.mark.parametrize("plays", [True, False])
+def test_the_name_of_an_organiser_who_deletes_the_account_leaves_every_answer(storage, fake_clock, cheap_hashing, plays):
+    """The answers come from memory, so the name has to go from there too, also when the organiser has no seat."""
+    with serve(storage, "none", clock=fake_clock) as client:
+        opened = Organised(client, storage, plays)
+        assert opened.names() == ["Test test.duzenleyen"] * 2
+        assert delete_account(opened.organiser).status_code == 204
+        assert opened.names() == [None, None]
+
+
+def test_a_new_name_of_an_organiser_shows_in_the_next_answer(storage, fake_clock, cheap_hashing):
+    with serve(storage, "none", clock=fake_clock) as client:
+        opened = Organised(client, storage)
+        team = create_team(opened.organiser)
+        assert opened.names() == ["Test test.duzenleyen"] * 2
+
+        def rename(person, name):
+            before = opened.version()
+            assert person.put("/v1/me/display-name", json={"displayName": name}).status_code == 200
+            return opened.version() - before
+
+        assert rename(opened.organiser, "Yeni Ad") == 1
+        assert opened.names() == ["Yeni Ad"] * 2
+        # The same name again is no change, and the names of the players stand in no answer about a seat.
+        assert rename(opened.organiser, "Yeni Ad") == rename(opened.player, "Başka Ad") == 0
+        assert opened.names() == ["Yeni Ad"] * 2
+        # A team shows its own name to the people who join, so its pool stays as it is.
+        assert rows(storage, "SELECT queue_version FROM seat_pools WHERE id=?", team["poolId"]) == [{"queue_version": 0}]

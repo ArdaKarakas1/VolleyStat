@@ -472,6 +472,23 @@ def test_a_transfer_makes_the_member_captain_and_keeps_the_seats(client, storage
         {"user_id": captain_id}]
 
 
+def test_a_captain_who_gets_the_team_back_finds_nobody_new_in_it(client, storage, clock):
+    """The mark of the first time as captain is no longer the right one: those who joined since then are not new."""
+    team = create_team(client, name="Kuzey Spor")
+    captain_id = captain_of(team)
+    clock.advance(minutes=1)
+    heir_id = seed_member(storage, team["id"], "test.varis")
+    assert transfer(client, team["id"], heir_id).status_code == 200
+    clock.advance(minutes=1)
+    seed_member(storage, team["id"], "test.oteki")
+    clock.advance(minutes=1)
+    assert transfer(as_account(client, storage, "test.varis"), team["id"], captain_id).status_code == 200
+    assert client.get(team_url(team["id"])).json()["newJoins"] == 0
+    clock.advance(minutes=1)
+    seed_member(storage, team["id"], "test.sonraki")
+    assert client.get(team_url(team["id"])).json()["newJoins"] == 1
+
+
 def test_a_transfer_to_a_member_who_captains_3_teams_answers_team_limit_reached_captain(client, storage):
     team = create_team(client, name="Kuzey Spor")
     heir_id = seed_member(storage, team["id"], "test.varis")

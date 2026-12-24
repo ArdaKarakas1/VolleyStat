@@ -160,6 +160,26 @@ def test_the_deletion_of_an_account_ends_its_polls_at_once(joining):
     assert joining.polls() == [401, 401, 200]
 
 
+@pytest.mark.parametrize("method, url, body, after", [
+    ("POST", "/v1/auth/logout", None, [401, 200, 200]),
+    ("PUT", "/v1/me/password", {"currentPassword": PASSWORD, "newPassword": NEW_PASSWORD}, [200, 401, 200]),
+    ("POST", "/v1/me/delete", {"password": PASSWORD}, [401, 401, 200])], ids=["logout", "password", "deletion"])
+def test_a_poll_in_the_moment_of_the_eviction_brings_no_ended_session_back(joining, monkeypatch, method, url, body, after):
+    """The memory forgets a session once its end is stored. Before that a poll would still find the session in the
+    database, and the memory would trust it for another minute."""
+    ends = joining.phones[after.index(401)]
+    answers = []
+    for name in ("evict", "evict_user"):
+        def and_a_poll(*arguments, evict=getattr(joining.sessions, name), **options):
+            evict(*arguments, **options)
+            answers.append(ends.get(joining.urls[ends]).status_code)
+
+        monkeypatch.setattr(joining.sessions, name, and_a_poll)
+    assert joining.phones[0].request(method, url, json=body).status_code in (200, 204)
+    assert answers == [401]
+    assert joining.polls() == after
+
+
 def test_a_session_that_an_operator_ends_stops_its_polls_within_a_minute(joining, storage, fake_clock):
     """The commands of the operator run in a process of their own, which cannot reach the memory of the server."""
     fake_clock.advance(20)

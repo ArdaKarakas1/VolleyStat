@@ -331,6 +331,27 @@ def test_a_renewal_counts_from_the_arrival_of_the_removal(club, monkeypatch):
     assert (status, answer["state"]) == (200, "JOINED")
 
 
+@pytest.mark.parametrize("how", ["a removal", "a new invite", "a closed invite"])
+def test_an_invite_never_ends_later_than_now(club, monkeypatch, how):
+    """The clock of the computer is set back while the request is in the server, so the request arrived later than now.
+    The end of the invite must not lie ahead: whoever decides before that moment would still join."""
+    check = access.require_member
+
+    def set_back(*arguments):
+        club.clock.set_back(5)
+        return check(*arguments)
+
+    monkeypatch.setattr(access, "require_member", set_back)
+    if how == "a removal":
+        ended = remove(club.captain, club, "test.as0", renewInvite="true")
+    elif how == "a new invite":
+        ended = club.captain.post(url_of(club, "invite"), json={})
+    else:
+        ended = club.captain.delete(url_of(club, "invite"))
+    assert ended.status_code in (200, 201, 204), ended.text
+    assert links_of(club)[1]["closed_at"] == club.clock.time()
+
+
 def test_a_renewal_with_a_removal_takes_no_place_of_the_limit(served, storage, fake_clock):
     club = Club(served, storage, fake_clock, free=4)
     for _ in range(joins.NEW_INVITES[0] - 1):
@@ -579,6 +600,31 @@ def test_a_change_of_the_team_shows_in_the_next_poll(club):
     assert shown()["logoVersion"] == 1
     assert club.captain.delete(url_of(club, "logo")).status_code == 204
     assert shown()["logoVersion"] is None
+
+
+def test_each_setting_alone_shows_in_the_next_poll(club):
+    [holder] = club.claims("test.bir")
+    for name, schedule in (("Güney Spor", None), ("Güney Spor", {"weekday": 2, "time": "20:00"}),
+                           ("Güney Spor", {"weekday": 2, "time": "20:30"}), ("Güney Spor", {"weekday": 3, "time": "20:30"}),
+                           ("Batı Spor", {"weekday": 3, "time": "20:30"}), ("Batı Spor", None)):
+        changed = club.captain.put(url_of(club, "settings"), json={"name": name, "schedule": schedule})
+        assert changed.status_code == 200, changed.text
+        team = holder.poll()["target"]["team"]
+        assert (team["name"], team["schedule"]) == (name, schedule)
+
+
+def test_a_request_that_changes_nothing_still_ends_what_is_over(club):
+    """The clock of the server did not run yet. Every write of a team leaves its pool as it must be at that moment."""
+    captain_id = club.captain.get("/v1/me").json()["user"]["id"]
+    for number, (method, part, body) in enumerate((
+            ("PUT", "settings", {"name": "Kuzey Spor", "schedule": None}), ("DELETE", "logo", None),
+            ("POST", "joins-seen", {"upTo": "2026-11-17T12:00:00Z"}), ("POST", "captain", {"userId": captain_id}))):
+        [holder] = club.claims(f"test.aday{number}")
+        club.clock.advance(12.5)
+        version = club.version()
+        answer = club.captain.request(method, url_of(club, part), json=body)
+        assert answer.status_code in (200, 204), answer.text
+        assert (holder.poll()["state"], holder.shown["reason"], club.version()) == ("EXPIRED", "NO_DECISION", version + 1), part
 
 
 def test_the_live_view_follows_the_new_members_and_the_captain(club, waiting):

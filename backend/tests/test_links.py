@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from app import accounts, links, sweep
 from app.db import connector, migrate, new_id
 from app.deletion import MediaFiles
-from tests.helpers import execute, rows, seed_link, seed_open_match, session_for, user_id_of
+from tests.helpers import execute, rows, seed_link, seed_open_match, serve, session_for, user_id_of
 from tests.test_match_delete import database_bytes
 
 DAY = 24 * 3600
@@ -421,6 +421,25 @@ def test_a_sweep_empties_the_log_once_and_only_after_it_deleted_something(connec
         assert sweeper.run_once() == {"uploads": 0, "attempts": 1}
     assert [record.getMessage() for record in caplog.records] == [
         "The sweep step links and signups failed", "The sweep could not empty the write-ahead log"]
+
+
+def test_the_sweep_of_the_server_goes_by_its_clock_and_leaves_no_byte(connect, storage, captain, fake_clock):
+    """The tests above make a sweep of their own. This one is the sweep that the server makes and runs."""
+    with serve(storage, "none", clock=fake_clock) as client:
+        old = seed_ended(storage, make_team(connect)[1], captain, fake_clock.time())
+        sweeper = client.app.state.sweeper
+        sweeper.resume()
+        bystander = sqlite3.connect(storage / "volleystat.sqlite3")
+        try:
+            assert bystander.execute("SELECT COUNT(*) FROM join_attempts").fetchone() == (1,)
+            fake_clock.advance(DAY - 1)
+            assert sweeper.run_once()["attempts"] == 0
+            assert old["attempt"] in database_bytes(storage) and old["session"] in database_bytes(storage)
+            fake_clock.advance(1)
+            assert sweeper.run_once()["attempts"] == 1
+            assert old["attempt"] not in database_bytes(storage) and old["session"] not in database_bytes(storage)
+        finally:
+            bystander.close()
 
 
 def test_a_closed_link_names_no_creator(connect, key, storage, captain):
