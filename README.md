@@ -36,6 +36,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m app      # 127.0.0.1:8000, yalnız bu bilgisayardan erişilir
 pytest -q          # başka bir terminalde
+pytest -q -m slow  # gerçek sunucuyla birkaç dakika süren katılma testleri
 ```
 
 Sunucuda TLS yoktur. İnternete açmayın. Sunucu kayıt kodu olmadan da hesap açar ve kodsuz hesabın kişisel videolarına 4 GiB ayırır. `python -m app.admin signup-code` komutunun çıkardığı kayıt koduyla açılan hesap 8 GiB alır. Kodsuz kaydı kapatmak için sunucuyu `VOLLEYSTAT_SIGNUP=link python -m app` komutuyla başlatın. Yalnızca sentetik ya da kullanım izni açık test videoları yükleyin.

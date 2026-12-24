@@ -82,7 +82,7 @@ V4 raporundaki şu ekranlar yok: hesap ve gizlilik onayı (S01), saha bölgesi s
 | `GET /teams`, `PUT /teams/{id}`, `GET /teams/{id}`, `PUT /teams/{id}/settings`, `PUT /teams/{id}/seats`, `POST /teams/{id}/joins-seen`, `POST /teams/{id}/captain`, `DELETE /teams/{id}` | TEST EDİLDİ (sürüm 0.10, ADR-0120) |
 | `PUT /teams/{id}/members/{userId}/jersey`, `DELETE /teams/{id}/members/{userId}`, `GET /teams/{id}/blocks`, `DELETE /teams/{id}/blocks/{userId}`, `PUT`, `DELETE` ve `GET /teams/{id}/logo` | TEST EDİLDİ (sürüm 0.10, ADR-0120) |
 | `POST /links/resolve`, `GET`, `POST` ve `DELETE /teams/{id}/invite`, `GET /teams/{id}/live` | TEST EDİLDİ (sürüm 0.11, ADR-0120). Uygulama bu uçları henüz çağırmaz. |
-| `POST /join-attempts`, `GET` ve `DELETE /join-attempts/{id}`, `POST /join-attempts/{id}/ack`, `POST /join-attempts/{id}/decision` | TEST EDİLDİ (sürüm 0.11, ADR-0120). Uygulama bu uçları henüz çağırmaz. |
+| `POST /join-attempts`, `GET` ve `DELETE /join-attempts/{id}`, `POST /join-attempts/{id}/ack`, `POST /join-attempts/{id}/decision` | TEST EDİLDİ (sürüm 0.11, ADR-0120). Uygulamanın veri katmanı bu uçları çağırabilir, ama hiçbir ekran onları henüz kullanmaz. |
 | `PATCH /videos/{id}/court-roi` | YOK |
 | `PATCH /videos/{id}/training-permission` | YOK |
 

@@ -429,7 +429,7 @@ Sunucuda (B5, sunucu 0.11.0):
 - Sunucu bir hesabın 4, bir takımın yer sayısından 200 fazla ve toplam 400 yoklamasını bekletir. Her yoklama açık bir dosya tutar. Sunucu bu yüzden açılışta açık dosya sınırını 4096'ya çıkarmayı dener. Sınır 1024'ün altında kalırsa sunucu toplam yoklama sayısını sınırın dörtte birine indirir ve günlüğe bir uyarı yazar.
 - Operatör `python -m app.admin storage --top` komutuyla en çok video tutan hesapları görür. Komut her hesabın kullanıcı adını, kayıt yolunu, tuttuğu yeri ve sınırını yazar.
 - Sunucu 0.10'un depolama klasörünü açarken yalnız yeni tabloları ekler (`open_matches`, `open_match_players`, `share_links`, `link_signups`, `join_attempts`). 0.10'da kurulan bir takımın daveti yoktur ve kaptan ilk daveti kendisi oluşturur.
-- Sunucunun sürümü 0.11.0, API'nin sürümü 0.11'dir. Uçları dolaşan erişim testi 62 ucu dolaşır. Ekip bu sürümü gerçek telefonlarla ya da bir tünelin arkasında denemedi. Uygulamanın katılma ekranları ve bu denemeler sonraki dilimlerdedir.
+- Sunucunun sürümü 0.11.0, API'nin sürümü 0.11'dir. Uçları dolaşan erişim testi 62 ucu dolaşır. Ekip bu sürümü gerçek telefonlarla ya da bir tünelin arkasında denemedi. Uygulamanın veri katmanı katılma isteğini, yoklamayı, kararı ve davetle kaydı gönderebilir, ama hiçbir ekran bunları henüz kullanmaz. Ekip katılma ekranlarını ve bu denemeleri sonraki dilimlerle ekler.
 
 Sınırlar:
 
