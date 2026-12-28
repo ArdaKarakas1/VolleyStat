@@ -1,4 +1,4 @@
-"""What moves in the picture of a camera that stands still.
+"""What moves in the picture of a camera on a stand.
 
 One pass over small grey pictures keeps two things:
 
@@ -6,6 +6,9 @@ One pass over small grey pictures keeps two things:
   picture before. People make large parts of a cell change.
 * spots: small lonely things that stand at a place in one picture only. A flying ball is
   one; so are a waving hand and a flickering lamp, and flights.py tells them apart.
+
+Both are read after the movement of the camera and the change of the light are taken out
+(camera.py), and both are measured against the grain of this recording at that place.
 """
 from __future__ import annotations
 
@@ -13,17 +16,18 @@ from typing import Iterable, NamedTuple
 
 import numpy as np
 
+from .camera import Motion, SteadyDifferences, motion, places
 from .settings import FinderSettings
 
-# The first pictures of a block are enough to measure its noise.
-_NOISE_PICTURES = 17
-# The noise is read in the quietest cells, one in so many. Nobody moves there.
-_QUIET_ONE_IN = 4
-# Video compression can smooth a still wall until nothing changes. Below this many grey
-# levels the limit for a changed pixel would react to rounding.
-_LEAST_NOISE = 0.3
-# Taken when a video is one picture long and the noise can not be measured.
-_NOISE_UNKNOWN = 1.0
+# Every pixel is averaged with its eight neighbours, the nearer ones count more. That takes
+# out more than half of the grain and little of a ball, which is larger than a pixel. The
+# weights add up to 16, and the pictures keep that scale: whole numbers are twice as fast.
+_UNIT = 16
+# The grain is the middle of this many blocks, about ten minutes: the light of a hall
+# changes slowly, and one block can be full of people.
+_GRAIN_BLOCKS = 120
+# A jolt moves the picture this many times as far as is usual in the same block.
+_JOLT_OVER_USUAL = 3
 
 
 class PictureFeatures(NamedTuple):
@@ -31,8 +35,10 @@ class PictureFeatures(NamedTuple):
     change: np.ndarray
     # (spots, 4): picture number, x, y and pixels of each spot, in the order of the pictures.
     spots: np.ndarray
-    # Usual change of a pixel in the quiet parts, in grey levels.
-    noise: float
+    # Usual change of a pixel where nothing moves, in grey levels, after the averaging.
+    grain: float
+    # From every picture to the next one.
+    motion: Motion
     seconds_per_picture: float
 
 
@@ -40,84 +46,132 @@ def picture_features(blocks: Iterable[np.ndarray], seconds_per_picture: float, s
     """`blocks` are arrays (pictures, height, width) of grey levels, one after the other."""
     changes: list[np.ndarray] = []
     spots: list[np.ndarray] = []
-    noise_of_blocks: list[float] = []
-    noise = _NOISE_UNKNOWN
-    before: np.ndarray | None = None   # the last two pictures of the block before
-    done = 0
+    motions: list[Motion] = []
+    grains: list[np.ndarray] = []   # one map of cells per block
+    steady: SteadyDifferences | None = None
+    last_picture: np.ndarray | None = None      # of the block before
+    last_difference: np.ndarray | None = None
+    done = 0                                    # pictures before the block
     for block in blocks:
-        rows, columns = block.shape[1] // settings.cell_px, block.shape[2] // settings.cell_px
-        if min(len(block), _NOISE_PICTURES) > 1:
-            noise_of_blocks.append(_noise(block[:_NOISE_PICTURES], rows, columns, settings.cell_px))
-            noise = max(_LEAST_NOISE, float(np.median(noise_of_blocks)))
-        limit = settings.noise_factor * noise
+        pictures = _averaged(block)
+        if last_picture is None:
+            # Nothing comes before the first picture, so nothing changed in it.
+            changes.append(np.zeros((1, block.shape[1] // settings.cell_px, block.shape[2] // settings.cell_px), np.uint8))
+            steady = SteadyDifferences(*block.shape[1:])
+        else:
+            pictures = np.concatenate([last_picture, pictures])
+        first = done + len(block) - len(pictures) + 1   # number of the picture of differences[0]
+        done += len(block)
+        last_picture = pictures[-1:].copy()
+        if len(pictures) < 2:
+            continue
+        differences = np.diff(pictures, axis=0)
+        grey = pictures.astype(np.float32) / _UNIT
+        motions.append(motion(grey, places(grey[0], settings.cell_px)))
+        steady.correct(differences, pictures, motions[-1], _UNIT)
 
-        now = block.astype(np.int16)   # differences of grey levels need a sign
-        # A spot of the last picture is only known when the next one is seen, so the last two
-        # pictures go into the next round.
-        joined = now if before is None else np.concatenate([before, now])
-        first = done - (0 if before is None else len(before))   # picture number of joined[0]
-        previous = np.concatenate([now[:1] if before is None else before[-1:], now[:-1]])
-        changes.append(_changed_share(np.abs(now - previous) > limit, rows, columns, settings.cell_px))
-        if len(joined) >= 3:
-            start = max(1, done - 1 - first)
-            spots.append(_spots(joined[start - 1:], first + start, limit, settings))
-        done += len(now)
-        before = joined[-2:].copy()
+        grains.append(_grain(differences, settings.cell_px))
+        # Two pictures that lie far apart never fit to the pixel. A jolt is over after a few
+        # pictures, so nothing is read from them. A steady sway is no jolt.
+        moved = np.abs(motions[-1].camera[:, :2]).max(1)
+        jolted = moved > max(settings.jolt_px, _JOLT_OVER_USUAL * float(np.median(moved)))
+        differences[jolted] = 0
+        grain = np.median(grains[-_GRAIN_BLOCKS:], axis=0)
+        size = np.abs(differences)
+        limit = _for_pixels(settings.people_from_levels + settings.people_grain_factor * grain, differences.shape[1:], settings.cell_px)
+        changes.append(_held(_changed_share(size > limit, settings.cell_px), jolted, changes[-1][-1]))
+        # A spot of a picture is only known when the next one is seen.
+        joined = differences if last_difference is None else np.concatenate([last_difference, differences])
+        if len(joined) >= 2:
+            # Compression can smooth a still wall until nothing changes at all.
+            limit = _for_pixels(np.maximum(settings.spot_least_levels, settings.spot_grain_factor * grain), differences.shape[1:], settings.cell_px)
+            spots.append(_spots(joined, first + len(differences) - len(joined), limit, settings))
+        last_difference = differences[-1:].copy()
     return PictureFeatures(
         change=np.concatenate(changes) if changes else np.zeros((0, 0, 0), np.uint8),
         spots=np.concatenate(spots) if spots else np.zeros((0, 4), np.float32),
-        noise=noise,
+        grain=float(np.median(grains)) if grains else 0.0,
+        motion=Motion(*map(np.concatenate, zip(*motions))) if motions else Motion(np.zeros((0, 4)), np.zeros((0, 2)), np.zeros(0)),
         seconds_per_picture=seconds_per_picture,
     )
 
 
-def _in_cells(pixels: np.ndarray, rows: int, columns: int, cell: int) -> np.ndarray:
-    """View with one axis per cell row, pixel row in the cell, cell column, pixel column."""
-    return pixels[:, :rows * cell, :columns * cell].reshape(len(pixels), rows, cell, columns, cell)
+def _averaged(pictures: np.ndarray) -> np.ndarray:
+    """Every pixel with its neighbours, weights 1 2 1 in both directions; the border is repeated."""
+    values = pictures.astype(np.int16)
+    for axis in (1, 2):
+        ahead, behind = [slice(None)] * 3, [slice(None)] * 3
+        ahead[axis], behind[axis] = slice(1, None), slice(None, -1)
+        first, last = [slice(None)] * 3, [slice(None)] * 3
+        first[axis], last[axis] = slice(0, 1), slice(-1, None)
+        summed = 2 * values
+        summed[tuple(ahead)] += values[tuple(behind)]
+        summed[tuple(first)] += values[tuple(first)]
+        summed[tuple(behind)] += values[tuple(ahead)]
+        summed[tuple(last)] += values[tuple(last)]
+        values = summed
+    return values
 
 
-def _noise(pictures: np.ndarray, rows: int, columns: int, cell: int) -> float:
-    """Root mean square change from picture to picture in the quiet cells."""
-    # The square of a step from black to white does not fit into 16 bits.
-    step = np.diff(pictures[:, :rows * cell, :columns * cell].astype(np.int32), axis=0)
-    squares = _in_cells((step * step).astype(np.float32), rows, columns, cell).mean((0, 2, 4))
-    quietest = np.sort(squares.ravel())[:rows * columns // _QUIET_ONE_IN]
-    return float(np.sqrt(quietest.mean()))
+def _sum_in_cells(values: np.ndarray, cell: int, dtype: type) -> np.ndarray:
+    count, height, width = values.shape
+    rows, columns = height // cell, width // cell
+    summed = values[:, :rows * cell].reshape(count, rows, cell, width).sum(2, dtype=dtype)
+    return summed[:, :, :columns * cell].reshape(count, rows, columns, cell).sum(3, dtype=dtype)
 
 
-def _changed_share(changed: np.ndarray, rows: int, columns: int, cell: int) -> np.ndarray:
-    counts = _in_cells(changed, rows, columns, cell).sum((2, 4))
-    return np.round(counts * (255.0 / cell ** 2)).astype(np.uint8)
+def _grain(differences: np.ndarray, cell: int) -> np.ndarray:
+    """Root mean square change of every cell in its middle picture, in grey levels."""
+    squares = differences.astype(np.float32)
+    squares *= squares
+    return np.sqrt(np.median(_sum_in_cells(squares, cell, np.float32), axis=0)) / (cell * _UNIT)
 
 
-def _spots(pictures: np.ndarray, number: int, limit: float, settings: FinderSettings) -> np.ndarray:
-    """Spots of every picture but the first and the last; `number` is the number of the second."""
-    middle = pictures[1:-1]
-    since_before, until_after = middle - pictures[:-2], middle - pictures[2:]
+def _for_pixels(levels: np.ndarray, shape: tuple[int, int], cell: int) -> np.ndarray:
+    """The limit of every pixel from the limits of the cells, in the unit of the pictures."""
+    limit = np.round(levels * _UNIT).astype(np.int16)
+    rows, columns = (np.minimum(np.arange(size) // cell, cells - 1) for size, cells in zip(shape, limit.shape))
+    return limit[rows[:, None], columns]
+
+
+def _changed_share(changed: np.ndarray, cell: int) -> np.ndarray:
+    return np.round(_sum_in_cells(changed, cell, np.uint16) * (255.0 / cell ** 2)).astype(np.uint8)
+
+
+def _held(change: np.ndarray, jolted: np.ndarray, before: np.ndarray) -> np.ndarray:
+    """People go on during a jolt, so a jolted picture shows the change of the last calm one."""
+    for number in np.flatnonzero(jolted):
+        change[number] = change[number - 1] if number else before
+    return change
+
+
+def _spots(differences: np.ndarray, number: int, limit: np.ndarray, settings: FinderSettings) -> np.ndarray:
+    """Spots of the pictures between two differences; `number` is the number of the first one."""
+    since_before, until_after = differences[:-1], -differences[1:]
     # Brighter than in both neighbours, or darker than in both.
     only_here = (np.minimum(since_before, until_after) > limit) | (np.maximum(since_before, until_after) < -limit)
     picture, y, x = np.nonzero(only_here)
     cell = settings.spot_cell_px
-    shape = (len(middle), pictures.shape[1] // cell + 1, pictures.shape[2] // cell + 1)
+    shape = (len(only_here), limit.shape[0] // cell + 1, limit.shape[1] // cell + 1)
     size = shape[0] * shape[1] * shape[2]
     place = (picture * shape[1] + y // cell) * shape[2] + x // cell
     pixels = np.bincount(place, minlength=size).reshape(shape).astype(np.int32)
     sum_x = np.bincount(place, x, size).reshape(shape)
     sum_y = np.bincount(place, y, size).reshape(shape)
 
-    near = _sum_around(pixels, 1)              # 3 by 3 cells
-    ring = _sum_around(pixels, 2) - near       # the cells around those
+    near = sum_around(pixels, 1)              # 3 by 3 cells
+    ring = sum_around(pixels, 2) - near       # the cells around those
     # The fullest cell among its neighbours stands for the spot. It holds at least its share
     # of the smallest spot that counts, because a spot covers up to three cells in a row.
     chosen = (pixels >= settings.spot_min_px / 3) & _fullest_among_neighbours(pixels)
     chosen &= (near >= settings.spot_min_px) & (ring <= settings.spot_ring_share * near)
     at = np.nonzero(chosen)
     mass = near[at]
-    return np.stack([at[0] + number, _sum_around(sum_x, 1)[at] / mass, _sum_around(sum_y, 1)[at] / mass, mass],
+    return np.stack([at[0] + number, sum_around(sum_x, 1)[at] / mass, sum_around(sum_y, 1)[at] / mass, mass],
                     axis=1).astype(np.float32)
 
 
-def _sum_around(values: np.ndarray, reach: int) -> np.ndarray:
+def sum_around(values: np.ndarray, reach: int) -> np.ndarray:
     """Sum over the square of cells up to `reach` away, for every cell; outside the picture is 0."""
     down = values.copy()
     for distance in range(1, reach + 1):

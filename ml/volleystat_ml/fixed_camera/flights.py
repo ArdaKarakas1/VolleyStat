@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .picture import PictureFeatures
+from .picture import PictureFeatures, sum_around
 from .settings import FinderSettings
 
 # Every further picture without a spot widens the place where the flight may continue by
@@ -22,6 +22,8 @@ _TAKEN = 1e9
 # Three spots in a row are tried in all combinations. Slices of the first spots keep one
 # table near this many entries, however many spots a noisy picture has.
 _TRIPLES_PER_TABLE = 1 << 20
+# The change map is widened for so many pictures at a time, to keep the memory small.
+_PICTURES_PER_TURN = 2000
 _FULL_SHARE = 255   # the change map stores shares of a cell as 0 to 255
 # Stands in for the usual movement of a video in which nobody moves.
 _LEAST_MOVEMENT = 1e-9
@@ -43,12 +45,16 @@ class PictureEvidence(NamedTuple):
     # Movement of the people in each picture, 1 is the usual movement of this recording.
     movement: np.ndarray
     seconds_per_picture: float
+    # The shorter side of the picture. Lengths are counted against it, so that a video taken
+    # upright and one taken lying are judged alike.
     height_px: int
+    # Share of the picture that lies above every place where people move.
+    free_share: float
 
 
 def picture_evidence(features: PictureFeatures, settings: FinderSettings) -> PictureEvidence:
     people, free = _people_and_free_air(features.change, settings)
-    height = people.shape[0] * settings.cell_px
+    height = min(people.shape) * settings.cell_px
     movement = (features.change[:, people].mean(1) / float(_FULL_SHARE) if people.any()
                 else np.zeros(len(features.change)))
     return PictureEvidence(
@@ -56,12 +62,17 @@ def picture_evidence(features: PictureFeatures, settings: FinderSettings) -> Pic
         movement=movement / (float(np.median(movement)) or _LEAST_MOVEMENT),
         seconds_per_picture=features.seconds_per_picture,
         height_px=height,
+        free_share=float(free.mean()),
     )
 
 
 def _people_and_free_air(change: np.ndarray, settings: FinderSettings) -> tuple[np.ndarray, np.ndarray]:
     """Two masks of cells: where people move now and then, and what lies above all of that."""
-    crossed = (change > _FULL_SHARE * settings.person_share).mean(0)
+    cells = sum_around(np.ones((1, *change.shape[1:]), np.int32), 1)[0]   # 9, fewer at the border
+    crossed = np.zeros(change.shape[1:], int)
+    for first in range(0, len(change), _PICTURES_PER_TURN):
+        nearby = sum_around(change[first:first + _PICTURES_PER_TURN].astype(np.int32), 1)
+        crossed += (nearby > _FULL_SHARE * settings.person_share * cells).sum(0)
     people = crossed > settings.person_rate * crossed.max()
     return people, np.cumsum(people, axis=0) == 0
 

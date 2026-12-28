@@ -145,3 +145,52 @@ def random_signs(seed):
     hit[random.randint(0, steps, steps // 60)] = random.uniform(4, 20)
     return (change, np.array(sorted(inside, key=lambda spot: spot[0]), np.float32), seconds,
             *(values.astype(np.float32) for values in (tone, high, hit, low)))
+
+
+# --- the drawn hall as a worse phone would film it --------------------------------------
+# All take an array (pictures, height, width) of grey levels, `fps` pictures a second.
+
+def moved(pictures, right, down):
+    """Every picture shifted by its own number of pixels, whole or not. The border repeats."""
+    height, width = pictures.shape[1:]
+    result = np.empty_like(pictures)
+    for number, picture in enumerate(pictures.astype(np.float32)):
+        for axis, (shift, size) in enumerate(((down[number], height), (right[number], width))):
+            place = np.clip(np.arange(size) - shift, 0, size - 1.001)
+            whole = place.astype(int)
+            part = (place - whole).reshape((-1, 1) if axis == 0 else (1, -1))
+            picture = picture.take(whole, axis) * (1 - part) + picture.take(whole + 1, axis) * part
+        result[number] = np.round(picture)
+    return result
+
+
+def swaying(pictures, fps, pixels=1.5):
+    second = np.arange(len(pictures)) / fps
+    return moved(pictures, pixels * np.sin(2 * np.pi * 0.4 * second), 0.6 * pixels * np.sin(2 * np.pi * 0.31 * second))
+
+
+def breathing(pictures, fps, levels=8):
+    """The exposure goes up and down every three seconds."""
+    second = np.arange(len(pictures)) / fps
+    light = levels * np.sin(2 * np.pi * second / 3)
+    return np.clip(np.round(pictures + light[:, None, None]), 0, 255).astype(np.uint8)
+
+
+def grainy(pictures, levels=5.0):
+    random = np.random.RandomState(3)
+    grain = random.normal(0, levels, (32, *pictures.shape[1:])).astype(np.float32)
+    return np.stack([np.clip(np.round(picture + grain[random.randint(32)]), 0, 255).astype(np.uint8) for picture in pictures])
+
+
+def panning(pictures, fps, pixels=40):
+    """The camera follows the ball from side to side."""
+    second = np.arange(len(pictures)) / fps
+    return moved(pictures, pixels * np.sin(2 * np.pi * second / 6), np.zeros(len(pictures)))
+
+
+def cut(pictures, fps, every_s=5):
+    """Another camera every few seconds: the picture turned upside down."""
+    result = pictures.copy()
+    other = (np.arange(len(pictures)) / fps // every_s).astype(int) % 2 == 1
+    result[other] = result[other, ::-1]
+    return result

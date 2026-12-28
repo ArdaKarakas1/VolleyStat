@@ -39,8 +39,14 @@ _RISE_STEPS = 3
 _RISE_LIMIT_DB = 30
 # Steps over which the loudness of the whistle band is smoothed (0.11 s).
 _LOUDNESS_STEPS = 11
-# Usual and highest loudness of the recording, as percentiles: a single bang is not the highest.
+_STEPS_PER_SECOND = int(round(1 / SECONDS_PER_STEP))
+# Usual and highest loudness, as percentiles: a single bang is not the highest. They are read
+# in a moving window, once for so many seconds.
 _USUAL_AND_HIGHEST = (50, 99)
+_LEVEL_SECONDS = 10
+# A second whose whistle band stays below this holds no sound: the last bit of a 16-bit
+# recording alone gives about this much.
+_SILENCE_DB = -50.0
 
 
 class SoundFeatures(NamedTuple):
@@ -120,17 +126,72 @@ def _narrow_lines(power: np.ndarray, line_from: int, line_to: int) -> np.ndarray
     return above
 
 
-def whistles(features: SoundFeatures, settings: FinderSettings) -> np.ndarray:
+class SoundSigns(NamedTuple):
+    """What the rules read. Times are seconds."""
+    # Rows (start, end) of held loud high tones, voices among them.
+    whistles: np.ndarray
+    hits: Hits
+    # Loudness against the usual loudness around that time, in decibels, one value per step.
+    loudness: np.ndarray
+    # One value per second: whether there is any sound at all, and whether the referee can be
+    # heard around that time. Where he can not, a missing whistle says nothing.
+    heard: np.ndarray
+    referee: np.ndarray
+
+
+def sound_signs(features: SoundFeatures, settings: FinderSettings) -> SoundSigns:
+    heard, loud, usual = _levels(features, settings)
+    found = _whistles(features, loud, settings)
+    return SoundSigns(found, hits(features, settings), features.low - _per_step(usual, len(features.low)), heard,
+                      _referee(found, heard, settings))
+
+
+def _levels(features: SoundFeatures, settings: FinderSettings) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For every second: whether there is sound, how loud a whistle has to be around that
+    time, and the usual loudness of the bands of the hits."""
+    steps = len(features.high)
+    seconds = -(-steps // _STEPS_PER_SECOND)
+    heard = np.array([np.median(features.high[first:first + _STEPS_PER_SECOND]) > _SILENCE_DB
+                      for first in range(0, steps, _STEPS_PER_SECOND)])
+    loud, usual = np.full(seconds, np.inf), np.zeros(seconds)
+    with_sound = np.repeat(heard, _STEPS_PER_SECOND)[:steps]
+    half = int(settings.sound_window_s / 2)
+    for first in range(0, seconds, _LEVEL_SECONDS):
+        window = slice(max(0, first - half) * _STEPS_PER_SECOND, (first + _LEVEL_SECONDS + half) * _STEPS_PER_SECOND)
+        inside = with_sound[window]
+        if inside.any():
+            middle, highest = np.percentile(features.high[window][inside], _USUAL_AND_HIGHEST)
+            loud[first:first + _LEVEL_SECONDS] = middle + settings.whistle_loud * (highest - middle)
+            usual[first:first + _LEVEL_SECONDS] = np.median(features.low[window][inside])
+    return heard, loud, usual
+
+
+def _per_step(values: np.ndarray, steps: int) -> np.ndarray:
+    return np.repeat(values, _STEPS_PER_SECOND)[:steps]
+
+
+def _whistles(features: SoundFeatures, loud: np.ndarray, settings: FinderSettings) -> np.ndarray:
     """Rows (start s, end s) of held loud high tones."""
-    usual, highest = np.percentile(features.high, _USUAL_AND_HIGHEST)
     loudness = np.convolve(features.high, np.ones(_LOUDNESS_STEPS) / _LOUDNESS_STEPS, "same")
-    on = (features.tone >= settings.tone_db) & (loudness >= usual + settings.whistle_loud * (highest - usual))
+    on = (features.tone >= settings.tone_db) & (loudness >= _per_step(loud, len(loudness)))
     # A step stands for the middle of its spectrum, and a tone is only on from the middle of
     # its holding time.
     middle, half_hold = _WINDOW_SECONDS / 2, settings.tone_hold_s / 2
     found = [(first * SECONDS_PER_STEP + middle - half_hold, last * SECONDS_PER_STEP + middle + half_hold)
              for first, last in _runs(on, int(settings.whistle_join_s / SECONDS_PER_STEP))]
     return np.array([(start, end) for start, end in found if end - start >= settings.whistle_min_s]).reshape(-1, 2)
+
+
+def _referee(found: np.ndarray, heard: np.ndarray, settings: FinderSettings) -> np.ndarray:
+    sure = np.zeros(len(heard) + 1)
+    for start, end in found:
+        if end - start >= settings.whistle_weak_s:
+            sure[min(len(heard) - 1, max(0, int(start))) + 1] += 1
+    total = np.cumsum(sure)
+    second = np.arange(len(heard))
+    half = int(settings.referee_window_s / 2)
+    near = total[np.minimum(second + half + 1, len(heard))] - total[np.maximum(second - half, 0)]
+    return heard & (near >= settings.referee_whistles)
 
 
 def _runs(mask: np.ndarray, longest_gap: int) -> list[tuple[int, int]]:

@@ -1,11 +1,12 @@
 """Tests of the finder for a camera that stands still behind the end line.
 
 The hall is drawn (court_clips.py) and the random signs are random. Both show that the code
-does what version 0.1 did when it was measured, and nothing about a real hall:
-measurements/fixed_camera_1/README.md has the one measurement there is.
+does what it did when it was measured, and nothing about a real hall:
+measurements/fixed_camera_1/README.md has the measurements of the one match there is.
 """
 import dataclasses
 import hashlib
+import itertools
 import json
 import signal
 import subprocess
@@ -19,10 +20,12 @@ import court_clips
 from test_cli import annotation, assert_unusable, run, write_json
 from test_segmenter import needs_posix_shell, stand_in_decoder, time_limit   # noqa: F401 (a fixture)
 from volleystat_ml import cli, fixed_camera, segmenter
-from volleystat_ml.fixed_camera import FinderSettings, InputMissing, decode, find_rallies, rallies
+from volleystat_ml.fixed_camera import FinderSettings, InputMissing, decode, find_rallies, picture, rallies
+from volleystat_ml.fixed_camera.camera import Motion, motion, places
+from volleystat_ml.fixed_camera.checks import camera_work, reasons, refusal
 from volleystat_ml.fixed_camera.flights import link, picture_evidence
 from volleystat_ml.fixed_camera.picture import PictureFeatures, picture_features
-from volleystat_ml.fixed_camera.sound import SoundFeatures, sound_features, whistles
+from volleystat_ml.fixed_camera.sound import SoundFeatures, sound_features, sound_signs
 from volleystat_ml.metrics import evaluate_boundaries
 
 SETTINGS = FinderSettings()
@@ -48,7 +51,9 @@ def test_the_rallies_of_the_drawn_hall_are_found_from_picture_and_sound(hall):
     assert result.inputs == BOTH
     # Half of the 25 pictures per second.
     assert (result.frames_processed, result.frames_expected) == (950, 950)
-    assert result.whistles == 8 and result.flights > 20 and 1 < result.picture_noise < 3
+    assert result.whistles == 8 and result.flights > 20 and result.sound_share == 1
+    assert 0.3 < result.picture_grain < 1.5 and result.free_share > 0.5
+    assert result.camera_moving_share == 0 and result.camera_sway < 0.001
     # Every serve is heard as a hit, so the starts are nearer than one sampled picture.
     starts = [interval.start_ms for interval in result.intervals]
     assert starts == pytest.approx([start for start, _ in hall.rallies_ms], abs=80)
@@ -57,9 +62,12 @@ def test_the_rallies_of_the_drawn_hall_are_found_from_picture_and_sound(hall):
 def test_a_video_without_a_sound_track_is_read_from_the_picture_alone(hall):
     result = find_rallies(hall.without_sound)
     assert_the_drawn_rallies(result, hall)
-    assert result.inputs == PICTURE and result.whistles is None
-    # The caller can ask for the same with a video that has sound.
-    assert find_rallies(hall.match, inputs="picture") == result
+    assert result.inputs == PICTURE and result.whistles is None and result.sound_share is None
+    assert fixed_camera.NO_SOUND in result.reasons
+    # The caller can ask for the same with a video that has sound, and then misses nothing.
+    asked = find_rallies(hall.match, inputs="picture")
+    assert fixed_camera.NO_SOUND not in asked.reasons
+    assert dataclasses.replace(asked, reasons=result.reasons) == result
 
 
 def test_a_file_with_sound_only_is_read_from_the_sound_alone(hall):
@@ -67,7 +75,8 @@ def test_a_file_with_sound_only_is_read_from_the_sound_alone(hall):
     assert_the_drawn_rallies(result, hall)
     assert result.inputs == SOUND
     # What was not looked at is missing. It is not zero.
-    assert (result.frames_processed, result.frames_expected, result.picture_noise, result.flights) == (None,) * 4
+    assert (result.frames_processed, result.frames_expected, result.picture_grain, result.flights) == (None,) * 4
+    assert (result.camera_moving_share, result.camera_sway, result.free_share) == (None,) * 3
     assert find_rallies(hall.match, inputs="sound") == result
 
 
@@ -79,7 +88,7 @@ def test_people_who_run_without_a_ball_and_a_whistle_give_no_rally(hall, inputs,
 
 def test_a_file_too_short_for_two_rallies_says_so(hall):
     result = find_rallies(hall.short)
-    assert (result.status, result.intervals, result.duration_ms) == (fixed_camera.TOO_SHORT, (), 8000)
+    assert (result.status, result.intervals) == (fixed_camera.TOO_SHORT, ()) and result.duration_ms == pytest.approx(5000, abs=100)
 
 
 @pytest.mark.parametrize("clip, inputs, missing", [
@@ -124,18 +133,64 @@ def test_a_cover_image_is_no_picture_of_the_match(hall, ffmpeg, tmp_path):
     assert (streams.width, streams.height, streams.frame_rate, streams.has_sound) == (None, None, None, True)
 
 
-def test_an_early_sound_is_not_moved_a_known_limit(hall):
-    # Documents a limit of version 0.1, not a wish. The picture starts 2 s after the sound.
-    # Times count from the first picture, so the whistles belong 2 s earlier than they are
-    # put: the times from the sound alone are 2 s late for the player that shows the video.
-    assert find_rallies(hall.late_picture, inputs="sound").intervals == find_rallies(hall.sound_only).intervals
-    assert find_rallies(hall.late_picture, inputs="picture").intervals == find_rallies(hall.without_sound).intervals
+def near(intervals, others):
+    """The same number of intervals, with every boundary within one sampled picture."""
+    return np.array(intervals) == pytest.approx(np.array(others), abs=80)
+
+
+@pytest.mark.parametrize("inputs", ["both", "picture", "sound"])
+def test_times_count_from_the_first_picture_when_the_sound_starts_earlier(hall, inputs):
+    # The picture starts 2 s after the sound.
+    later = [(start - 2000, end - 2000) for start, end in find_rallies(hall.match, inputs=inputs).intervals]
+    assert near(find_rallies(hall.late_picture, inputs=inputs).intervals, later)
+
+
+def test_a_sound_that_starts_after_the_picture_keeps_its_place(hall):
+    result = find_rallies(hall.late_sound, inputs="sound")
+    assert near(result.intervals, find_rallies(hall.sound_only).intervals)
+    assert result.sound_share == pytest.approx(74.5 / 76, abs=0.02)
+
+
+def test_a_video_that_is_stored_turned_is_read_as_a_player_shows_it(hall, ffmpeg, tmp_path):
+    lying, turned = tmp_path / "lying.mp4", tmp_path / "turned.mp4"
+    ffmpeg("-i", hall.match, "-vf", "transpose=1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", 12, "-c:a", "copy", lying)
+    ffmpeg("-display_rotation:v:0", 90, "-i", lying, "-c", "copy", turned)
+    streams = decode.probe(turned)
+    assert (streams.width, streams.height) == (320, 180) and decode.probe(lying).width == 180
+    result = find_rallies(turned)
+    assert_the_drawn_rallies(result, hall)
+    assert near(result.intervals, find_rallies(hall.match).intervals)
+
+
+def test_a_portrait_video_keeps_its_shape(hall, ffmpeg, tmp_path):
+    # The drawn hall stands in the lower part of an upright picture, as behind an end line.
+    upright = tmp_path / "upright.mp4"
+    ffmpeg("-i", hall.match, "-vf", "crop=180:180:60:0,pad=180:320:0:120:color=0x606060", "-c:v", "libx264",
+           "-preset", "ultrafast", "-crf", 12, "-an", upright)
+    shapes = []
+    blocks = decode.picture_blocks
+
+    def watched(path, width, height, fps, **options):
+        shapes.append((width, height))
+        return blocks(path, width, height, fps, **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fixed_camera, "picture_blocks", watched)
+        assert find_rallies(upright).frames_processed == 950
+    assert shapes == [(180, 320)]
+
+
+def test_wide_pixels_are_made_square(hall, ffmpeg, tmp_path):
+    wide = tmp_path / "wide.mp4"
+    ffmpeg("-i", hall.without_sound, "-vf", "scale=240:180,setsar=4/3", "-c:v", "libx264", "-preset", "ultrafast", wide)
+    streams = decode.probe(wide)
+    assert (streams.width, streams.height) == (320, 180)
 
 
 # --- progress and memory -----------------------------------------------------------------
 
 @pytest.mark.parametrize("clip, inputs, total", [
-    ("match", "auto", 950 + 57), ("match", "picture", 950), ("match", "sound", 57), ("late_picture", "picture", 950),
+    ("match", "auto", 950 + 57), ("match", "picture", 950), ("match", "sound", 57), ("late_picture", "picture", 925),
 ])
 def test_progress_grows_to_its_total(hall, clip, inputs, total):
     calls = []
@@ -201,54 +256,51 @@ def test_a_long_video_needs_little_memory(stand_in_decoder, monkeypatch):   # no
     assert (result.status, result.frames_processed) == (fixed_camera.NO_RALLY, 12.5 * seconds)
     # The pictures and the sound of the video take 602 MB. One block of each is held at a time
     # with the numbers made from it, and 13 KB are kept for every second.
-    assert peak < 80_000_000 < pixels + 2 * samples
+    assert peak < 100_000_000 < pixels + 2 * samples
 
 
-# --- the behaviour of version 0.1 --------------------------------------------------------
-# Expected values: the output of the code that was measured, before it became this package.
-# Rows are (start ms, end ms, points).
-DRAWN_NOISE = 1.9198
+# --- the behaviour of version 0.2 --------------------------------------------------------
+# Expected values: the output of the code when its settings were frozen. In the drawn hall
+# version 0.1 gave the same times. Rows are (start ms, end ms, points).
+DRAWN_GRAIN = 0.7945
 DRAWN = {
-    "both": [
-        (5966, 12556, 15.72), (24956, 32636, 16.5), (43466, 48836, 14.82), (61966, 68556, 15.72)],
-    "picture": [
-        (5900, 13260, 12.72), (24940, 33340, 13.5), (43420, 49580, 11.82), (61900, 69260, 12.72)],
-    "sound": [
-        (5966, 12556, 2.81), (24956, 32636, 2.88), (43466, 48836, 3.04), (61966, 68556, 2.81)],
+    "both": [(5966, 12556, 18.89), (24956, 32636, 20.0), (43466, 48836, 17.54), (61966, 68556, 18.89)],
+    "picture": [(5900, 13260, 14.89), (24940, 33340, 16.0), (43420, 49580, 13.54), (61900, 69260, 14.89)],
+    "sound": [(5966, 12556, 3.63), (24956, 32636, 3.73), (43466, 48836, 3.92), (61966, 68556, 3.63)],
 }
 RANDOM = {
     1: {
         "both": [
-            (7936, 11226, 6.93), (21626, 26796, 9.2), (36106, 39820, 0.52), (57506, 61260, 6.64),
-            (72126, 77006, 5.58), (85226, 87076, 6.34), (102346, 105660, 4.14)],
+            (7936, 11226, 7.93), (21626, 26796, 10.8), (36106, 39740, 0.83), (48406, 50576, 6.36),
+            (58576, 61260, 1.59), (72126, 77006, 6.56), (86656, 93020, 7.0), (102346, 105660, 3.54)],
         "picture": [
-            (7120, 7900, 6.48), (22380, 26380, 6.2), (36220, 39820, 0.52), (48540, 49900, 2.24),
-            (58080, 61260, 6.64), (71600, 72620, 2.09), (85600, 89420, 5.46), (102380, 105660, 7.14)],
+            (7120, 7900, 6.78), (22380, 26380, 6.8), (36220, 39740, 0.83), (48540, 49900, 2.36),
+            (58080, 61260, 7.5), (78380, 93020, 8.79), (102380, 105660, 7.54)],
         "sound": [
-            (5996, 8416, 0.2), (21256, 22136, 2.88), (39266, 42866, 5.48), (61056, 64386, 5.93),
-            (79366, 87076, 1.85)],
+            (5996, 11226, 1.9), (21256, 22136, 3.14), (39266, 42866, 6.16), (61056, 64386, 6.93),
+            (79366, 87076, 2.35)],
     },
     3: {
         "both": [
-            (5416, 9616, 9.51), (18236, 22256, 1.65), (32326, 33296, 3.02), (42996, 47416, 10.41),
-            (82306, 84206, 5.02), (107976, 111420, 2.67)],
+            (5416, 9616, 11.16), (32326, 33296, 4.25), (42996, 47416, 11.41), (82306, 84206, 6.02),
+            (108346, 111340, 2.42)],
         "picture": [
-            (5260, 6620, 4.13), (14880, 15820, 6.83), (32460, 33900, 0.02), (95100, 99580, 0.69),
-            (108060, 111420, 5.67)],
+            (5260, 6620, 4.28), (14960, 15740, 6.78), (32460, 36860, 0.26), (95100, 99580, 1.24),
+            (108060, 111340, 6.42)],
         "sound": [
-            (5416, 9616, 4.36), (25406, 33296, 4.31), (45646, 47416, 4.89), (61886, 70256, 2.99),
-            (82306, 84206, 6.46)],
+            (5416, 9616, 5.18), (25406, 33296, 5.61), (45646, 47416, 5.89), (59356, 61646, 3.82),
+            (82306, 84206, 7.46)],
     },
     4: {
         "both": [
-            (12066, 17796, 10.06), (29866, 30700, 1.47), (39876, 41500, 7.83), (52056, 53900, 3.73),
-            (63286, 63980, 1.29), (72236, 77846, 8.83), (94016, 95420, 5.41), (104006, 107100, 1.66)],
+            (11246, 12196, 9.14), (24066, 26446, 4.4), (39876, 41500, 8.36), (55896, 62536, 4.63),
+            (72236, 77846, 10.57), (94016, 95420, 5.58), (104006, 107100, 0.98)],
         "picture": [
-            (16700, 18380, 3.28), (29100, 30700, 1.47), (39520, 41500, 7.83), (51980, 53900, 3.73),
-            (63280, 63980, 1.29), (72860, 78540, 6.33), (93820, 95420, 5.41), (104380, 107100, 4.66)],
+            (16780, 18300, 3.5), (29100, 30700, 1.72), (39520, 41500, 8.36), (51980, 53900, 4.1),
+            (63280, 63980, 1.47), (72860, 78540, 7.23), (93820, 95420, 5.58), (104380, 107100, 4.98)],
         "sound": [
-            (10086, 12196, 6.46), (28786, 33796, 4.83), (47236, 52016, 6.4), (61236, 62536, 5.62),
-            (76486, 77846, 3.66)],
+            (10086, 12196, 7.46), (28786, 33796, 5.83), (47236, 52016, 7.4), (61236, 62536, 6.34),
+            (76486, 77846, 4.21)],
     },
 }
 
@@ -272,17 +324,24 @@ def drawn_signs():
     return blocks, pieces
 
 
-def in_every_mode(change, spots, seconds, sound):
-    evidence = picture_evidence(PictureFeatures(change, spots, 1.0, seconds), SETTINGS)
+def no_motion(steps):
+    return Motion(np.zeros((steps, 4)), np.zeros((steps, 2)), np.zeros(steps))
+
+
+def in_every_mode(change, spots, seconds, features):
+    evidence = picture_evidence(PictureFeatures(change, spots, 1.0, no_motion(len(change) - 1), seconds), SETTINGS)
+    sound = sound_signs(features, SETTINGS)
     return {"both": rows(rallies.find(evidence, sound, SETTINGS)), "picture": rows(rallies.find(evidence, None, SETTINGS)),
             "sound": rows(rallies.find(None, sound, SETTINGS))}
+
+
 
 def test_the_drawn_hall_gives_what_the_measured_code_gave(drawn_signs):
     blocks, pieces = drawn_signs
     pictures, sound = picture_features(iter(blocks), 0.08, SETTINGS), sound_features(iter(pieces), SETTINGS)
     evidence = picture_evidence(pictures, SETTINGS)
-    assert pictures.noise == pytest.approx(DRAWN_NOISE, abs=1e-4)
-    assert (len(evidence.flights), len(whistles(sound, SETTINGS))) == (52, 8)
+    assert pictures.grain == pytest.approx(DRAWN_GRAIN, abs=1e-3)
+    assert (len(evidence.flights), len(sound_signs(sound, SETTINGS).whistles)) == (52, 8)
     assert_same(in_every_mode(pictures.change, pictures.spots, 0.08, sound), DRAWN)
 
 
@@ -292,20 +351,8 @@ def test_random_signs_give_what_the_measured_code_gave(seed):
     assert_same(in_every_mode(change, spots, seconds, SoundFeatures(*sound)), RANDOM[seed])
 
 
-# The scenarios above do not notice when one of these is halved or doubled: inner_whistle_to_s,
-# person_rate, toss_drift_share, toss_fall_share. The tests below look at the other settings
-# they do not notice.
-
-def test_a_rally_without_a_near_neighbour_is_dropped(drawn_signs):
-    sound = sound_features(iter(drawn_signs[1]), SETTINGS)
-    # The second and the third rally are 10.8 s apart, the other neighbours more than 12 s.
-    near = rallies.find(None, sound, dataclasses.replace(SETTINGS, company_s=11.0))
-    assert rows(near) == DRAWN["sound"][1:3]
-    assert rallies.find(None, sound, dataclasses.replace(SETTINGS, company_s=10.0)) == []
-
-
 def test_a_rally_longer_than_the_longest_is_not_proposed(drawn_signs):
-    sound = sound_features(iter(drawn_signs[1]), SETTINGS)
+    sound = sound_signs(sound_features(iter(drawn_signs[1]), SETTINGS), SETTINGS)
     # The second rally takes 7.7 s and the others 6.6 s at most.
     found = rallies.find(None, sound, dataclasses.replace(SETTINGS, max_rally_s=7.0))
     assert rows(found) == [DRAWN["sound"][number] for number in (0, 2, 3)]
@@ -325,21 +372,198 @@ def test_spots_that_move_on_make_a_flight(spots, flights):
     assert len(set(link(spots, 12, SETTINGS)[:, 0])) == flights
 
 
-@pytest.mark.parametrize("height, width, grey, spots", [
-    (2, 2, 80, 1),
-    (1, 2, 80, 0),       # fewer pixels than a ball has
-    (30, 30, 80, 0),     # larger than a ball
-    (2, 2, 6, 0),        # weaker than nine times the noise
-    (2, 2, 14, 1),
+def wall(pictures=9, grain=0.0):
+    """A wall with edges in every part, and grain of so many grey levels."""
+    random = np.random.RandomState(5)
+    blocks = np.repeat(np.repeat(random.randint(60, 140, (18, 32)), 10, axis=0), 10, axis=1)
+    return np.clip(np.round(blocks + random.normal(0, grain, (pictures, 180, 320))), 0, 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize("height, width, grey, grain, spots", [
+    (3, 3, 60, 0, 1),
+    (1, 1, 6, 0, 0),        # fewer pixels than a ball has
+    (30, 30, 60, 0, 0),     # larger than a ball
+    (3, 3, 2, 0, 0),        # weaker than the smallest step that counts
+    (3, 3, 10, 0, 1),
+    (3, 3, 10, 12, 0),      # the same thing drowns in the grain
+    (3, 3, 90, 12, 1),
 ])
-def test_a_small_thing_in_one_picture_is_a_spot(height, width, grey, spots):
-    # Every step from one picture to the next changes every pixel by 1, so the noise is 1.
-    pictures = np.full((9, 180, 320), 100, np.uint8) + (np.arange(9) % 2).astype(np.uint8)[:, None, None]
-    pictures[4, 80:80 + height, 160:160 + width] += np.uint8(grey)
-    features = picture_features([pictures], 0.08, SETTINGS)
-    assert features.noise == 1 and len(features.spots) == spots
-    if spots:
-        assert features.spots[0].tolist() == [4, 160.5, 80.5, 4]
+def test_a_small_thing_in_one_picture_is_a_spot(height, width, grey, grain, spots):
+    pictures = wall(grain=grain)
+    without = picture_features([pictures], 0.08, SETTINGS)
+    pictures[4, 82:82 + height, 162:162 + width] += np.uint8(grey)
+    found = picture_features([pictures], 0.08, SETTINGS)
+    # Grain makes a spot now and then, in the picture without the thing as well.
+    here = [spot for spot in found.spots.tolist() if spot[0] == 4 and abs(spot[1] - 163) < 3 and abs(spot[2] - 83) < 3]
+    assert len(here) == spots and len(found.spots) <= len(without.spots) + spots
+    assert (found.grain > 1) == (grain > 0)
+
+
+@pytest.mark.parametrize("sizes", [(64, 64, 64), (1, 2, 189), (100, 92)])
+def test_the_size_of_the_blocks_of_pictures_makes_no_difference_to_what_moves(sizes):
+    pictures = court_clips.swaying(np.stack(list(itertools.islice(court_clips.pictures(), 5 * 25, 5 * 25 + 384)))[::2], 12.5)
+    steady = dataclasses.replace(SETTINGS, spot_grain_factor=1e-6, people_grain_factor=1e-6)   # the grain is measured per block
+    whole = picture_features([pictures], 0.08, steady)
+    cuts = np.cumsum((0, *sizes))
+    parts = picture_features([pictures[first:last] for first, last in zip(cuts, cuts[1:])], 0.08, steady)
+    # The camera is measured at the places of the first picture of a block, so a block can
+    # round a value the other way.
+    assert whole.change.shape == parts.change.shape == (192, 18, 32)
+    assert np.abs(whole.change.astype(int) - parts.change).mean() < 0.5
+    assert np.percentile(np.abs(whole.motion.camera - parts.motion.camera), 90) < 0.05
+    assert len(parts.spots) == pytest.approx(len(whole.spots), rel=0.15)
+
+
+# --- the camera and the light ------------------------------------------------------------
+
+def test_the_movement_of_the_camera_is_measured_between_two_pictures():
+    right, down = np.array([0, 0.3, 1.4, 1.4, -0.4]), np.array([0, -0.2, 0.5, 0.5, 0.0])
+    pictures = court_clips.moved(np.repeat(wall(1), 5, axis=0), right, down)
+    pictures = picture._averaged(pictures).astype(np.float32) / 16
+    found = motion(pictures, places(pictures[0], 10))
+    assert found.camera[:, 0] == pytest.approx(np.diff(right), abs=0.05)
+    assert found.camera[:, 1] == pytest.approx(np.diff(down), abs=0.05)
+    assert np.abs(found.camera[:, 2:]).max() < 0.05 and np.abs(found.light).max() < 2
+
+
+def test_a_change_of_the_light_is_told_from_a_movement():
+    dark = wall(1).astype(np.float32)
+    pictures = np.concatenate([dark, dark + 6, dark * 1.05 + 6])
+    found = motion(pictures, places(pictures[0], 10))
+    assert np.abs(found.camera).max() < 0.01
+    # Levels added at a middle grey of 128, and what 100 levels above it get more.
+    assert found.light == pytest.approx(np.array([[6, 0], [6.4 - 6 * 0.05, 5 / 1.05]]), abs=0.4)
+
+
+def test_people_who_run_do_not_pull_the_camera_along():
+    pictures = np.stack(list(itertools.islice(court_clips.pictures(), 7 * 25, 9 * 25))).astype(np.float32)[::2]
+    found = motion(pictures, places(pictures[0], 10))
+    assert np.abs(found.camera).max() < 0.05 and found.misfit.max() < 5
+
+
+def test_nothing_is_read_from_the_pictures_of_a_knock_against_the_stand():
+    # A second of shaking that dies away; the picture stands still before and after it.
+    shaking = np.zeros(64)
+    shaking[30:42] = 5 * np.exp(-0.25 * np.arange(12)) * np.array([1, -1] * 6)
+    pictures = court_clips.moved(wall(64, grain=1), shaking, np.zeros(64))
+    found = picture_features([pictures], 0.08, SETTINGS)
+    read = picture_features([pictures], 0.08, dataclasses.replace(SETTINGS, jolt_px=1000.0))
+    shaken = (found.spots[:, 0] >= 29) & (found.spots[:, 0] <= 42)
+    assert shaken.sum() == 0 < ((read.spots[:, 0] >= 29) & (read.spots[:, 0] <= 42)).sum()
+    # People go on during the knock, so their part of the picture stays what it was.
+    assert (found.change[30:42] == found.change[29]).all()
+    # A steady sway moves every picture as far and is no knock.
+    swaying = court_clips.swaying(wall(64, grain=1), 12.5, pixels=6)
+    swaying[20, 82:85, 162:165] = 250
+    assert 20 in picture_features([swaying], 0.08, SETTINGS).spots[:, 0]
+
+
+def test_two_pictures_that_do_not_belong_together_fit_badly():
+    pictures = np.concatenate([wall(1), wall(1)[:, ::-1]]).astype(np.float32)
+    assert motion(pictures, places(pictures[0], 10)).misfit[0] > SETTINGS.cut_misfit
+
+
+@pytest.fixture(scope="module")
+def drawn_pictures():
+    return np.stack(list(court_clips.pictures()))[::2]
+
+
+def evidence_of(pictures):
+    blocks = (pictures[first:first + 64] for first in range(0, len(pictures), 64))
+    features = picture_features(blocks, 0.08, SETTINGS)
+    return features, picture_evidence(features, SETTINGS)
+
+
+@pytest.mark.parametrize("worse", [
+    lambda pictures: court_clips.swaying(pictures, 12.5, pixels=3),
+    lambda pictures: court_clips.breathing(pictures, 12.5, levels=12),
+    lambda pictures: court_clips.grainy(pictures, 1.5),
+], ids=["sway", "flicker", "grain"])
+def test_a_worse_phone_gives_the_same_rallies_of_the_drawn_hall(drawn_pictures, worse):
+    _, evidence = evidence_of(worse(drawn_pictures))
+    found = rows(rallies.find(evidence, None, SETTINGS))
+    assert near([row[:2] for row in found], [row[:2] for row in DRAWN["picture"]])
+
+
+# --- a video that does not suit the finder -------------------------------------------------
+
+def judged(pictures):
+    features, evidence = evidence_of(pictures)
+    camera = camera_work(features, SETTINGS)
+    return (refusal(features, camera, evidence.free_share, SETTINGS),
+            reasons(features, camera, None, None, SETTINGS, sound_wanted=False))
+
+
+def test_a_camera_on_a_stand_suits_the_finder(drawn_pictures):
+    assert judged(court_clips.breathing(drawn_pictures, 12.5))[0] is None
+
+
+@pytest.mark.parametrize("worse, status", [
+    (lambda pictures: court_clips.panning(pictures, 12.5), fixed_camera.CAMERA_MOVES),
+    (lambda pictures: court_clips.cut(pictures, 12.5), fixed_camera.CAMERA_MOVES),
+    (lambda pictures: court_clips.grainy(pictures, 8), fixed_camera.TOO_GRAINY),
+    (lambda pictures: pictures[:, 100:180, 80:220], fixed_camera.NO_ROOM_ABOVE),   # the heads touch the upper edge
+], ids=["pan", "cut", "grain", "no room"])
+def test_a_video_that_does_not_suit_the_finder_is_refused(drawn_pictures, worse, status):
+    assert judged(worse(drawn_pictures))[0] == status
+
+
+def test_a_sway_and_a_grainy_picture_are_reported_next_to_the_rallies(drawn_pictures):
+    refused, found = judged(court_clips.swaying(court_clips.grainy(drawn_pictures, 1.5), 12.5, pixels=2))
+    assert refused is None and found == (fixed_camera.CAMERA_SWAYS, fixed_camera.GRAINY_PICTURE)
+
+
+def test_a_refused_file_has_no_rally_and_its_own_status(hall, ffmpeg, tmp_path):
+    pan = tmp_path / "pan.mp4"
+    ffmpeg("-i", hall.match, "-vf", "crop=240:180:'40+40*sin(2*PI*t/6)':0", "-c:v", "libx264", "-preset", "ultrafast",
+           "-c:a", "copy", pan)
+    result = find_rallies(pan)
+    assert (result.status, result.intervals) == (fixed_camera.CAMERA_MOVES, ())
+    assert result.camera_moving_share > 0.5
+    # The caller can still ask for the sound alone.
+    assert find_rallies(pan, inputs="sound").status == fixed_camera.OK
+
+
+# --- the sound ---------------------------------------------------------------------------
+
+def test_a_silent_track_is_a_missing_one(hall, ffmpeg, tmp_path):
+    silent = tmp_path / "silent.mp4"
+    ffmpeg("-i", hall.match, "-c:v", "copy", "-af", "volume=0", silent)
+    result = find_rallies(silent)
+    assert dataclasses.replace(result, duration_ms=0) == dataclasses.replace(find_rallies(hall.without_sound), duration_ms=0)
+    with pytest.raises(InputMissing, match="no sound in the sound track"):
+        find_rallies(silent, inputs="both")
+
+
+@pytest.mark.parametrize("cut", ["volume=0:enable='gt(t,38)'", "atrim=0:38"])
+def test_where_the_sound_stops_the_picture_goes_on_alone(hall, ffmpeg, tmp_path, cut):
+    half = tmp_path / "half.mp4"
+    ffmpeg("-i", hall.match, "-c:v", "copy", "-af", cut, half)
+    result = find_rallies(half)
+    assert result.sound_share == pytest.approx(0.5, abs=0.03)
+    assert fixed_camera.PART_WITHOUT_SOUND in result.reasons
+    # The first two rallies as with sound, the last two as without it.
+    expected = [*find_rallies(hall.match).intervals[:2], *find_rallies(hall.without_sound).intervals[2:]]
+    assert near(result.intervals, expected)
+
+
+def test_a_recording_that_gets_quieter_keeps_its_whistles(drawn_signs):
+    samples = np.concatenate(drawn_signs[1])
+    settings = dataclasses.replace(SETTINGS, sound_window_s=30.0)
+    whole = sound_signs(sound_features([samples], settings), settings).whistles
+    quieter = np.where(np.arange(len(samples)) < 38 * decode.SOUND_RATE_HZ, samples, samples / 30).astype(np.float32)
+    assert sound_signs(sound_features([quieter], settings), settings).whistles == pytest.approx(whole, abs=0.3)
+
+
+def test_a_match_without_a_referee_does_not_pay_for_missing_whistles(drawn_signs):
+    """Hall noise and hits without any whistle add nothing against a rally."""
+    features = sound_features(iter(drawn_signs[1]), SETTINGS)
+    signs = sound_signs(features._replace(tone=np.zeros_like(features.tone)), SETTINGS)
+    assert not len(signs.whistles) and not signs.referee.any() and signs.heard.all()
+    assert reasons(None, None, signs, 1.0, SETTINGS, sound_wanted=True) == (fixed_camera.NO_WHISTLE,)
+    evidence = evidence_of(np.stack(list(court_clips.pictures()))[::2])[1]
+    with_sound, alone = rallies.find(evidence, signs, SETTINGS), rallies.find(evidence, None, SETTINGS)
+    assert [rally.points for rally in with_sound] == pytest.approx([rally.points for rally in alone], abs=1.0)
 
 
 @pytest.mark.parametrize("held, found", [
@@ -355,7 +579,7 @@ def test_a_tone_that_breaks_off_for_a_moment_is_one_whistle(held, found):
     quiet, loud = np.zeros(400, np.float32), np.where((time > 0.9) & (time < 2), -10, -40).astype(np.float32)
     features = SoundFeatures(np.where(on, 20, 0).astype(np.float32), loud, quiet, quiet)
     # The tone holds from 0.1 s before the place it is seen first to 0.1 s after the last one.
-    assert whistles(features, SETTINGS) == pytest.approx(np.array(found).reshape(-1, 2), abs=0.02)
+    assert sound_signs(features, SETTINGS).whistles == pytest.approx(np.array(found).reshape(-1, 2), abs=0.02)
 
 
 def test_the_size_of_the_blocks_of_sound_makes_no_difference(drawn_signs):
@@ -375,10 +599,10 @@ def test_every_nth_picture_is_sampled_so_that_none_is_shown_twice(frame_rate, sa
 
 
 def test_a_changed_setting_needs_a_new_version():
-    # The one clean measurement belongs to version 0.1 with these settings. Whoever changes a
-    # setting on purpose raises ALGORITHM_VERSION and writes the new sum here.
+    # The measurements of version 0.2 belong to these settings. Whoever changes a setting on
+    # purpose raises ALGORITHM_VERSION and writes the new sum here.
     text = json.dumps(dataclasses.asdict(SETTINGS), sort_keys=True)
-    assert (fixed_camera.ALGORITHM_VERSION, hashlib.sha256(text.encode()).hexdigest()) == ("0.1", "a2be2e85e6153ce04c7ce3acd9fcf2827036a1c7d31bd4f5c4774d5396eb86f8")
+    assert (fixed_camera.ALGORITHM_VERSION, hashlib.sha256(text.encode()).hexdigest()) == ("0.2", "6ad25d9b50186c2b725c1d56c52f159c4290137c547b458fb3a0dbe38ecf72ef")
 
 
 @pytest.mark.parametrize("name", [field.name for field in dataclasses.fields(FinderSettings)])
@@ -398,7 +622,7 @@ def test_the_command_writes_what_segment_writes_and_says_that_it_is_an_experimen
     assert err.endswith("status OK: 4 interval(s)\nused: picture and sound\n")
 
     document = json.loads(out.read_text(encoding="utf-8"))
-    assert document["analyzer"] == {"id": "ball-in-the-air", "version": "0.1", "kind": "BASELINE"}
+    assert document["analyzer"] == {"id": "ball-in-the-air", "version": "0.2", "kind": "BASELINE"}
     assert document["experiment"].startswith("Experiment for a camera that stands still behind the end line.")
     assert (document["mock"], document["videoId"], document["durationMs"], document["status"]) == (False, "HALL-1", 76000, "OK")
     assert document["inputs"] == ["picture", "sound"] and document["frames"] == {"processed": 950, "expected": 950}
@@ -422,7 +646,9 @@ def test_the_quiet_command_still_says_in_the_result_that_it_is_an_experiment(hal
     assert document["experiment"] == fixed_camera.EXPERIMENT_NOTE and document["inputs"] == ["sound"]
     # What was not looked at is missing. It is not zero.
     assert document["frames"] == {"processed": None, "expected": None}
-    assert document["evidence"] == {"pictureNoise": None, "flights": None, "whistles": 0}
+    assert document["evidence"] == {"pictureGrain": None, "cameraMovingShare": None, "cameraSway": None, "freeShare": None,
+                                    "flights": None, "soundShare": 1.0, "whistles": 0}
+    assert document["reasons"] == ["NO_WHISTLE"]
 
 
 def test_the_command_refuses_what_it_can_not_use_in_one_line(hall, clips, capsys, tmp_path, monkeypatch):

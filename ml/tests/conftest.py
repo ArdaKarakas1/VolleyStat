@@ -130,14 +130,16 @@ def hall(ffmpeg, tmp_path_factory):
         "sound_only": folder / "sound_only.m4a",
         "short": folder / "short.mp4",
         "late_picture": folder / "late_picture.mp4",
+        "late_sound": folder / "late_sound.mp4",
         "truncated": folder / "truncated.mp4",
         "damaged": folder / "damaged.mp4",
     }
     ffmpeg("-i", match, "-c", "copy", "-an", files["without_sound"])
     ffmpeg("-i", match, "-c", "copy", "-vn", files["sound_only"])
-    ffmpeg("-i", match, "-c", "copy", "-t", 8, files["short"])
-    # The sound starts at 0 and the picture 2 s later.
-    ffmpeg("-itsoffset", 2, "-i", match, "-i", match, "-map", "0:v", "-map", "1:a", "-c", "copy", files["late_picture"])
+    ffmpeg("-i", match, "-c", "copy", "-t", 5, files["short"])
+    # The first 2 s have sound and no picture; the first 1.5 s have a picture and no sound.
+    ffmpeg("-i", match, "-vf", "trim=start=2", "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-crf", 12, "-c:a", "copy", files["late_picture"])
+    ffmpeg("-i", match, "-af", "atrim=start=1.5", "-c:v", "copy", files["late_sound"])
     # ffmpeg opens both files, decodes them in part and still leaves with exit code 0. The
     # index stands at the front of the file, otherwise the cut file would not open at all.
     data = match.read_bytes()

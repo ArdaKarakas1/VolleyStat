@@ -30,18 +30,22 @@ _DECODER_THREADS = "1"
 
 class Streams(NamedTuple):
     duration_ms: int
-    # None when the file has no picture (a cover image is none).
+    # None when the file has no picture (a cover image is none). The size is the one a player
+    # shows: a phone held upright stores its pictures lying and a note to turn them.
     width: int | None
     height: int | None
     frame_rate: float | None
     has_sound: bool
+    # How long the file runs before its first picture. Its sound can start that much earlier.
+    before_picture_s: float = 0.0
 
 
 def probe(path: Path, demuxer: str | None = None) -> Streams:
     """What the file holds. `demuxer` forces the input format, so that ffmpeg never guesses
     the container from the content of a file somebody uploaded."""
     command = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", *_forced(demuxer), "-show_entries",
-               "stream=codec_type,width,height,avg_frame_rate:stream_disposition=attached_pic:format=duration",
+               "stream=codec_type,width,height,avg_frame_rate,sample_aspect_ratio,start_time:"
+               "stream_disposition=attached_pic:stream_side_data=rotation:format=duration,start_time",
                "-of", "json", str(Path(path).resolve())]
     try:
         completed = subprocess.run(command, capture_output=True, text=True, timeout=PROBE_TIMEOUT_SECONDS)
@@ -59,19 +63,40 @@ def probe(path: Path, demuxer: str | None = None) -> Streams:
 
     width = height = frame_rate = None
     has_sound = False
+    before_picture = 0.0
     for stream in document.get("streams", []):
         if stream.get("codec_type") == "audio":
             has_sound = True
         elif (stream.get("codec_type") == "video" and frame_rate is None
               and not stream.get("disposition", {}).get("attached_pic")):
-            width, height = stream.get("width"), stream.get("height")
+            width, height = _shown_size(stream)
             # A stream without a size or a rate holds nothing that can be put on a time line.
-            frame_rate = _rate(stream.get("avg_frame_rate", "")) if width and height else None
-    return Streams(round(seconds * 1000), width, height, frame_rate, has_sound)
+            frame_rate = _fraction(stream.get("avg_frame_rate", "")) if width and height else None
+            before_picture = max(0.0, _seconds(stream) - _seconds(document["format"]))
+    return Streams(round(seconds * 1000), width, height, frame_rate, has_sound, before_picture)
 
 
-def _rate(text: str) -> float | None:
-    """Pictures per second from ffprobe's fraction; it writes 0/0 when it does not know."""
+def _seconds(part: dict[str, Any]) -> float:
+    try:
+        start = float(part.get("start_time", 0))
+    except ValueError:
+        return 0.0
+    return start if math.isfinite(start) else 0.0
+
+
+def _shown_size(stream: dict[str, Any]) -> tuple[int | None, int | None]:
+    """Width and height after the pixels are made square and the picture is turned, as ffmpeg
+    and a player do it."""
+    width, height = stream.get("width"), stream.get("height")
+    if not (width and height):
+        return None, None
+    width = round(width * (_fraction(stream.get("sample_aspect_ratio", "").replace(":", "/")) or 1))
+    turns = [round(side["rotation"] / 90) for side in stream.get("side_data_list", []) if "rotation" in side]
+    return (height, width) if turns and turns[0] % 2 else (width, height)
+
+
+def _fraction(text: str) -> float | None:
+    """The value of a fraction of ffprobe; it writes 0/0 when it does not know."""
     above, _, below = text.partition("/")
     try:
         rate = float(above) / float(below or 1)
@@ -104,17 +129,20 @@ def picture_blocks(path: Path, width: int, height: int, fps: float, *, demuxer: 
                 yield np.frombuffer(piece, np.uint8, count * size).reshape(count, height, width)
 
 
-def sound_blocks(path: Path, *, demuxer: str | None = None) -> Iterator[np.ndarray]:
-    """The first sound track, mixed to one channel, as float32 values from -1 to 1."""
+def sound_blocks(path: Path, *, demuxer: str | None = None, skip_s: float = 0.0) -> Iterator[np.ndarray]:
+    """The first sound track, mixed to one channel, as float32 values from -1 to 1. The first
+    `skip_s` seconds of the file are left out, so that the sound starts with the picture."""
     # Where packets are missing, aresample=async fills in silence. Without it every later
     # whistle would come too early against the picture.
     command = [*_input(path, demuxer), "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", "aresample=async=1:first_pts=0",
                "-ac", "1", "-ar", str(SOUND_RATE_HZ), "-f", "s16le", "pipe:1"]
+    skip = round(skip_s * SOUND_RATE_HZ)
     with closing(_output(command, SOUND_RATE_HZ * SOUND_BLOCK_SECONDS * _BYTES_PER_SAMPLE, "sound")) as pieces:
         for piece in pieces:
-            count = len(piece) // _BYTES_PER_SAMPLE
-            if count:
-                yield np.frombuffer(piece, "<i2", count).astype(np.float32) / 32768
+            samples = np.frombuffer(piece, "<i2", len(piece) // _BYTES_PER_SAMPLE)
+            samples, skip = samples[skip:], max(0, skip - len(samples))
+            if len(samples):
+                yield samples.astype(np.float32) / 32768
 
 
 def _output(command: list[str], block_bytes: int, what: str) -> Iterator[bytes]:

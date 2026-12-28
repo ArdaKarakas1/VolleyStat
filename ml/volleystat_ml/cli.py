@@ -302,13 +302,19 @@ def _segment_fixed_camera(args: argparse.Namespace) -> int:
     _write_proposals(args, fixed_camera, result, {
         "experiment": fixed_camera.EXPERIMENT_NOTE,
         "inputs": list(result.inputs),
+        # Codes for what makes the result weaker than usual.
+        "reasons": list(result.reasons),
         "frames": {"processed": result.frames_processed, "expected": result.frames_expected},
         # For a person who looks for the reason of a poor result. Not a confidence.
-        "evidence": {"pictureNoise": result.picture_noise, "flights": result.flights, "whistles": result.whistles},
+        "evidence": {"pictureGrain": result.picture_grain, "cameraMovingShare": result.camera_moving_share,
+                     "cameraSway": result.camera_sway, "freeShare": result.free_share, "flights": result.flights,
+                     "soundShare": result.sound_share, "whistles": result.whistles},
         "params": dataclasses.asdict(settings),
     })
     if not args.quiet:
         print(f"used: {' and '.join(result.inputs)}", file=sys.stderr)
+        if result.reasons:
+            print(f"weaker because of: {', '.join(result.reasons)}", file=sys.stderr)
     return EXIT_OK
 
 

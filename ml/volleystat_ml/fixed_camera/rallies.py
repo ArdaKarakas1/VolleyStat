@@ -16,7 +16,7 @@ import numpy as np
 
 from .flights import PictureEvidence
 from .settings import FinderSettings
-from .sound import SECONDS_PER_STEP, Hits, SoundFeatures, hits, whistles
+from .sound import SECONDS_PER_STEP, Hits, SoundSigns
 
 # Windows beside a moment, in seconds from it. A serve is judged by what follows it: the
 # first tenths are skipped, because the movement starts with the hit and not before it.
@@ -64,18 +64,14 @@ class Candidate(NamedTuple):
     points: float
 
 
-def find(picture: PictureEvidence | None, sound: SoundFeatures | None, settings: FinderSettings) -> list[Candidate]:
+def find(picture: PictureEvidence | None, sound: SoundSigns | None, settings: FinderSettings) -> list[Candidate]:
     """The rallies of one video in their order. Either input may be missing, not both."""
     candidates: list[Candidate] = []
-    tones, noises = (whistles(sound, settings), hits(sound, settings)) if sound is not None else (None, None)
     if picture is not None:
-        candidates += _from_flights(picture, tones, noises, settings)
-    if sound is not None and len(tones):
-        candidates += _from_whistles(tones, noises, sound.low, picture, settings)
-    chosen = schedule(candidates, settings)
-    return [rally for index, rally in enumerate(chosen)
-            if (index > 0 and rally.start_s - chosen[index - 1].end_s <= settings.company_s)
-            or (index + 1 < len(chosen) and chosen[index + 1].start_s - rally.end_s <= settings.company_s)]
+        candidates += _from_flights(picture, sound, settings)
+    if sound is not None and len(sound.whistles):
+        candidates += _from_whistles(sound, picture, settings)
+    return schedule(candidates, settings)
 
 
 def schedule(candidates: list[Candidate], settings: FinderSettings) -> list[Candidate]:
@@ -106,16 +102,16 @@ def schedule(candidates: list[Candidate], settings: FinderSettings) -> list[Cand
 
 # --- candidates from the flights ---------------------------------------------------------
 
-def _from_flights(picture: PictureEvidence, tones: np.ndarray | None, noises: Hits | None,
-                  settings: FinderSettings) -> list[Candidate]:
+def _from_flights(picture: PictureEvidence, sound: SoundSigns | None, settings: FinderSettings) -> list[Candidate]:
     """Every run of flights that could be a rally."""
     flights = picture.flights
     if not len(flights):
         return []
     warm_up = _several_balls(picture, settings)
-    start_points, begin = _serves(picture, tones, noises, settings)
-    end_points, end = _ends(flights, tones, settings)
-    weight = _whistle_weight(tones, settings) if tones is not None else None
+    start_points, begin = _serves(picture, sound, settings)
+    end_points, end = _ends(flights, sound, settings)
+    if sound is not None:
+        tones, weight = sound.whistles, _whistle_weight(sound.whistles, settings)
     first_seen, last_seen = flights["air_from"], np.maximum.accumulate(flights["air_to"])
     x_begin, x_stop, air_spots = flights["x_begin"], flights["x_stop"], flights["air_spots"]
 
@@ -141,7 +137,7 @@ def _from_flights(picture: PictureEvidence, tones: np.ndarray | None, noises: Hi
                 continue
             value = (start_points[i] + end_points[j] + points
                      + _doublings(spots / settings.air_points, settings) - settings.rally_cost)
-            if tones is not None:
+            if sound is not None:
                 inside = ((tones[:, 0] > begin[i] + settings.inner_whistle_from_s)
                           & (tones[:, 0] < last_seen[j] - settings.inner_whistle_to_s))
                 value -= settings.inner_whistle_cost * float(weight[inside].sum())
@@ -165,12 +161,13 @@ def _several_balls(picture: PictureEvidence, settings: FinderSettings) -> np.nda
     return np.array(around) >= settings.practice_two_balls_s
 
 
-def _serves(picture: PictureEvidence, tones: np.ndarray | None, noises: Hits | None,
-            settings: FinderSettings) -> tuple[np.ndarray, np.ndarray]:
+def _serves(picture: PictureEvidence, sound: SoundSigns | None, settings: FinderSettings) -> tuple[np.ndarray, np.ndarray]:
     """For every flight, taken as the first one of a rally: the points of the serve and its time."""
     first_seen = picture.flights["air_from"]
     movement, seconds = picture.movement, picture.seconds_per_picture
-    allowed = (tones[tones[:, 1] - tones[:, 0] >= settings.serve_whistle_min_s] if tones is not None else None)
+    if sound is not None:
+        tones = sound.whistles
+        allowed = tones[tones[:, 1] - tones[:, 0] >= settings.serve_whistle_min_s]
     points, begin = np.zeros(len(first_seen)), first_seen - settings.serve_lead_s
     for i, seen in enumerate(first_seen):
         points[i] = _stillness(movement, seconds, seen, settings)
@@ -183,27 +180,28 @@ def _serves(picture: PictureEvidence, tones: np.ndarray | None, noises: Hits | N
             begin[i] = seen + settings.toss_typical_s
         if begin[i] > seen:
             points[i] = max(points[i], _stillness(movement, seconds, begin[i], settings))
-        if tones is not None:
+        if sound is not None:
             near = _HIT_NEAR_TOSS if tossed is not None else _HIT_AFTER_THROWN_FLIGHT if thrown else _HIT_NEAR_FLIGHT
-            hit = _serve_hit(noises, picture, tossed if tossed is not None else seen, near, settings.hit_db_per_s, settings)
+            hit = _serve_hit(sound.hits, picture, tossed if tossed is not None else seen, near, settings.hit_db_per_s, settings)
             if hit is not None:
                 begin[i] = hit
             whistled = ((begin[i] - allowed[:, 1] > -_OVERLAP_S)
                         & (begin[i] - allowed[:, 0] < settings.serve_whistle_max_s)).any()
-            points[i] += settings.whistle_points if whistled else -settings.whistle_points
+            points[i] += settings.whistle_points if whistled else -settings.whistle_points * _referee_heard(sound, begin[i])
     return points, begin
 
 
-def _ends(flights: np.ndarray, tones: np.ndarray | None, settings: FinderSettings) -> tuple[np.ndarray, np.ndarray]:
+def _ends(flights: np.ndarray, sound: SoundSigns | None, settings: FinderSettings) -> tuple[np.ndarray, np.ndarray]:
     """For every flight, taken as the last one of a rally: the points of the end and its time."""
     last_seen = np.maximum.accumulate(flights["air_to"])
     points, end = np.zeros(len(flights)), last_seen + settings.fall_s
-    if tones is None:
+    if sound is None:
         return points, end
+    tones = sound.whistles
     length = tones[:, 1] - tones[:, 0]
     for j, seen in enumerate(last_seen):
         after = np.flatnonzero((tones[:, 0] > seen - _OVERLAP_S) & (tones[:, 0] < seen + settings.end_whistle_max_s))
-        points[j] = -settings.whistle_points
+        points[j] = -settings.whistle_points * _referee_heard(sound, seen)
         if len(after):
             rank = np.minimum(length[after], settings.whistle_strong_s) - _LATER_WHISTLE * (tones[after, 0] - seen)
             whistle = after[int(np.argmax(rank))]
@@ -246,13 +244,12 @@ def _toss_end(picture: PictureEvidence, first: int, settings: FinderSettings) ->
 
 # --- candidates from the whistles --------------------------------------------------------
 
-def _from_whistles(tones: np.ndarray, noises: Hits, loudness: np.ndarray, picture: PictureEvidence | None,
-                   settings: FinderSettings) -> list[Candidate]:
+def _from_whistles(sound: SoundSigns, picture: PictureEvidence | None, settings: FinderSettings) -> list[Candidate]:
     """Pairs of whistles with a hit after the first one. With a picture, the players also have
     to start moving at the hit."""
+    tones, noises = sound.whistles, sound.hits
     weight = _whistle_weight(tones, settings)
-    usual = float(np.median(loudness))
-    after = np.array([_mean(loudness, SECONDS_PER_STEP, end, _AFTER_WHISTLE) - usual for end in tones[:, 1]])
+    after = np.array([_mean(sound.loudness, SECONDS_PER_STEP, end, _AFTER_WHISTLE) for end in tones[:, 1]])
     louder = np.clip(np.nan_to_num(after) / settings.hush_db, -1, 1) * settings.hush_points
     longest = settings.max_rally_s if picture is None else settings.no_flight_max_s
 
@@ -307,6 +304,11 @@ def _stillness(movement: np.ndarray, seconds: float, moment: float, settings: Fi
     return (settings.still_weight * _doublings(settings.still_level / before, settings)
             + settings.jump_weight * _doublings(after / before / settings.jump_ratio, settings)
             + min(0.0, _NO_PLAY_WEIGHT * _doublings(after / settings.play_level, settings)))
+
+
+def _referee_heard(sound: SoundSigns, moment: float) -> bool:
+    second = max(0, int(moment))   # the sound can end before the picture
+    return second < len(sound.referee) and bool(sound.referee[second])
 
 
 def _whistle_weight(tones: np.ndarray, settings: FinderSettings) -> np.ndarray:

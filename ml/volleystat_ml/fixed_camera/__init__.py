@@ -4,21 +4,24 @@ The finder looks for a ball that flies above the heads of the players, for playe
 stand still before a serve and move after it, and for the whistle of the referee. It uses
 picture and sound when the video has both, and one of them when it has only one.
 
-It is a set of rules with settings, not a trained model. It was measured on one match. The
-settings were chosen on the first two sets. In the other two, looked at once and by the
-frozen version 0.1, it found 76 of 87 rallies with 88 proposals when it used picture and
-sound, 60 with 83 proposals from the picture alone and 48 with 88 from the sound alone. An
-AI wrote the labels and no person confirmed them. One match says nothing about another
-hall. The same recording with a camera that sways by two pixels, with a dark grainy
-picture or with a silent sound track gave much worse results, and version 0.1 does not
-notice any of the three. measurements/fixed_camera_1/README.md has every number.
+It is a set of rules with settings, not a trained model. It was measured on one match, and
+an AI wrote the labels that no person confirmed. The only clean test belongs to version 0.1:
+in the two sets that had no part in its settings it found 76 of 87 rallies with 88
+proposals when it used picture and sound. Version 0.2 was made because 0.1 broke down on
+copies of that match with a swaying camera, a grainy picture, a flickering light or a silent
+sound track. Its settings were chosen on the first two sets and such copies of them. People
+had looked at the errors in the other two sets before, so no number of version 0.2 is a
+clean test. One match says nothing about another hall.
+measurements/fixed_camera_1/README.md has every number of both versions.
+
+A video that does not suit the finder ends in a status of its own without any rally: the
+camera pans, zooms or cuts, there is hardly any room above the players, or the picture is
+too grainy. What only makes the result weaker is listed in `reasons`. checks.py has both.
 
 The finder knows nothing about the court or the score, so it never proposes a winner and
 never produces a confidence value. The default finder of the package is segmenter.py.
 
-Intervals count from the first picture of the video, as in segmenter.py. Known limit of
-version 0.1: when the sound of a file starts before its picture, the sound is not moved by
-that difference, and the two do not fit together.
+Intervals count from the first picture of the video, as in segmenter.py.
 """
 from __future__ import annotations
 
@@ -30,33 +33,37 @@ from typing import Callable, Iterator
 import numpy as np
 
 from ..segmenter import OK, TOO_SHORT, DecodeError, Interval, ProgressCallback, SegmenterError
+from .checks import (CAMERA_MOVES, CAMERA_SWAYS, GRAINY_PICTURE, NO_ROOM_ABOVE, NO_SOUND, NO_WHISTLE, PART_WITHOUT_SOUND,
+                     TOO_GRAINY, camera_work, reasons, refusal)
 from .decode import SOUND_RATE_HZ, Streams, picture_blocks, probe, sound_blocks
 from .flights import picture_evidence
 from .picture import PictureFeatures, picture_features
 from .rallies import Candidate, find
 from .settings import FinderSettings
-from .sound import SoundFeatures, sound_features, whistles
+from .sound import SoundSigns, sound_features, sound_signs
 
 ALGORITHM_ID = "ball-in-the-air"
 # Stored proposals carry this version. Change it whenever the algorithm or a setting
 # changes: the one clean measurement belongs to version 0.1.
-ALGORITHM_VERSION = "0.1"
+ALGORITHM_VERSION = "0.2"
 EXPERIMENT_NOTE = ("Experiment for a camera that stands still behind the end line. Measured on one match only. "
                    "A person has to check every proposed rally.")
 
 # The whole video was looked at and no stretch of it earned enough points to be proposed.
-# OK and TOO_SHORT mean what they mean in segmenter.py.
+# OK and TOO_SHORT mean what they mean in segmenter.py. A video that does not suit the finder
+# ends in one of the statuses of checks.py, without any rally.
 NO_RALLY = "NO_RALLY"
+REFUSED = (CAMERA_MOVES, NO_ROOM_ABOVE, TOO_GRAINY)
+REASONS = (CAMERA_SWAYS, GRAINY_PICTURE, NO_SOUND, PART_WITHOUT_SOUND, NO_WHISTLE)
 
 PICTURE, SOUND = "picture", "sound"
 # What the caller may ask for. AUTO takes what the video has.
 AUTO = "auto"
 INPUTS = {AUTO: (PICTURE, SOUND), "both": (PICTURE, SOUND), PICTURE: (PICTURE,), SOUND: (SOUND,)}
 
-# A picture wider than this against its height is no picture of a court. The width stays
-# bounded, because the memory of the finder grows with it.
-_MAX_WIDTH_PX = 4096
-_MIN_WIDTH_CELLS = 4
+# No picture of a court is so much longer than wide. The longer side stays bounded, because
+# the memory of the finder grows with it.
+_MAX_SIDE_PX = 4096
 # For the progress only: the sound of one second takes about as long as this many pictures.
 _PICTURES_PER_SOUND_SECOND = 0.75
 
@@ -74,14 +81,20 @@ class FinderResult:
     duration_ms: int
     # What the finder really used: PICTURE, SOUND or both, in this order.
     inputs: tuple[str, ...]
+    # Members of REASONS: why the result may be weaker than usual.
+    reasons: tuple[str, ...] = ()
     # The rest is None where the input it comes from was not used.
     frames_processed: int | None = None
     frames_expected: int | None = None
     # Diagnostics for a person who looks for the reason of a poor result. None of them is a
     # confidence.
-    picture_noise: float | None = None   # grey levels
-    flights: int | None = None           # chains of spots above the players
-    whistles: int | None = None          # held high tones, voices among them
+    picture_grain: float | None = None       # grey levels
+    camera_moving_share: float | None = None   # of the video: the camera pans, zooms or cuts
+    camera_sway: float | None = None         # usual movement within two seconds, share of the shorter side
+    free_share: float | None = None          # of the picture: above every place where people move
+    flights: int | None = None               # chains of spots above the players
+    sound_share: float | None = None         # of the video: seconds with usable sound
+    whistles: int | None = None              # held high tones, voices among them
 
 
 def find_rallies(
@@ -110,24 +123,33 @@ def find_rallies(
     work = _Progress(progress, expected, max(1, round(seconds * _PICTURES_PER_SOUND_SECOND)) if SOUND in wanted else 0)
 
     pictures = _read_picture(path, streams, fps, settings, demuxer, work) if PICTURE in wanted else None
-    sound = _read_sound(path, settings, demuxer, work) if SOUND in wanted else None
+    sound = _read_sound(path, streams, settings, demuxer, work) if SOUND in wanted else None
     if sound is None and (inputs != AUTO or pictures is None) and SOUND in wanted:
-        raise InputMissing("the sound track of the video is empty")
+        raise InputMissing("there is no sound in the sound track of the video")
     work.end()
 
     evidence = picture_evidence(pictures, settings) if pictures is not None else None
-    intervals = _intervals(find(evidence, sound, settings), streams.duration_ms)
+    camera = camera_work(pictures, settings) if pictures is not None else None
+    refused = refusal(pictures, camera, evidence.free_share, settings) if pictures is not None else None
+    shown_s = seconds - streams.before_picture_s
+    intervals = () if refused else _intervals(find(evidence, sound, settings), round(shown_s * 1000))
     too_short = seconds < 2 * settings.min_rally_s + settings.min_pause_s
+    sound_share = None if sound is None else min(1.0, float(sound.heard.sum()) / max(1.0, shown_s))
     return FinderResult(
-        status=OK if intervals else TOO_SHORT if too_short else NO_RALLY,
+        status=OK if intervals else TOO_SHORT if too_short else refused or NO_RALLY,
         intervals=intervals,
         duration_ms=streams.duration_ms,
         inputs=tuple(name for name, used in ((PICTURE, pictures), (SOUND, sound)) if used is not None),
+        reasons=reasons(pictures, camera, sound, sound_share, settings, sound_wanted=SOUND in INPUTS[inputs]),
         frames_processed=None if pictures is None else len(pictures.change),
         frames_expected=None if pictures is None else expected,
-        picture_noise=None if pictures is None else round(pictures.noise, 2),
+        picture_grain=None if pictures is None else round(pictures.grain, 2),
+        camera_moving_share=None if camera is None else round(camera.moving_share, 3),
+        camera_sway=None if camera is None else round(camera.sway, 4),
+        free_share=None if evidence is None else round(evidence.free_share, 3),
         flights=None if evidence is None else len(evidence.flights),
-        whistles=None if sound is None else len(whistles(sound, settings)),
+        sound_share=None if sound is None else round(sound_share, 3),
+        whistles=None if sound is None else len(sound.whistles),
     )
 
 
@@ -152,11 +174,10 @@ def _sampled_fps(frame_rate: float, settings: FinderSettings) -> float:
 
 def _read_picture(path: Path, streams: Streams, fps: float, settings: FinderSettings, demuxer: str | None,
                   work: _Progress) -> PictureFeatures:
-    height = settings.picture_height_px
-    # The shape of the stored picture, with an even number of columns. A video that a phone
-    # stores turned by 90 degrees is squeezed into that shape: a known limit of version 0.1.
-    width = int(round(height * streams.width / streams.height / 2)) * 2
-    width = min(max(width, _MIN_WIDTH_CELLS * settings.cell_px), _MAX_WIDTH_PX)
+    # The shorter side has its fixed length, whether the phone lay or stood. Even numbers only.
+    shorter = min(streams.width, streams.height)
+    width, height = (min(int(round(settings.picture_side_px * side / shorter / 2)) * 2, _MAX_SIDE_PX)
+                     for side in (streams.width, streams.height))
     with closing(picture_blocks(path, width, height, fps, demuxer=demuxer)) as blocks:
         features = picture_features(_counted(blocks, work.pictures_read), 1.0 / fps, settings)
     if not len(features.change):
@@ -165,9 +186,12 @@ def _read_picture(path: Path, streams: Streams, fps: float, settings: FinderSett
     return features
 
 
-def _read_sound(path: Path, settings: FinderSettings, demuxer: str | None, work: _Progress) -> SoundFeatures | None:
-    with closing(sound_blocks(path, demuxer=demuxer)) as blocks:
-        return sound_features(_counted(blocks, lambda samples: work.sound_read(samples / SOUND_RATE_HZ)), settings)
+def _read_sound(path: Path, streams: Streams, settings: FinderSettings, demuxer: str | None, work: _Progress) -> SoundSigns | None:
+    """None when there is no sound in the track."""
+    with closing(sound_blocks(path, demuxer=demuxer, skip_s=streams.before_picture_s)) as blocks:
+        features = sound_features(_counted(blocks, lambda samples: work.sound_read(samples / SOUND_RATE_HZ)), settings)
+    signs = None if features is None else sound_signs(features, settings)
+    return signs if signs is not None and signs.heard.any() else None
 
 
 def _counted(blocks: Iterator[np.ndarray], report: Callable[[int], None]) -> Iterator[np.ndarray]:
