@@ -5,9 +5,11 @@ is analysed and no result of theirs describes a real match.
 """
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import closing, contextmanager
+from functools import cache
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -276,12 +278,36 @@ class BlockingAnalyzer:
         return proposals()
 
 
+@cache
+def _first_start() -> bytes:
+    """The database file that the server's own migration makes in an empty folder. Every first start makes the same
+    one: it holds no row, no time and no random value."""
+    with tempfile.TemporaryDirectory() as folder:
+        made = Path(folder) / "volleystat.sqlite3"
+        migrate(made)
+        return made.read_bytes()
+
+
+def ready(storage):
+    """The same storage folder, with the database of a first start if the folder is there and has none yet.
+
+    Hundreds of tests start an app of their own, and each made the same tables and indexes again. create_app()
+    still runs its migration on the file, as on any later start. The first start itself has its own tests:
+    test_migration_accounts.py, test_main_start.py and every test that starts the server as a process.
+    """
+    file = Path(storage) / "volleystat.sqlite3"
+    if file.parent.is_dir() and not file.exists():
+        file.write_bytes(_first_start())
+    return storage
+
+
 @contextmanager
 def serve(storage, analyzer, start_worker=False, user=OWNER, clock=None, join=None, **options):
     """A client over `storage`, signed in as `user`. Without the worker thread, tests step the queue
     with run_pending(client). `clock` (fake_clock) and `join` (JoinSettings) go to the app when a test gives them."""
     given = {name: value for name, value in (("clock", clock), ("join", join)) if value is not None}
-    with TestClient(create_app(storage, analyzer=analyzer, start_worker=start_worker, **given), **options) as client:
+    with TestClient(create_app(ready(storage), analyzer=analyzer, start_worker=start_worker, **given),
+                    **options) as client:
         sign_in(client, storage, user)
         yield client
 

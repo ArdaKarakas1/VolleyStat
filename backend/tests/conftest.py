@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app import accounts
 from app.main import create_app
-from tests.helpers import NO_SESSION, STRANGER, As, as_account, sign_in
+from tests.helpers import NO_SESSION, STRANGER, As, as_account, ready, sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +93,7 @@ def storage(tmp_path):
 @pytest.fixture
 def client(storage):
     """A client signed in as the owner account of this storage folder (tests.helpers.OWNER)."""
-    with TestClient(create_app(storage)) as c:
+    with TestClient(create_app(ready(storage))) as c:
         yield sign_in(c, storage)
 
 
