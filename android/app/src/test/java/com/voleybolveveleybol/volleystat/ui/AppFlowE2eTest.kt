@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.BuildConfig
@@ -149,7 +150,7 @@ class AppFlowE2eTest {
         assertEquals(0, report.away.points.value)
 
         // 10: nobody chose a scorer, so no player has a point and every point is listed as unattributed.
-        app.onNodeWithText(text(R.string.report_player_stats)).performClick()
+        app.onNodeWithText(text(R.string.report_player_stats)).performScrollTo().performClick()
         waitFor(text(R.string.players_empty))
         app.onNodeWithText(text(R.string.players_unattributed)).assertIsDisplayed()
     }
