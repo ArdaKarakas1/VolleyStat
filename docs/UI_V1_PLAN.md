@@ -90,7 +90,7 @@ android/app
 | 05 | Video kaynağı | Kamera izni yok, video okunamadı, sınır aşımı, hak onayı | Cihaz |
 | 06 | Kamera kaydı | İzin istemi, ret, kayıt, duraklama, depolama az, hata | CameraX |
 | 07 | Analiz durumu | Yükleniyor, sırada, işleniyor, inceleme bekliyor, tamam, hata, model yok, DEMO | Yükleme motoru, iş API'si |
-| 08 | Doğrulama | Klip yükleniyor, klip açılmadı, kart yok, sürüm çakışması, DEMO | Kart API'si |
+| 08 | Doğrulama | Ayrıntı sorusu seçimi, klip yükleniyor, klip açılmadı, numara yazma, açık kartlarla son, kart yok, sürüm çakışması, DEMO | Kart API'si |
 | 09 | Maç raporu | Taslak, kısmen doğrulanmış, doğrulanmış, rapor yok, DEMO | Rapor API'si |
 | 10 | Oyuncu istatistikleri | Kadro yok, oyuncusu bilinmeyen sayılar, ölçüm yok | Rapor API'si ve yerel kadro |
 
