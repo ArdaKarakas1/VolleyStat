@@ -1,5 +1,6 @@
 """Command line: python -m volleystat_ml
-<segment|evaluate|evaluate-winner|agreement|check-result|check-scout|validate-labels|make-splits|check-leakage>.
+<segment|segment-fixed-camera|evaluate|evaluate-winner|agreement|check-result|check-scout|validate-labels|
+make-splits|check-leakage>.
 
 Exit codes: 0 success, 1 the check found problems, 2 the input could not be used.
 Input that can not be used is reported on standard error as "error: ..." without a
@@ -18,11 +19,12 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable, NoReturn, Sequence
 
 import numpy as np
 
-from . import agreement, labels, metrics, official, scout, scout_check, segmenter, splits, winner
+from . import agreement, fixed_camera, labels, metrics, official, scout, scout_check, segmenter, splits, winner
 
 EXIT_OK, EXIT_FOUND, EXIT_UNUSABLE = 0, 1, 2
 
@@ -135,11 +137,27 @@ def _parser() -> argparse.ArgumentParser:
                              help=f"default {field.default}")
     segment.set_defaults(run=_segment)
 
+    fixed = commands.add_parser(
+        "segment-fixed-camera",
+        help="EXPERIMENT for a camera that stands still behind the end line: propose rally intervals from the ball "
+             "above the players and the whistle",
+        description="EXPERIMENT. Proposes rally intervals for a video whose camera stands still behind the end line, "
+                    "with free space above the players. It was measured on one match only, and it does not notice a "
+                    "video that does not suit it. 'segment' stays the default finder. The output has the form that "
+                    "'segment' writes.")
+    fixed.add_argument("video", type=Path)
+    fixed.add_argument("--video-id", help="identifier written to the output (default: the file name without suffix)")
+    fixed.add_argument("--out", type=Path, help="write the JSON result here instead of standard output")
+    fixed.add_argument("--inputs", choices=list(fixed_camera.INPUTS), default=fixed_camera.AUTO,
+                       help="what to use of the video (default auto: picture and sound when it has both, else the one it has)")
+    fixed.add_argument("--quiet", action="store_true", help="do not print progress; the JSON result still says that this is an experiment")
+    fixed.set_defaults(run=_segment_fixed_camera)
+
     evaluate = commands.add_parser("evaluate", help="compare predicted rally intervals with gold intervals")
     evaluate.add_argument("--gold", type=Path, nargs="+", required=True,
                           help="annotation JSON (V3) or CSV with video_id,start_ms,end_ms (03_RALLI_GOLD)")
     evaluate.add_argument("--pred", type=Path, nargs="+", required=True,
-                          help="JSON written by 'segment', or CSV with video_id,start_ms,end_ms")
+                          help="JSON written by 'segment' or 'segment-fixed-camera', or CSV with video_id,start_ms,end_ms")
     evaluate.add_argument("--tolerance-ms", type=_in_range(int, minimum=0), default=metrics.DEFAULT_TOLERANCE_MS)
     evaluate.add_argument("--resamples", type=_in_range(int, minimum=1, maximum=MAX_RESAMPLES), default=2000,
                           help="bootstrap resamples for the intervals")
@@ -195,7 +213,7 @@ def _parser() -> argparse.ArgumentParser:
     result.add_argument("--result", type=Path, required=True,
                         help="official result JSON (schemas/OFFICIAL_RESULT_V1.json), written by a person from a public score")
     result.add_argument("--pred", type=Path, required=True,
-                        help="JSON written by 'segment', or the saved answer of GET /v1/analyses/{jobId}/rallies")
+                        help="JSON written by 'segment' or 'segment-fixed-camera', or the saved answer of GET /v1/analyses/{jobId}/rallies")
     result.add_argument("--json", action="store_true",
                         help="print JSON instead of text; what was not compared is null, with the reason")
     result.set_defaults(run=_check_result)
@@ -206,7 +224,7 @@ def _parser() -> argparse.ArgumentParser:
     scouted.add_argument("--scout", type=Path, required=True,
                          help="scout file whose codes are linked to the video; no name in it is kept, printed or written")
     scouted.add_argument("--pred", type=Path, required=True,
-                         help="JSON written by 'segment', or the saved answer of GET /v1/analyses/{jobId}/rallies")
+                         help="JSON written by 'segment' or 'segment-fixed-camera', or the saved answer of GET /v1/analyses/{jobId}/rallies")
     scouted.add_argument("--offset-ms", type=_in_range(int, minimum=-scout_check.MAX_OFFSET_MS, maximum=scout_check.MAX_OFFSET_MS), default=0,
                          help="added to every time of the scout file; measure it at a serve in the video, never by trying "
                               "which value agrees best (default 0)")
@@ -265,16 +283,45 @@ def _segment(args: argparse.Namespace) -> int:
     # Found here and not after the whole video was decoded.
     _refuse_out_path(args.out)
     result = segmenter.segment_video(args.video, params, progress=None if args.quiet else _progress_printer())
-    document = {
-        "analyzer": {"id": segmenter.ALGORITHM_ID, "version": segmenter.ALGORITHM_VERSION, "kind": "BASELINE"},
-        "mock": False,
-        "videoId": args.video_id or args.video.stem,
-        "durationMs": result.duration_ms,
-        "status": result.status,
+    _write_proposals(args, segmenter, result, {
         "frames": {"processed": result.frames_processed, "expected": result.frames_expected},
         # Raw scores for tuning the parameters. Not a confidence.
         "energy": {"idle": result.idle_energy, "active": result.active_energy, "contrastRatio": result.contrast_ratio},
         "params": dataclasses.asdict(params),
+    })
+    return EXIT_OK
+
+
+def _segment_fixed_camera(args: argparse.Namespace) -> int:
+    _refuse_out_path(args.out)
+    settings = fixed_camera.FinderSettings()
+    if not args.quiet:
+        print(fixed_camera.EXPERIMENT_NOTE, file=sys.stderr)
+    result = fixed_camera.find_rallies(args.video, settings, inputs=args.inputs,
+                                       progress=None if args.quiet else _progress_printer("steps"))
+    _write_proposals(args, fixed_camera, result, {
+        "experiment": fixed_camera.EXPERIMENT_NOTE,
+        "inputs": list(result.inputs),
+        "frames": {"processed": result.frames_processed, "expected": result.frames_expected},
+        # For a person who looks for the reason of a poor result. Not a confidence.
+        "evidence": {"pictureNoise": result.picture_noise, "flights": result.flights, "whistles": result.whistles},
+        "params": dataclasses.asdict(settings),
+    })
+    if not args.quiet:
+        print(f"used: {' and '.join(result.inputs)}", file=sys.stderr)
+    return EXIT_OK
+
+
+def _write_proposals(args: argparse.Namespace, finder: ModuleType,
+                     result: segmenter.SegmentationResult | fixed_camera.FinderResult, details: dict[str, Any]) -> None:
+    """Write what a finder proposes in the form that every command with --pred reads."""
+    document = {
+        "analyzer": {"id": finder.ALGORITHM_ID, "version": finder.ALGORITHM_VERSION, "kind": "BASELINE"},
+        "mock": False,
+        "videoId": args.video_id or args.video.stem,
+        "durationMs": result.duration_ms,
+        "status": result.status,
+        **details,
         "rallies": [
             {"startMs": interval.start_ms, "endMs": interval.end_ms, "proposedWinner": "UNKNOWN",
              "confidence": None, "uncertaintyReasons": ["NO_WINNER_MODEL"]}
@@ -288,10 +335,9 @@ def _segment(args: argparse.Namespace) -> int:
         sys.stdout.write(text)
     if not args.quiet:
         print(f"status {result.status}: {len(result.intervals)} interval(s)", file=sys.stderr)
-    return EXIT_OK
 
 
-def _progress_printer():
+def _progress_printer(unit: str = "frames"):
     last_tenth = -1
 
     def report(done: int, total: int) -> None:
@@ -299,7 +345,7 @@ def _progress_printer():
         tenth = done * 10 // total
         if tenth != last_tenth:
             last_tenth = tenth
-            print(f"frames {done}/{total}", file=sys.stderr)
+            print(f"{unit} {done}/{total}", file=sys.stderr)
 
     return report
 

@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import court_clips
+
 # Active stretches of the two "rally" clips, in milliseconds.
 RALLIES_MS = [(4000, 10000), (16000, 24000), (30000, 36000)]
 RALLY_CLIP_MS = 40000
@@ -26,11 +28,16 @@ def _lavfi(source, seconds):
 
 
 @pytest.fixture(scope="session")
-def clips(tmp_path_factory):
+def ffmpeg():
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         if os.environ.get("VOLLEYSTAT_REQUIRE_FFMPEG"):
             pytest.fail("ffmpeg/ffprobe are required but not installed")
         pytest.skip("ffmpeg/ffprobe not installed")
+    return _ffmpeg
+
+
+@pytest.fixture(scope="session")
+def clips(ffmpeg, tmp_path_factory):
     folder = tmp_path_factory.mktemp("clips")
     seconds = RALLY_CLIP_MS // 1000
     active = "+".join(f"between(t,{start / 1000},{end / 1000})" for start, end in RALLIES_MS)
@@ -109,3 +116,32 @@ def clips(tmp_path_factory):
         offset_start=offset_start, late_picture=late_picture,
         rallies_ms=list(RALLIES_MS), rally_clip_ms=RALLY_CLIP_MS,
     )
+
+
+@pytest.fixture(scope="session")
+def hall(ffmpeg, tmp_path_factory):
+    """Files of the drawn hall in court_clips.py, for the fixed-camera finder."""
+    folder = tmp_path_factory.mktemp("hall")
+    match = court_clips.write(folder / "match.mp4")
+    files = {
+        "match": match,
+        "nothing_played": court_clips.write(folder / "nothing_played.mp4", rallies=False),
+        "without_sound": folder / "without_sound.mp4",
+        "sound_only": folder / "sound_only.m4a",
+        "short": folder / "short.mp4",
+        "late_picture": folder / "late_picture.mp4",
+        "truncated": folder / "truncated.mp4",
+        "damaged": folder / "damaged.mp4",
+    }
+    ffmpeg("-i", match, "-c", "copy", "-an", files["without_sound"])
+    ffmpeg("-i", match, "-c", "copy", "-vn", files["sound_only"])
+    ffmpeg("-i", match, "-c", "copy", "-t", 8, files["short"])
+    # The sound starts at 0 and the picture 2 s later.
+    ffmpeg("-itsoffset", 2, "-i", match, "-i", match, "-map", "0:v", "-map", "1:a", "-c", "copy", files["late_picture"])
+    # ffmpeg opens both files, decodes them in part and still leaves with exit code 0. The
+    # index stands at the front of the file, otherwise the cut file would not open at all.
+    data = match.read_bytes()
+    files["truncated"].write_bytes(data[: len(data) // 2])
+    first, last = len(data) * 44 // 100, len(data) * 55 // 100
+    files["damaged"].write_bytes(data[:first] + bytes(index * 131 % 256 for index in range(last - first)) + data[last:])
+    return SimpleNamespace(**files, rallies_ms=list(court_clips.RALLIES_MS), duration_ms=court_clips.CLIP_MS)

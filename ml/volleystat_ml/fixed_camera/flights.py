@@ -1,0 +1,159 @@
+"""Joins spots into flights and keeps the flights above the players.
+
+A flight is a chain of spots that keeps its direction and speed from one picture to the
+next, as a ball in the air does. The part of the picture above every place where people
+move in this recording is the free air. During a rally the ball keeps coming back there.
+"""
+from __future__ import annotations
+
+from array import array
+from typing import NamedTuple
+
+import numpy as np
+
+from .picture import PictureFeatures
+from .settings import FinderSettings
+
+# Every further picture without a spot widens the place where the flight may continue by
+# this share, because the ball had longer to leave the straight line.
+_SLACK_PER_MISSED_PICTURE = 0.5
+# Added to the distance of a spot that another flight took: farther than any picture is wide.
+_TAKEN = 1e9
+# Three spots in a row are tried in all combinations. Slices of the first spots keep one
+# table near this many entries, however many spots a noisy picture has.
+_TRIPLES_PER_TABLE = 1 << 20
+_FULL_SHARE = 255   # the change map stores shares of a cell as 0 to 255
+# Stands in for the usual movement of a video in which nobody moves.
+_LEAST_MOVEMENT = 1e-9
+
+# One flight. Times are seconds, places are pixels of the small picture, y grows downwards.
+FLIGHT = np.dtype([(name, float) for name in (
+    "air_from", "air_to",     # first and last time above the players
+    "air_spots",              # spots above the players
+    "begin", "stop",          # first and last time at all
+    "x_begin", "y_begin", "x_stop", "y_stop",
+    "top",                    # highest place
+    "first_drop", "last_drop",   # change of y in the first and in the last step; below 0 it rises
+)])
+
+
+class PictureEvidence(NamedTuple):
+    # Array of FLIGHT, ordered by the time they come above the players.
+    flights: np.ndarray
+    # Movement of the people in each picture, 1 is the usual movement of this recording.
+    movement: np.ndarray
+    seconds_per_picture: float
+    height_px: int
+
+
+def picture_evidence(features: PictureFeatures, settings: FinderSettings) -> PictureEvidence:
+    people, free = _people_and_free_air(features.change, settings)
+    height = people.shape[0] * settings.cell_px
+    movement = (features.change[:, people].mean(1) / float(_FULL_SHARE) if people.any()
+                else np.zeros(len(features.change)))
+    return PictureEvidence(
+        flights=_flights(features, free, height, settings),
+        movement=movement / (float(np.median(movement)) or _LEAST_MOVEMENT),
+        seconds_per_picture=features.seconds_per_picture,
+        height_px=height,
+    )
+
+
+def _people_and_free_air(change: np.ndarray, settings: FinderSettings) -> tuple[np.ndarray, np.ndarray]:
+    """Two masks of cells: where people move now and then, and what lies above all of that."""
+    crossed = (change > _FULL_SHARE * settings.person_share).mean(0)
+    people = crossed > settings.person_rate * crossed.max()
+    return people, np.cumsum(people, axis=0) == 0
+
+
+def _flights(features: PictureFeatures, free: np.ndarray, height: int, settings: FinderSettings) -> np.ndarray:
+    chained = link(features.spots, len(features.change), settings)
+    if not len(chained):
+        return np.zeros(0, FLIGHT)
+    chained = chained[np.lexsort((chained[:, 1], chained[:, 0]))]
+    rows, columns = free.shape
+    in_air = free[np.minimum(chained[:, 3] // settings.cell_px, rows - 1).astype(int),
+                  np.minimum(chained[:, 2] // settings.cell_px, columns - 1).astype(int)]
+    seconds = features.seconds_per_picture
+    cuts = np.flatnonzero(np.diff(chained[:, 0])) + 1
+    found = []
+    for first, last in zip(np.r_[0, cuts], np.r_[cuts, len(chained)]):
+        path = chained[first:last]
+        above = path[in_air[first:last]]
+        if len(above) < settings.flight_min_points:
+            continue
+        if np.hypot(path[:, 4], path[:, 5]).mean() > settings.max_speed_share * height:
+            continue
+        x, y = path[:, 2], path[:, 3]
+        found.append((above[0, 1] * seconds, above[-1, 1] * seconds, len(above),
+                      path[0, 1] * seconds, path[-1, 1] * seconds,
+                      x[0], y[0], x[-1], y[-1], y.min(), y[1] - y[0], y[-1] - y[-2]))
+    return np.array(sorted(found), FLIGHT)
+
+
+def link(spots: np.ndarray, pictures: int, settings: FinderSettings) -> np.ndarray:
+    """Rows (number of the flight, picture, x, y, step in x, step in y), one per spot of a flight."""
+    start_of = np.searchsorted(spots[:, 0].astype(np.int64), np.arange(pictures + 1))
+    places = spots[:, 1:3].astype(float)
+    # Plain numbers: a flight that a noisy video makes of every flicker costs 48 bytes per spot.
+    rows = array("d")
+    flights = 0
+    live: list[tuple[int, int, float, float, float, float]] = []   # the last row of each open flight
+    for picture in range(pictures):
+        here = places[start_of[picture]:start_of[picture + 1]]
+        taken = np.zeros(len(here), bool)
+        still_live = []
+        for flight in live:
+            number, last, x, y, step_x, step_y = flight
+            waited = picture - last
+            if len(here):
+                distance = np.hypot(here[:, 0] - (x + step_x * waited), here[:, 1] - (y + step_y * waited)) + _TAKEN * taken
+                nearest = int(distance.argmin())
+                reach = max(settings.link_px, settings.link_speed_share * np.hypot(step_x, step_y))
+                if distance[nearest] <= reach * (1 + _SLACK_PER_MISSED_PICTURE * (waited - 1)):
+                    taken[nearest] = True
+                    new_x, new_y = here[nearest]
+                    flight = (number, picture, new_x, new_y, (new_x - x) / waited, (new_y - y) / waited)
+                    rows.extend(flight)
+                    still_live.append(flight)
+                    continue
+            if waited <= settings.link_miss_steps:
+                still_live.append(flight)
+        if picture >= 2:
+            first = places[start_of[picture - 2]:start_of[picture - 1]]
+            second = places[start_of[picture - 1]:start_of[picture]]
+            third = here[~taken]
+            for a, b, c in _new_flights(first, second, third, settings):
+                flights += 1
+                step = (third[c] - first[a]) / 2
+                for offset, place in ((2, first[a]), (1, second[b]), (0, third[c])):
+                    rows.extend((flights, picture - offset, *place, *step))
+                # The next spot is expected from the newest step, not from the mean of the two.
+                still_live.append((flights, picture, *third[c], *(third[c] - second[b])))
+        live = still_live
+    return np.frombuffer(rows, float).reshape(-1, 6) if rows else np.zeros((0, 6))
+
+
+def _new_flights(first: np.ndarray, second: np.ndarray, third: np.ndarray, settings: FinderSettings) -> list[tuple[int, int, int]]:
+    """Spots of three pictures in a row that lie on a line at a steady speed, the straightest
+    first; every spot is used once."""
+    if not (len(first) and len(second) and len(third)):
+        return []
+    fits: list[tuple[float, int, int, int]] = []
+    rows = max(1, _TRIPLES_PER_TABLE // (len(second) * len(third)))
+    for start in range(0, len(first), rows):
+        some = first[start:start + rows]
+        bend = some[:, None, None] - 2 * second[None, :, None] + third[None, None]
+        step = (third[None] - some[:, None]) / 2
+        speed = np.hypot(step[..., 0], step[..., 1])[:, None, :]
+        error = np.hypot(bend[..., 0], bend[..., 1])
+        good = (error <= np.maximum(settings.link_px, settings.link_speed_share * speed)) & (speed >= settings.min_speed_px)
+        fits += [(error[at], start + int(at[0]), int(at[1]), int(at[2])) for at in map(tuple, np.argwhere(good))]
+    chosen = []
+    used: tuple[set[int], set[int], set[int]] = (set(), set(), set())
+    for _, *triple in sorted(fits):
+        if not any(spot in seen for spot, seen in zip(triple, used)):
+            for spot, seen in zip(triple, used):
+                seen.add(spot)
+            chosen.append(tuple(triple))
+    return chosen
