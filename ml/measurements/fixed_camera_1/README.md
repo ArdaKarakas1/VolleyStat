@@ -285,7 +285,7 @@ Sürüm 0.1 bu durumların hiçbirini fark etmez ve hepsinde `OK` durumuyla bite
 Kopyaları ve sayıları aşağıdaki komutlar üretir. Beş kayıpsız dosya yaklaşık 7 GB yer tutar ve `ffmpeg` onları ortak bir makinede yaklaşık 16 dakikada yazdı.
 
 ```bash
-S="scale=320:180:flags=area,format=gray"
+S="scale=320:180:flags=area,setsar=1,format=gray"
 E="-map 0:a -c:v ffv1 -c:a pcm_s16le -ac 1 -ar 16000"
 ffmpeg -ss 3290 -i "$D/FIXED1.mp4" -filter_complex "
   [0:v]setpts=PTS-STARTPTS,fps=12.5:round=up,split=5[a][b][c][d][e];
@@ -321,6 +321,8 @@ for copy in ("same", "sway", "grain", "more_grain", "flicker"):
               "| touch no rally", sum(not any(p[0] < r[1] and p[1] > r[0] for r in sealed) for p in proposals))
 EOF
 ```
+
+`setsar=1` kırpılan kopyadan piksel oranı etiketini siler. Sürüm 0.2 bu etiketi okur ve kareyi oynatıcının gösterdiği genişliğe getirir. Etiketi silinmeyen bir `sway` dosyasında bulucu kareyi 320 yerine 324 piksel genişlikte okudu ve 79 ve 65 yerine 78 ve 67 ralli buldu (görüntü ve ses, yalnız görüntü). Bu kadar küçük bir değişiklik sonucu bir iki ralli oynatır. Tablolardaki bir iki rallilik fark bu yüzden bir sürümün daha iyi olduğunu göstermez.
 
 Sessiz kopya dosyanın tamamını kapsar. Onun sayılarını "Ölçümü yeniden yapma" bölümündeki kod verir (`FIXED1.silent.json`). Yukarıdaki ses tablosu yarım dosyaları karşılaştırır ve bu yüzden bir iki ralli farklıdır.
 
@@ -387,7 +389,7 @@ Kullanıcı sürüm 0.2'den yalnız sesi isterse bulucu görüntüye bakmaz ve b
 | 1920x1080, saniyede 30 kare, 5 Mbit/sn | 21 sn | 22 sn |
 | 1920x1080, saniyede 30 kare, 17 Mbit/sn | 48 sn | 48 sn |
 
-Sürüm 0.2 720p maçın tamamını (115 dakika) başka işler çalışırken 10 dakikada bitirdi ve en çok 225 MB bellek kullandı. Kamera sallandığında bulucu her kareyi yeniden hizalar: Sallanan 720p parça aynı makinede 12,4 saniye, sallanmayan 10,5 saniye sürdü (üçer koşunun ortalaması). Kimse 4K bir dosyada süreyi ölçmedi.
+İki sürüm de 720p maçın tamamını (115 dakika) başka işler çalışırken yaklaşık 10 dakikada bitirdi (587 ve 600 saniye) ve en çok 225 MB bellek kullandı. Kamera sallandığında bulucu her kareyi yeniden hizalar: Sallanan 720p parça aynı makinede 12,4 saniye, sallanmayan 10,5 saniye sürdü (üçer koşunun ortalaması). Kimse 4K bir dosyada süreyi ölçmedi.
 
 ## Bu sayıların göstermediği
 
