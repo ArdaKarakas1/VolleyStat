@@ -1,5 +1,9 @@
 package com.voleybolveveleybol.volleystat.ui.screens
 
+import com.voleybolveveleybol.volleystat.ui.components.TeamNames
+import com.voleybolveveleybol.volleystat.ui.components.TeamRow
+import com.voleybolveveleybol.volleystat.ui.components.teamNumber
+import androidx.compose.ui.text.TextStyle
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
@@ -301,7 +305,7 @@ fun RalliesScreen(
     }
     if (checking && list != null) {
         ScoreCheckDialog(
-            list.matches, list.rules,
+            match, list.matches, list.rules,
             onYes = { checking = false; noAt = null; onConfirm() },
             onNo = { checking = false; noAt = list.version },
             onUnknown = { checking = false },
@@ -433,32 +437,43 @@ private fun GapRow(gap: Line.Gap, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun ScoreCheckRow(match: MatchRecord, label: String, home: Int, away: Int, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    val number: @Composable (String, Int) -> Unit = { team, value ->
+        val spoken = teamNumber(team, value)
+        Text(value.toString(), style = style, color = color, modifier = Modifier.semantics { contentDescription = spoken })
+    }
+    TeamRow(label, modifier, style, color, column = 36.dp, home = { number(match.homeTeam, home) }, away = { number(match.awayTeam, away) })
+}
+
 /**
  * The one question that lets the user call the list complete. The scores are the server's count
  * of the rallies on the list; only the user knows what was played. "Yes" is the only answer that
- * confirms. "No" and "I do not know" leave every number a lower bound.
+ * confirms. "No" and "I do not know" leave every number a lower bound. The teams stand above the numbers: a list with the
+ * two teams the wrong way round has the right numbers, and only the names show it.
  */
 @Composable
-fun ScoreCheckDialog(parts: List<MatchPart>, rules: MatchRules, onYes: () -> Unit, onNo: () -> Unit, onUnknown: () -> Unit) {
+fun ScoreCheckDialog(match: MatchRecord, parts: List<MatchPart>, rules: MatchRules, onYes: () -> Unit, onNo: () -> Unit, onUnknown: () -> Unit) {
     AlertDialog(
         onDismissRequest = onUnknown,
         title = { Text(stringResource(R.string.score_check_title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.score_check_intro), style = MaterialTheme.typography.bodyMedium)
-                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small).padding(12.dp)) {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TeamNames(match.homeTeam, match.awayTeam, Modifier.padding(bottom = 2.dp))
                     parts.forEach { part ->
                         // With several parts the user checks which match each set belongs to as well.
                         if (parts.size > 1) {
-                            Text(
-                                "${partLabel(part)}: ${part.setsWonHome} - ${part.setsWonAway}", style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = if (part.number > 1) 8.dp else 0.dp),
+                            ScoreCheckRow(
+                                match, stringResource(R.string.score_check_part, partLabel(part)), part.setsWonHome, part.setsWonAway,
+                                MaterialTheme.typography.labelLarge, MaterialTheme.colorScheme.primary, Modifier.padding(top = if (part.number > 1) 8.dp else 0.dp),
                             )
                         }
                         part.sets.forEach { set ->
-                            Text(
-                                stringResource(if (set.complete) R.string.score_check_set else R.string.score_check_set_open, set.number, set.home, set.away),
-                                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface,
+                            ScoreCheckRow(
+                                match, stringResource(if (set.complete) R.string.score_check_set else R.string.score_check_set_open, set.number), set.home, set.away,
+                                MaterialTheme.typography.titleSmall, MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }

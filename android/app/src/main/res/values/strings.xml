@@ -525,8 +525,10 @@
     <string name="action_go_review">Doğrulamaya Git</string>
     <string name="score_check_title">Set skorları doğru mu?</string>
     <string name="score_check_intro">Sunucu listedeki rallileri şu skorla saydı:</string>
-    <string name="score_check_set">%1$d. set: %2$d - %3$d</string>
-    <string name="score_check_set_open">%1$d. set: %2$d - %3$d (kurala göre bitmedi)</string>
+    <!-- Between the numbers of the two teams, below their names. %1$s is part_match or one of its siblings. -->
+    <string name="score_check_set">%1$d. set</string>
+    <string name="score_check_set_open">%1$d. set (kurala göre bitmedi)</string>
+    <string name="score_check_part">%1$s (kazanılan set)</string>
     <string name="score_check_rule">%1$s Takımlar maçı başka bir kuralla oynadıysa bu skorlar tutmayabilir.</string>
     <string name="score_check_question">Bu skorlar maçta oynanan skorlarla aynı mı?</string>
     <string name="score_check_yes">Evet, Aynı</string>
@@ -630,6 +632,11 @@
     <string name="report_load_failed">Uygulama raporu sunucudan alamadı.</string>
     <string name="report_outdated_server">Uygulama isteğe gelen yanıtı rapor olarak okuyamadı. Sunucunun güncel sürümle çalıştığını denetle.</string>
     <string name="value_not_measured">Ölçüm yok</string>
+    <!-- How a screen reader says a number of a team: "A Takımı: 25", "A Takımı: en az 11" or "A Takımı: Ölçüm yok". -->
+    <string name="team_number">%1$s: %2$s</string>
+    <string name="value_at_least">en az %1$d</string>
+    <!-- For a screen reader, with a team_number for each team. -->
+    <string name="report_sets_won">Kazanılan set. %1$s, %2$s</string>
     <string name="value_partial_note">Artı işareti alt sınırı gösterir. Sayı doğrulama sürdükçe artabilir.</string>
     <string name="value_missing_note">Kesik çizgili kutu ölçüm olmadığını gösterir. Uygulama eksik ölçümü sıfır yazmaz.</string>
 

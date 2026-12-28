@@ -1,5 +1,10 @@
 package com.voleybolveveleybol.volleystat.ui.screens
 
+import com.voleybolveveleybol.volleystat.ui.components.TeamNames
+import com.voleybolveveleybol.volleystat.ui.components.TeamRow
+import com.voleybolveveleybol.volleystat.ui.components.teamNumber
+import com.voleybolveveleybol.volleystat.ui.components.showWhole
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,16 +83,16 @@ import androidx.compose.foundation.selection.selectableGroup
  * An unknown value is never drawn as 0.
  */
 @Composable
-fun ValueCell(value: StatValue, modifier: Modifier = Modifier) {
-    val missing = stringResource(R.string.value_not_measured)
+fun ValueCell(value: StatValue, team: String, modifier: Modifier = Modifier) {
+    val spoken = teamNumber(team, value.value.takeIf { value.status != StatValue.UNKNOWN }, atLeast = value.status == StatValue.PARTIAL)
     if (value.value == null || value.status == StatValue.UNKNOWN) {
         Box(
-            modifier.size(width = 36.dp, height = 24.dp).dashedOutline(MaterialTheme.colorScheme.outline, 6.dp).clearAndSetSemantics { contentDescription = missing },
+            modifier.size(width = 36.dp, height = 24.dp).dashedOutline(MaterialTheme.colorScheme.outline, 6.dp).clearAndSetSemantics { contentDescription = spoken },
         )
     } else {
         Text(
             if (value.status == StatValue.PARTIAL) "${value.value}+" else value.value.toString(),
-            style = MaterialTheme.typography.titleMedium, modifier = modifier,
+            style = MaterialTheme.typography.titleMedium, modifier = modifier.semantics { contentDescription = spoken },
         )
     }
 }
@@ -95,7 +100,7 @@ fun ValueCell(value: StatValue, modifier: Modifier = Modifier) {
 @Composable
 private fun TeamColumn(name: String, home: Boolean, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(name, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(name, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
         TeamBadge(home)
     }
 }
@@ -110,15 +115,7 @@ fun partLabel(part: MatchPart): String = when (part.kind) {
 }
 
 /** A score of two numbers; under PARTIAL a lower bound, so it carries the plus like every other partial number. */
-@Composable
-private fun BigScore(home: Int, away: Int, atLeast: Boolean, spokenId: Int) {
-    val plus = if (atLeast) "+" else ""
-    val spoken = stringResource(spokenId, home, away)
-    Text(
-        "$home$plus - $away$plus", style = MaterialTheme.typography.displayLarge, maxLines = 1, softWrap = false,
-        modifier = if (atLeast) Modifier.semantics { contentDescription = spoken } else Modifier,
-    )
-}
+private fun scoreText(home: Int, away: Int, atLeast: Boolean) = if (atLeast) "$home+ - $away+" else "$home - $away"
 
 /**
  * Home on the left, away on the right, the score in the middle. Words stand in the middle when there
@@ -131,24 +128,40 @@ fun ScoreHeader(match: MatchRecord, report: MatchReport?, modifier: Modifier = M
     val known = report != null && report.scoreStatus != StatValue.UNKNOWN
     val parts = report?.matches.orEmpty()
     val single = parts.size <= 1
+    val atLeast = report?.scoreStatus == StatValue.PARTIAL
+    val won = { side: String -> parts.count { it.kind == MatchPart.MATCH && it.winner == side } }
+    val home = if (single) parts.firstOrNull()?.setsWonHome ?: 0 else won(ReviewCard.HOME)
+    val away = if (single) parts.firstOrNull()?.setsWonAway ?: 0 else won(ReviewCard.AWAY)
+    val middle = if (known) scoreText(home, away, atLeast) else stringResource(R.string.report_score_unknown)
+    val middleStyle = if (known) MaterialTheme.typography.displayLarge else MaterialTheme.typography.labelLarge
+    val score: @Composable () -> Unit = {
+        if (known) {
+            val spoken = stringResource(if (single) R.string.report_score_at_least else R.string.report_matches_at_least, home, away)
+            Text(middle, style = middleStyle, maxLines = 1, softWrap = false, modifier = if (atLeast) Modifier.semantics { contentDescription = spoken } else Modifier)
+        } else {
+            Text(
+                middle, style = middleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.dashedOutline(MaterialTheme.colorScheme.outline, 8.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+    }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TeamColumn(match.homeTeam, home = true, modifier = Modifier.weight(1f))
-            if (known) {
-                val atLeast = report!!.scoreStatus == StatValue.PARTIAL
-                if (single) {
-                    BigScore(parts.firstOrNull()?.setsWonHome ?: 0, parts.firstOrNull()?.setsWonAway ?: 0, atLeast, R.string.report_score_at_least)
-                } else {
-                    val won = { side: String -> parts.count { it.kind == MatchPart.MATCH && it.winner == side } }
-                    BigScore(won(ReviewCard.HOME), won(ReviewCard.AWAY), atLeast, R.string.report_matches_at_least)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // A long name next to a large score had room for a few letters, and two teams of one club looked the same. Where a
+            // name does not show whole beside the score, both stand above it.
+            val taken = with(LocalDensity.current) { rememberTextMeasurer().measure(middle, middleStyle, softWrap = false).size.width.toDp() } + if (known) 0.dp else 28.dp
+            if (showWhole(listOf(match.homeTeam, match.awayTeam), MaterialTheme.typography.titleSmall, (maxWidth - taken - 16.dp) / 2)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TeamColumn(match.homeTeam, home = true, modifier = Modifier.weight(1f))
+                    score()
+                    TeamColumn(match.awayTeam, home = false, modifier = Modifier.weight(1f))
                 }
             } else {
-                Text(
-                    stringResource(R.string.report_score_unknown), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.dashedOutline(MaterialTheme.colorScheme.outline, 8.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TeamNames(match.homeTeam, match.awayTeam)
+                    score()
+                }
             }
-            TeamColumn(match.awayTeam, home = false, modifier = Modifier.weight(1f))
         }
         if (known && !single) {
             Text(stringResource(R.string.report_matches_won), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -177,20 +190,22 @@ fun ScoreHeader(match: MatchRecord, report: MatchReport?, modifier: Modifier = M
  * still close more sets. A match that ended before the stop on a confirmed list is final.
  */
 @Composable
-private fun MatchesCard(parts: List<MatchPart>, mayBeMissing: Boolean) {
+private fun MatchesCard(match: MatchRecord, parts: List<MatchPart>, mayBeMissing: Boolean) {
     VsCard(padding = PaddingValues(0.dp)) {
         SectionHeader(stringResource(R.string.report_matches))
         Column(Modifier.padding(horizontal = Dimens.cardPadding, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // In the order of every score below, home first and with the same line between them.
+            Text("${match.homeTeam} - ${match.awayTeam}", style = MaterialTheme.typography.titleSmall)
             parts.forEach { part ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(partLabel(part), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).semantics { heading() })
                         val atLeast = mayBeMissing || part.kind == MatchPart.STOPPED
                         val plus = if (atLeast) "+" else ""
-                        val spoken = stringResource(R.string.report_score_at_least, part.setsWonHome, part.setsWonAway)
+                        val spoken = stringResource(R.string.report_sets_won, teamNumber(match.homeTeam, part.setsWonHome, atLeast), teamNumber(match.awayTeam, part.setsWonAway, atLeast))
                         Text(
                             "${part.setsWonHome}$plus - ${part.setsWonAway}$plus", style = MaterialTheme.typography.titleSmall,
-                            modifier = if (atLeast) Modifier.semantics { contentDescription = spoken } else Modifier,
+                            modifier = Modifier.semantics { contentDescription = spoken },
                         )
                     }
                     if (part.sets.isNotEmpty()) {
@@ -233,13 +248,8 @@ private fun ScopeChoice(parts: List<MatchPart>, selected: Int, onSelect: (Int) -
 }
 
 @Composable
-private fun CompareRow(label: String, home: StatValue, away: StatValue) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(64.dp), contentAlignment = Alignment.CenterStart) { ValueCell(home) }
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
-        Box(Modifier.width(64.dp), contentAlignment = Alignment.CenterEnd) { ValueCell(away) }
-    }
-}
+private fun CompareRow(label: String, match: MatchRecord, home: StatValue, away: StatValue) =
+    TeamRow(label, Modifier.heightIn(min = 44.dp), home = { ValueCell(home, match.homeTeam) }, away = { ValueCell(away, match.awayTeam) })
 
 /** [demo] puts the DEMO mark on the card itself, so that a picture of this card alone still says what its numbers are. */
 @Composable
@@ -259,13 +269,15 @@ private fun SectionHeader(text: String, demo: Boolean = false) {
  * the switch on, the way to the questions stands next to it.
  */
 @Composable
-private fun MissingDetailsPart(missing: MissingDetails, asked: Boolean, onChange: (Boolean) -> Unit, onOpenReview: () -> Unit) {
+private fun MissingDetailsPart(missing: MissingDetails?, asked: Boolean, onChange: (Boolean) -> Unit, onOpenReview: () -> Unit) {
     RowDivider()
     Column(Modifier.padding(horizontal = Dimens.cardPadding, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            if (missing.types > 0) stringResource(R.string.report_details_missing, missing.types, missing.players) else stringResource(R.string.report_players_missing, missing.players),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        if (missing != null) {
+            Text(
+                if (missing.types > 0) stringResource(R.string.report_details_missing, missing.types, missing.players) else stringResource(R.string.report_players_missing, missing.players),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         DetailQuestionsSwitch(asked, onChange)
         if (asked) SecondaryButton(stringResource(R.string.action_go_review), onOpenReview, icon = R.drawable.ic_fact_check)
     }
@@ -355,7 +367,7 @@ fun ReportScreen(
                 }
 
                 val several = report.matches.size > 1
-                if (several) MatchesCard(report.matches, mayBeMissing = report.ralliesMayBeMissing)
+                if (several) MatchesCard(match, report.matches, mayBeMissing = report.ralliesMayBeMissing)
                 val part = report.matches.getOrNull(scope - 1)?.takeIf { several }
                 val home = part?.home ?: report.home
                 val away = part?.away ?: report.away
@@ -363,15 +375,18 @@ fun ReportScreen(
                     SectionHeader(stringResource(R.string.report_team_stats), demo = report.mock)
                     Column(Modifier.padding(horizontal = Dimens.cardPadding, vertical = 8.dp)) {
                         if (several) ScopeChoice(report.matches, if (part == null) 0 else scope, onSelect = { scope = it })
-                        CompareRow(stringResource(R.string.report_points), home.points, away.points)
-                        CompareRow(stringResource(R.string.report_attack_points), home.attackPoints, away.attackPoints)
-                        CompareRow(stringResource(R.string.report_block_points), home.blockPoints, away.blockPoints)
-                        CompareRow(stringResource(R.string.report_aces), home.aces, away.aces)
-                        CompareRow(stringResource(R.string.report_opponent_errors), home.opponentErrors, away.opponentErrors)
+                        // The card names the teams itself: a picture of this card alone still says whose numbers it shows.
+                        TeamNames(match.homeTeam, match.awayTeam, Modifier.padding(vertical = 8.dp))
+                        CompareRow(stringResource(R.string.report_points), match, home.points, away.points)
+                        CompareRow(stringResource(R.string.report_attack_points), match, home.attackPoints, away.attackPoints)
+                        CompareRow(stringResource(R.string.report_block_points), match, home.blockPoints, away.blockPoints)
+                        CompareRow(stringResource(R.string.report_aces), match, home.aces, away.aces)
+                        CompareRow(stringResource(R.string.report_opponent_errors), match, home.opponentErrors, away.opponentErrors)
                         Text(stringResource(R.string.value_partial_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(stringResource(R.string.value_missing_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    report.missingDetails()?.let { missing -> MissingDetailsPart(missing, detail == true, onDetail, onOpenReview) }
+                    // The counts are those of the whole video, so they do not stand under the numbers of one match.
+                    report.missingDetails()?.let { missing -> MissingDetailsPart(missing.takeIf { part == null }, detail == true, onDetail, onOpenReview) }
                 }
 
                 VsCard(padding = PaddingValues(0.dp)) {

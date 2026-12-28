@@ -1,5 +1,6 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.test.hasContentDescription
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -297,7 +298,8 @@ class RallyListFlowTest {
 
         waitFor(text(R.string.rallies_count, 3))
         tap(R.string.action_check_score)
-        app.onNodeWithText(text(R.string.score_check_set_open, 1, 2, 1)).assertIsDisplayed()
+        // The question names the teams of this match with their numbers.
+        app.onNode(hasText(text(R.string.score_check_set_open, 1)) and hasContentDescription("$HOME_TEAM: 2") and hasContentDescription("$AWAY_TEAM: 1")).assertIsDisplayed()
         tap(R.string.score_check_yes)
         waitFor(text(R.string.rallies_confirmed))
         assertEquals("the confirmation names the list the user was looking at", 7, bodies.single().getInt("expectedListVersion"))

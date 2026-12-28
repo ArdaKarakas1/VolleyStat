@@ -105,6 +105,7 @@ class ReviewQuestionsTest {
     @Test fun aReportThatMissesNoDetailSaysNothingAboutThem() {
         assertNull(report(8, coverage(8 to 8, 8 to 8, 6 to 6)).missingDetails())
         assertNull("no point yet, so no point misses anything", report(0, coverage(4 to 0, 4 to 0, 4 to 0)).missingDetails())
+        assertNull("counts that can not belong together are no reason for a sentence", report(8, coverage(10 to 8, 8 to 5, 4 to 3)).missingDetails())
         assertNull("a report without these lines gives the app nothing to count", report(8, listOf(Coverage(ReviewCard.RALLY_WINNER, 8, 8))).missingDetails())
     }
 }

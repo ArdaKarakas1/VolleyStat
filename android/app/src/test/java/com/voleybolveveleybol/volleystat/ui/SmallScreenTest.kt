@@ -1,5 +1,6 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import com.voleybolveveleybol.volleystat.ui.screens.ScoreCheckDialog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -212,6 +213,16 @@ class SmallScreenTest {
         lines.forEach { line ->
             val wide = layout.getLineRight(line) - layout.getLineLeft(line)
             assertTrue("$what is ${wide / density} dp wide in ${layout.size.width / density}", wide <= layout.size.width + 1)
+        }
+    }
+
+    /** Whole, and no line ends inside a word. */
+    private fun assertReadable(what: String, node: SemanticsNodeInteraction) {
+        assertWhole(what, node)
+        val layout = layoutOf(node)
+        val text = layout.layoutInput.text.text
+        (0 until layout.lineCount - 1).map(layout::getLineEnd).forEach { end ->
+            assertTrue("$what breaks inside a word: '${text.substring(0, end)}'", text[end - 1].isWhitespace() || text[end].isWhitespace())
         }
     }
 
@@ -638,6 +649,44 @@ class SmallScreenTest {
         scoreStatus = "PARTIAL", matches = listOf(part(SetScore(1, 7, 6, false))), scoreStoppedAtRally = 14, ralliesMayBeMissing = true, home = stats, away = stats,
         players = listOf(PlayerLine(true, 7, 6, 5, 1, 0)), unattributedHome = 1, unattributedAway = 2, coverage = listOf(Coverage("RALLY_WINNER", 18, 13)), rules = MatchRules.FIVB, corrections = 0, ralliesUserCreated = 0,
     )
+
+    /** Two teams of one club, which differ in their last letter, and the parts of the app that put numbers under their names. */
+    private val clubA = "Karşıyaka Gençlik A"
+    private val clubB = "Karşıyaka Gençlik B"
+    private val namePhones = listOf(smallest, large, largest, narrowLargest, usual, usual.copy(scale = 1.5f))
+
+    private fun assertBothNamesReadable(phone: Phone, times: Int) = listOf(clubA, clubB).forEach { name ->
+        val nodes = compose.onAllNodes(hasText(name), useUnmergedTree = true)
+        assertEquals("'$name' on $phone", times, nodes.fetchSemanticsNodes().size)
+        (0 until times).forEach { assertReadable("'$name' ($it) on $phone", nodes[it]) }
+    }
+
+    @Test fun theReportShowsBothNamesWholeAboveTheScoreAndAboveTheStatistics() {
+        namePhones.forEach { phone ->
+            on(phone, content = { ReportScreen(match(clubA, clubB), ReportLoad.READY, report, {}, {}, {}, {}, {}) }) {
+                assertBothNamesReadable(phone, times = 2)
+                val (left, right) = listOf(clubA, clubB).map { name -> compose.onAllNodes(hasText(name), useUnmergedTree = true).fetchSemanticsNodes().map { it.positionInRoot } }
+                left.zip(right).forEach { (home, away) -> assertTrue("home is on the left or on top on $phone", home.y < away.y || (home.y == away.y && home.x < away.x)) }
+            }
+        }
+    }
+
+    @Test fun theQuestionThatConfirmsTheScoresShowsBothNamesWhole() {
+        val sets = listOf(part(SetScore(1, 25, 21, true), SetScore(2, 3, 1, false)))
+        namePhones.forEach { phone ->
+            on(phone, content = { ScoreCheckDialog(match(clubA, clubB), sets, MatchRules.FIVB, {}, {}, {}) }) {
+                assertBothNamesReadable(phone, times = 1)
+                listOf(text(R.string.score_check_set, 1), text(R.string.score_check_set_open, 2)).forEach { assertReadable("'$it' on $phone", word(it)) }
+                reach("the open set on $phone", word(text(R.string.score_check_set_open, 2)))
+            }
+        }
+    }
+
+    @Test fun theChoiceOfTheTeamShowsBothNamesWhole() {
+        namePhones.forEach { phone ->
+            on(phone, content = { PlayersScreen(match(clubA, clubB), report, emptyList(), emptyList()) {} }) { assertBothNamesReadable(phone, times = 1) }
+        }
+    }
 
     @Test fun theReportSaysThatTheScoreIsPartialWithLargeText() {
         listOf(large, largest, narrowLargest).forEach { phone ->

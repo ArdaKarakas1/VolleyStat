@@ -52,7 +52,7 @@ fun ReviewDeck.tally(): ReviewTally {
 /** Points of a report whose type, and whose player, nobody chose. An error of the opponent has no player and misses none. */
 data class MissingDetails(val types: Int, val players: Int)
 
-/** Null when the points miss nothing, or when the report does not carry the counts to tell. */
+/** Null when the points miss nothing, or when the report does not carry the counts to tell. Counts that contradict each other tell nothing. */
 fun MatchReport.missingDetails(): MissingDetails? {
     fun of(metric: String) = coverage.firstOrNull { it.metricId == metric }
     val winner = of(ReviewCard.RALLY_WINNER) ?: return null
@@ -60,5 +60,5 @@ fun MatchReport.missingDetails(): MissingDetails? {
     val scorer = of(ReviewCard.SCORER) ?: return null
     val opponentErrors = winner.eligibleN - scorer.eligibleN
     val missing = MissingDetails(types = ralliesVerified - type.verifiedN, players = ralliesVerified - opponentErrors - scorer.verifiedN)
-    return missing.takeIf { it.types > 0 || it.players > 0 }
+    return missing.takeIf { minOf(it.types, it.players) >= 0 && maxOf(it.types, it.players) > 0 }
 }

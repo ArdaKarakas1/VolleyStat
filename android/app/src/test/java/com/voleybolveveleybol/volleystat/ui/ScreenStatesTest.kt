@@ -1,5 +1,6 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.test.hasContentDescription
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -331,7 +332,7 @@ class ScreenStatesTest {
         assertEquals(2, compose.onAllNodesWithText("3+ - 0+").fetchSemanticsNodes().size)
         compose.onNodeWithText("0+ - 3+").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("1+ - 0+").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_score_at_least, 1, 0)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.report_sets_won, "A Takımı: en az 1", "B Takımı: en az 0")).assertIsDisplayed()
         // The part the count stopped in may still become a match: it is never named an after-match part.
         compose.onAllNodesWithText(text(R.string.part_stopped)).filter(isHeading()).onFirst().performScrollTo().assertIsDisplayed()
         assertFalse(shown(text(R.string.part_after_match)))
@@ -348,7 +349,9 @@ class ScreenStatesTest {
         assertEquals(2, compose.onAllNodesWithText("3 - 0").fetchSemanticsNodes().size)
         compose.onNodeWithText("0 - 3").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("1+ - 0+").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_score_at_least, 1, 0)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.report_sets_won, "A Takımı: en az 1", "B Takımı: en az 0")).assertIsDisplayed()
+        // A final score of a part says whose it is as well, and no lower bound.
+        assertEquals(2, compose.onAllNodesWithContentDescription(text(R.string.report_sets_won, "A Takımı: 3", "B Takımı: 0")).fetchSemanticsNodes().size)
         // The stopped part may still become a match, so the matches won are a lower bound as well.
         compose.onNodeWithText("2+ - 1+").performScrollTo().assertIsDisplayed()
     }
@@ -376,6 +379,29 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.report_part_after_match_note)).performScrollTo().assertIsDisplayed()
     }
 
+    /** A row of two numbers under the names of the teams: one stop for a screen reader, which hears the label, then home, then away. */
+    private fun assertTeams(label: String, home: String, away: String) {
+        val row = compose.onNode(hasText(label) and hasContentDescription(home) and hasContentDescription(away)).performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(listOf(home, away), row.config[SemanticsProperties.ContentDescription])
+        assertEquals("the label comes before the numbers", label, row.config[SemanticsProperties.Text].first().text)
+    }
+
+    @Test fun theTeamStatisticsSayWhoseNumbersTheyAreOnTheScreenAndAloud() {
+        show { ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(home = TeamStats(StatValue(28, "PARTIAL"), StatValue(11, "MEASURED"), StatValue(null, "UNKNOWN"), StatValue(null, "UNKNOWN"), StatValue(null, "UNKNOWN"))), {}, {}, {}, {}, {}) }
+        // Once beside the score and once above the numbers of the card.
+        listOf(match.homeTeam, match.awayTeam).forEach { assertEquals(2, compose.onAllNodesWithText(it).fetchSemanticsNodes().size) }
+        assertTeams(text(R.string.report_points), "A Takımı: en az 28", "B Takımı: en az 25")
+        // A number that is missing is said to be missing, and is no 0.
+        assertTeams(text(R.string.report_attack_points), "A Takımı: 11", "B Takımı: " + text(R.string.value_not_measured))
+    }
+
+    @Test fun theMatchesOfAVideoStandUnderTheNamesOfTheTeams() {
+        show { ReportScreen(match, ReportLoad.READY, twoMatches, {}, {}, {}, {}, {}) }
+        val names = compose.onNodeWithText("A Takımı - B Takımı").performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(names.bottom <= compose.onNodeWithText("3 - 0").fetchSemanticsNode().boundsInRoot.top)
+        compose.onNodeWithContentDescription(text(R.string.report_sets_won, "A Takımı: 0", "B Takımı: 3")).assertExists()
+    }
+
     @Test fun theTeamStatisticsFollowThePartTheUserChooses() {
         show { ReportScreen(match, ReportLoad.READY, twoMatches, {}, {}, {}, {}, {}) }
         // The whole video first: its totals, not a match's.
@@ -387,6 +413,17 @@ class ScreenStatesTest {
         compose.onNodeWithText("75").performScrollTo().assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("161").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("147").fetchSemanticsNodes().size)
+    }
+
+    @Test fun theMissingDetailsOfTheVideoAreNotCountedUnderTheNumbersOfOneMatch() {
+        val report = twoMatches.copy(ralliesVerified = 40, coverage = listOf(Coverage("RALLY_WINNER", 40, 40), Coverage("TERMINAL_ACTION", 40, 12), Coverage("SCORER", 36, 5)))
+        val missing = text(R.string.report_details_missing, 28, 31)
+        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        compose.onNodeWithText(missing).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(text(R.string.part_match, 2)).filter(hasClickAction()).onFirst().performScrollTo().performClick()
+        assertFalse(shown(missing))
+        // The switch is for the whole review, so it stays.
+        compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun aRecountThatDropsTheChosenPartShowsTheWholeVideoAgain() {

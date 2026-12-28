@@ -1,5 +1,6 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import com.voleybolveveleybol.volleystat.ui.screens.ScoreCheckDialog
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -205,7 +206,7 @@ class ScreenshotTest {
         away = TeamStats(StatValue(25, "PARTIAL"), StatValue(9, "PARTIAL"), StatValue(null, "UNKNOWN"), StatValue(1, "PARTIAL"), StatValue(4, "PARTIAL")),
         players = listOf(PlayerLine(true, 4, 6, 5, 1, 0), PlayerLine(true, 7, 4, 2, 1, 1), PlayerLine(true, 9, 3, 3, 0, 0), PlayerLine(false, 3, 5, 4, 0, 1)),
         unattributedHome = 15, unattributedAway = 20,
-        coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 30, 22), Coverage("SCORER", 18, 13)),
+        coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 22), Coverage("SCORER", 36, 18)),
         rules = MatchRules.FIVB,
     )
 
@@ -605,11 +606,36 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_08_dogrulama_sonu_karisik_tamami", "+w320dp-h1500dp-port", fontScale = 1.5f, content = mixed)
     }
 
+    /** Two teams of one club that differ in their last letter: the head of the report, its cards, the question about the set scores and the players. */
+    @Test fun s09_s11_long_team_names() {
+        val clubs = finished.copy(homeTeam = "Karşıyaka Gençlik A", awayTeam = "Karşıyaka Gençlik B")
+        val video = report.copy(
+            matches = listOf(
+                part(SetScore(1, 25, 20, true), SetScore(2, 25, 18, true), SetScore(3, 25, 10, true), kind = MatchPart.MATCH, winner = "HOME"),
+                part(SetScore(1, 25, 22, true), SetScore(2, 24, 23, false), number = 2, kind = MatchPart.STOPPED),
+            ),
+            scoreStoppedAtRally = 131,
+        )
+        fun question(match: MatchRecord, parts: List<MatchPart>): @Composable () -> Unit = { ScoreCheckDialog(match, parts, MatchRules.FIVB, {}, {}, {}) }
+        val sets = listOf(part(SetScore(1, 25, 21, true), SetScore(2, 23, 25, true), SetScore(3, 3, 1, false)))
+        listOf(false to "", true to "_koyu").forEach { (dark, ending) ->
+            shotOn("09_mac_raporu_uzun_adlar$ending", "+w411dp-h1200dp-port", dark = dark) { ReportScreen(clubs, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+            shotOn("kucuk_buyuk_yazi_09_mac_raporu_uzun_adlar$ending", "+w320dp-h2600dp-port", fontScale = 1.5f, dark = dark) { ReportScreen(clubs, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+            shotOn("kucuk_buyuk_yazi_09_mac_raporu_uzun_adlar_coklu_mac$ending", "+w320dp-h2600dp-port", fontScale = 1.5f, dark = dark) { ReportScreen(clubs, ReportLoad.READY, video, {}, {}, {}, {}, {}) }
+            shotOn("kucuk_buyuk_yazi_10_oyuncu_istatistik_uzun_adlar$ending", "+w320dp-h568dp-port", fontScale = 1.5f, dark = dark) { PlayersScreen(clubs, report, players, emptyList()) {} }
+            dialogShot("11_skor_sorusu$ending", dark = dark, content = question(finished, sets))
+            dialogShot("11_skor_sorusu_coklu_mac$ending", dark = dark, content = question(finished, video.matches))
+            dialogShot("kucuk_buyuk_yazi_11_skor_sorusu_uzun_adlar$ending", dark = dark, qualifiers = "+w320dp-h568dp-port", fontScale = 1.5f, content = question(clubs, sets))
+        }
+        shotOn("kucuk_09_mac_raporu_uzun_adlar", "+w320dp-h568dp-port") { ReportScreen(clubs, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        shotOn("09_mac_raporu_yok_uzun_adlar", "+w411dp-h891dp-port") { ReportScreen(match("m4").copy(homeTeam = clubs.homeTeam, awayTeam = clubs.awayTeam), ReportLoad.NONE, null, {}, {}, {}, {}, {}) }
+    }
+
     /** The report where it asks for something: the rally the score stops at, the confirmation of the list, the missing details. */
     @Test fun s09_report_next_steps() {
         val stopped = report.copy(scoreStoppedAtRally = 29)
-        // Every winner is chosen and the list waits for its confirmation. 22 points have a type and 13 a player.
-        val unconfirmed = report.copy(verificationStatus = "VERIFIED", ralliesOpen = 0, ralliesUnresolved = 0, ralliesVerified = 40, coverage = listOf(Coverage("RALLY_WINNER", 40, 40), Coverage("TERMINAL_ACTION", 40, 22), Coverage("SCORER", 36, 13)))
+        // Every winner is chosen and the list waits for its confirmation. 22 points have a type and 18 a player.
+        val unconfirmed = report.copy(verificationStatus = "VERIFIED", ralliesOpen = 0, ralliesUnresolved = 0, ralliesVerified = 40, coverage = listOf(Coverage("RALLY_WINNER", 40, 40), Coverage("TERMINAL_ACTION", 40, 22), Coverage("SCORER", 36, 18)))
         listOf(false to "", true to "_koyu").forEach { (dark, ending) ->
             shot("09_mac_raporu_skor_duruyor$ending", dark = dark) { ReportScreen(finished, ReportLoad.READY, stopped, {}, {}, {}, {}, {}) }
             shotOn("09_mac_raporu_ayrintilar_eksik$ending", "+w411dp-h1500dp-port", dark = dark) { ReportScreen(finished, ReportLoad.READY, unconfirmed, {}, {}, {}, {}, {}) }
