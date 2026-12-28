@@ -1,14 +1,17 @@
 # volleystat_ml
 
-Bu paket VolleyStat'ın mock olmayan ilk analiz bileşenini ve o bileşeni ölçecek araçları içerir. Paket, hareket enerjisine dayanan bir sezgisel algoritma (baseline) sunar. Kimse bu algoritmayı veriyle eğitmedi, yani algoritma bir model değildir.
+Bu paket VolleyStat'ın mock olmayan ilk analiz bileşenini ve o bileşeni ölçecek araçları içerir. Paket iki ralli bulucu sunar. Varsayılan bulucu hareket enerjisine dayanan bir sezgisel algoritmadır (baseline). İkinci bulucu arka çizginin arkasında sabit duran bir kamera için yazılmış bir deneydir. İki bulucu da elle yazılmış kurallardan oluşur ve eğitilmiş bir model içermez.
 
-Geliştirici algoritmayı ilk kez iki eski televizyon videosunda ölçtü. Algoritma 141 rallinin 6'sını buldu. O videolarda dönen bir yan kamera, kesmeler ve tekrarlar var. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Kimse algoritmayı ürünün çekim biçiminde, yani arka çizginin arkasında sabit duran bir telefonla ölçmedi. "Doğruluk durumu: iki televizyon maçında ilk ölçüm" bölümü sonucu ve sınırlarını anlatır.
+Geliştirici varsayılan bulucuyu iki çekim biçiminde ölçtü. Bulucu iki eski televizyon videosunda (dönen yan kamera, kesmeler, tekrarlar) 141 rallinin 6'sını buldu. Arka çizginin arkasında sabit duran bir kameranın çektiği tek maçta hiçbir ralli önermedi. Deneysel bulucu o maçın kapalı tutulan iki setinde görüntü ve sesle 87 rallinin 76'sını buldu ve 88 öneri verdi.
+
+Bütün etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Tek bir maç başka bir salon hakkında bilgi vermez. Kimse iki bulucuyu da ürünün kendi çektiği bir videoda ölçmedi. "Doğruluk durumu" bölümü sonuçları ve sınırlarını anlatır.
 
 ## Paketin parçaları
 
 | Dosya | Görev |
 |---|---|
-| `volleystat_ml/segmenter.py` | Segmenter videodaki hareket enerjisinden ralli aralığı önerir. |
+| `volleystat_ml/segmenter.py` | Segmenter videodaki hareket enerjisinden ralli aralığı önerir. Bu modül paketin varsayılan bulucusudur. |
+| `volleystat_ml/fixed_camera/` | Bu alt paket sabit kamera için yazılmış deneysel bulucudur. Bulucu oyuncuların üstünde uçan topu, servisten önceki duruşu ve hakemin düdüğünü arar. |
 | `volleystat_ml/metrics.py` | Bu modül tahmin aralıklarını gold aralıklarla karşılaştırır. |
 | `volleystat_ml/winner.py` | Bu modül bir kazanan bileşeninin önerilerini gold kazananlarla karşılaştırır: seçici precision, otomatik kapsama, kalibrasyon ve G3 hedefleriyle karşılaştırma. Depoda kazanan öneren bir bileşen yoktur. |
 | `volleystat_ml/agreement.py` | Bu modül iki anotatörün aynı videolara verdiği etiketleri karşılaştırır: ralli sınırı, kazanan taraf ve servis tarafı. |
@@ -17,12 +20,12 @@ Geliştirici algoritmayı ilk kez iki eski televizyon videosunda ölçtü. Algor
 | `volleystat_ml/scout_check.py` | Bu modül bir videodaki rallileri o maçın Data Volley dosyasıyla ralli ralli karşılaştırır. |
 | `volleystat_ml/labels.py` | Bu modül etiket dosyasını V3 şemasına ve alan kurallarına göre denetler. |
 | `volleystat_ml/splits.py` | Bu modül videoları maç grubuna göre train, validation ve test kümelerine ayırır, sızıntı arar ve kilit manifestini yazar. |
-| `volleystat_ml/cli.py` | Bu modül dokuz alt komutu çalıştırır. |
+| `volleystat_ml/cli.py` | Bu modül on alt komutu çalıştırır. |
 | `schemas/` | Bu klasör devir paketindeki şemanın ve üç CSV şablonunun değişmemiş kopyalarını tutar. Klasördeki `OFFICIAL_RESULT_V1.json` şeması bu depoya aittir ve devir paketinde yer almaz. |
-| `measurements/` | Bu klasör ilk ölçümün referans etiketlerini, resmi maç sonuçlarını ve komutlarını tutar. Klasör video içermez. |
-| `tests/` | Bu klasör testleri tutar. Testler sentetik klipleri, uydurma dosyaları ve ilk ölçümün etiket dosyalarını okur. |
+| `measurements/` | Bu klasör iki ölçümün referans etiketlerini, maç ya da set skorlarını ve komutlarını tutar: iki televizyon maçı ve sabit kameralı bir maç. Klasör video içermez. |
+| `tests/` | Bu klasör testleri tutar. Testler sentetik klipleri, uydurma dosyaları ve iki ölçümün etiket dosyalarını okur. |
 
-Arka uç bu paketi `backend/app/analyzers/motion_baseline.py` adaptörü üzerinden kullanır.
+Arka uç bu paketi `backend/app/analyzers/motion_baseline.py` adaptörü üzerinden kullanır. Adaptör yalnız varsayılan bulucuyu çağırır. Sunucu deneysel bulucuyu çalıştırmaz.
 
 ## Baseline ne yapar
 
@@ -57,9 +60,9 @@ Segmenter topu, sahayı, fileyi ve skoru tanımaz. Segmenter bu yüzden kazanan 
 
 Çıktıdaki `energy` alanı iki düzeyin ham enerji değerini ve oranını verir. Bu sayılar parametre ayarlayan kişiye yardım eder. Hiçbir ekran bu sayıları güven puanı olarak göstermemelidir.
 
-## Doğruluk durumu: iki televizyon maçında ilk ölçüm
+## Doğruluk durumu
 
-Bu depoda gerçek maç görüntüsü yoktur. Testler `ffmpeg` programının `lavfi` kaynaklarından ürettiği sentetik klipleri kullanır. Birinci klipte beyaz bir kutu mavi bir zeminde önceden belirli saniyelerde hareket eder ve kalan sürede durur. İkinci klip durağan ve hareketli test desenlerini aynı saniyelerde art arda dizer. Test düzeneği birinci klipten beş klip daha türetir: yarıda kestiği bir kopya, ortasını bozduğu bir kopya, beş saniyelik karesini çıkardığı bir kopya, kapsayıcısını 5. saniyede başlattığı bir kopya ve sesini görüntüden 2 saniye önce başlattığı bir kopya.
+Bu depoda gerçek maç görüntüsü yoktur. Testler `ffmpeg` programının `lavfi` kaynaklarından ürettiği sentetik klipleri kullanır. Birinci klipte beyaz bir kutu mavi bir zeminde önceden belirli saniyelerde hareket eder ve kalan sürede durur. İkinci klip durağan ve hareketli test desenlerini aynı saniyelerde art arda dizer. Test düzeneği birinci klipten beş klip daha türetir: yarıda kestiği bir kopya, ortasını bozduğu bir kopya, beş saniyelik karesini çıkardığı bir kopya, kapsayıcısını 5. saniyede başlattığı bir kopya ve sesini görüntüden 2 saniye önce başlattığı bir kopya. Deneysel bulucunun testleri çizilmiş bir salon kullanır: altı blok oyuncuların, küçük bir kare topun, tonlar düdüğün yerini tutar.
 
 Sentetik testler yalnızca tesisatın çalıştığını kanıtlar. Testler şunları gösterir:
 
@@ -69,11 +72,12 @@ Sentetik testler yalnızca tesisatın çalıştığını kanıtlar. Testler şun
 - Segmenter zaman damgası boşluğunu durgun düzey saymaz ve aralıkları videonun ilk karesinden sayar.
 - Segmenter tamamen durağan bir dinlenme görüntüsünü durgun düzey sayar ve tek tek gelen kopya kareleri ikinci bir düzey saymaz.
 - Segmenter ilerlemeyi gerçek kare sayısıyla bildirir, `ffmpeg` sürecini her durumda kapatır ve videoyu belleğe yığmaz.
+- Deneysel bulucu çizilmiş salonda dondurulmuş 0.1 sürümünün önerilerini milisaniyesine kadar verir ve eksik girdide ya da bozuk dosyada açık bir hatayla durur.
 - Metrik, uyum, resmi sonuç, Data Volley, etiket ve küme araçları kendi kurallarını uygular.
 
 Testler algoritmanın gerçek bir voleybol maçında ralli bulduğunu göstermez. Sentetik kliplerden çıkan sayılar gerçek maç hakkında bilgi taşımaz.
 
-### İlk ölçüm
+### İlk ölçüm: iki televizyon maçı
 
 Geliştirici 23 Aralık 2026'da baseline'ı (sürüm 0.2, varsayılan parametreler) iki eski televizyon videosunda çalıştırdı ve önerileri ralli etiketleriyle karşılaştırdı. Bu ölçümün üç sınırı var:
 
@@ -105,11 +109,34 @@ Geliştirici parametreleri deneme için 2009'un 1. setine ayarladı. Baseline bu
 
 Etiketler, videoların adresleri ve aynı sayıları veren komutlar `measurements/tv_2009_2010/README.md` dosyasındadır. `docs/AI_PLAN.md` geliştiricinin ses ve kamera sinyalleriyle yaptığı ayrı denemeyi anlatır (bölüm 3, "Ön deneme").
 
+### İkinci ölçüm: sabit kameralı bir maç
+
+Geliştirici 23 ve 24 Aralık 2026'da iki bulucuyu arka çizginin arkasında sabit duran bir kameranın çektiği bir maçta ölçtü. Video archive.org'dan gelir, 115 dakika sürer ve dört seti gösterir. Yapay zekâ 175 rallinin etiketini yazdı ve hiçbir insan onları doğrulamadı. Geliştirici deneysel bulucuyu 1. ve 2. setle (88 ralli) kurdu, dondurdu ve 3. ve 4. sette (87 ralli) bir kez denedi.
+
+| Bulucu | Girdi | Kapalı setler (87 ralli): bulunan | Öneri | F1 |
+|---|---|---|---|---|
+| `ball-in-the-air` 0.1 (deney) | görüntü ve ses | 76 | 88 | 0,869 |
+| `ball-in-the-air` 0.1 (deney) | yalnız görüntü | 60 | 83 | 0,706 |
+| `ball-in-the-air` 0.1 (deney) | yalnız ses | 48 | 88 | 0,549 |
+| `motion-baseline` 0.2 (varsayılan) | görüntü | 0 | 0 | yok, bulucu öneri vermedi |
+
+Ölçüm televizyon maçlarındaki kuralı kullanır: Başlangıç ve bitiş ayrı ayrı en çok 1 saniye kayabilir. Bu tablonun sınırları şunlardır:
+
+- **Tek maç:** Salon, kamera, hakem ve takımlar dört sette de aynıdır. Deneysel bulucu geliştirme setlerinde 88 rallinin 86'sını, aynı maçın kapalı setlerinde 87 rallinin 76'sını buldu. Başka bir salonda kayıp daha büyük olabilir.
+- **Kullanılmış test:** 3. ve 4. set artık temiz bir test kümesi olmaz. Bulucuda bundan sonra yapılan her değişikliğin temiz sayısı ikinci bir maç ister.
+- **Bulucuyu bozan koşullar:** Aynı videonun bozulmuş kopyalarında (sallanan kamera, karanlık ve grenli görüntü, titreyen parlaklık, sessiz ses kaydı) bulucu daha az ralli buldu. Sallanan kamerada 87 rallinin 43'ünü, karanlık ve grenli kopyada 48'ini buldu. Sürüm 0.1 bu koşulları fark etmez ve yine `OK` durumuyla biter.
+- **Uygun olmayan video:** Bulucu televizyon maçlarında görüntü ve sesle 141 rallinin 2'sini buldu ve yine `OK` durumuyla bitti.
+- **Ses:** Uygulamanın kendi kamerası bugün ses kaydetmez (ADR-0108). O videolar için yalnız görüntü satırı geçerlidir.
+
+G0–G8 kapıları `NOT_MEASURED` kalır. 0,869 sayısı G2 kapısının 0,90 hedefinin de altındadır. Bulucu tek bir maçta ölçüldü ve kendisine uygun olmayan videoyu fark etmiyor. Bu yüzden `segment` varsayılan komut olarak kalır ve sunucu deneysel bulucuyu kullanmaz.
+
+Etiketler, videonun adresi, bozulmuş kopyaların tablosu ve aynı sayıları veren komutlar `measurements/fixed_camera_1/README.md` dosyasındadır.
+
 ### Parametreler
 
-Parametrelerin varsayılan değerleri mühendislik tahminidir ve hiçbiri bir maç videosundan gelmez. Yukarıdaki ayar denemesi bu değerleri değiştirmedi.
+Varsayılan bulucunun parametreleri mühendislik tahminidir ve hiçbiri bir maç videosundan gelmez. Yukarıdaki ayar denemesi bu değerleri değiştirmedi. Deneysel bulucunun 80 ayarını geliştirici sabit kameralı maçın 1. ve 2. setine bakarak seçti (`volleystat_ml/fixed_camera/settings.py`).
 
-Analizör `BASELINE` türünü taşır. `MODEL` türü ölçümü kayıtlı, eğitilmiş bir model ister.
+İki bulucu da `BASELINE` türünü taşır. `MODEL` türü ölçümü kayıtlı, eğitilmiş bir model ister.
 
 ### Hareket enerjisini yanıltan koşullar
 
@@ -181,6 +208,25 @@ Parametrelerin hepsi `SegmenterParams` veri sınıfında durur ve komut satırı
 | `--exit-level` | 0.25 | Aralık, enerjinin bu düzeyin üstünde kaldığı komşu örneklerin hepsini kapsar. |
 | `--merge-gap-ms` | 1500 | Segmenter aralarında bu süreden kısa boşluk kalan aralıkları birleştirir. |
 | `--min-rally-ms` | 2000 | Segmenter birleştirmeden sonra bu süreden kısa aralıkları atar. |
+
+### segment-fixed-camera
+
+```bash
+python -m volleystat_ml segment-fixed-camera mac.mp4 --video-id V001 --out V001.fixed.json
+```
+
+Bu komut bir deneydir. Komut arka çizginin arkasında sabit duran, oyuncuların üstünde boş yer gösteren ve kesme içermeyen bir video için yazıldı. Komut uygun olmayan bir videoyu fark etmez ve o videoda da öneri yazabilir. Kullanıcı her öneriyi kendisi denetler.
+
+Bulucu oyuncuların başının üstünde uçan topu, servisten önce duran ve servisle hareketlenen oyuncuları, hakemin düdüğünü ve vuruş seslerini arar. Bulucu bu işaretlerden en çok puan toplayan ralli dizisini seçer. Bulucu sahayı ve skoru tanımaz, kazanan önermez ve güven değeri üretmez.
+
+| Seçenek | Varsayılan | Görev |
+|---|---|---|
+| `--inputs` | `auto` | Komut videodan neyi kullanacağını bu değerden okur. `auto` videoda ne varsa onu kullanır. `both` görüntü ve sesi, `picture` yalnız görüntüyü, `sound` yalnız sesi kullanır. İstenen girdi videoda yoksa komut `2` koduyla çıkar. |
+| `--video-id`, `--out`, `--quiet` | | Bu seçenekler `segment` komutundaki gibi çalışır. |
+
+Komut `segment` çıktısının biçimini yazar, bu yüzden `evaluate`, `check-result` ve `check-scout` komutları iki çıktıyı da okur. Çıktı `energy` alanını taşımaz ve şu alanları ekler: `experiment` (çıktının bir deneyden geldiğini söyleyen cümle), `inputs` (bulucunun kullandığı girdiler) ve `evidence` (görüntünün gren düzeyi, bulunan uçuş ve düdük sayısı). `evidence` sayıları kötü bir sonucun nedenini arayan kişiye yardım eder ve güven puanı olmaz. Örneğin ses kaydı sessizse `whistles` 0 olur. `status` alanı `OK`, `NO_RALLY` (bulucu bütün videoya baktı ve öneri çıkaramadı) ya da `TOO_SHORT` değerini alır.
+
+Ayarlar komut satırından değişmez. Bir ayar değişirse sürüm numarası da değişir, çünkü ölçülen tek sürüm 0.1'dir. Ses görüntüden önce başlıyorsa sürüm 0.1 aradaki farkı düzeltmez. Telefonun döndürme bilgisiyle kaydettiği dikey bir videoyu da yanlış orana sıkıştırır.
 
 ### evaluate
 
@@ -520,8 +566,8 @@ pip install -e ".[test]"
 python -m pytest -q
 ```
 
-Testler bir oturum fixture'ında `ffmpeg` ile sentetik klipler üretir. Klipler 320x180 boyutunu ve 45 saniyeyi aşmaz. `ffmpeg` kurulu değilse pytest klip isteyen testleri atlar. `VOLLEYSTAT_REQUIRE_FFMPEG=1` değişkeni bu atlamayı hataya çevirir.
+Testler bir oturum fixture'ında `ffmpeg` ile sentetik klipler üretir. Klipler 320x180 boyutunu aşmaz. Varsayılan bulucunun klipleri en çok 45 saniye, deneysel bulucunun çizilmiş salonu en çok 78 saniye sürer. `ffmpeg` kurulu değilse pytest klip isteyen testleri atlar. `VOLLEYSTAT_REQUIRE_FFMPEG=1` değişkeni bu atlamayı hataya çevirir.
 
-Adaptörün testi de bu klasörde durur (`tests/test_backend_adapter.py`), çünkü arka uç testleri `volleystat_ml` paketini kurmaz. `tests/test_official.py` set ve maç kuralını sunucunun kuralıyla (`backend/app/report.py`) karşılaştırır. `tests/test_measurements.py` ilk ölçümün etiket dosyalarını ve resmi sonuçlarını denetler. Bu test video istemez. `tests/scout_files.py` uydurma maçlardan `.dvw` dosyaları üretir ve hiçbir satırını gerçek bir dosyadan almaz.
+Adaptörün testi de bu klasörde durur (`tests/test_backend_adapter.py`), çünkü arka uç testleri `volleystat_ml` paketini kurmaz. `tests/test_official.py` set ve maç kuralını sunucunun kuralıyla (`backend/app/report.py`) karşılaştırır. `tests/test_measurements.py` iki ölçümün etiket dosyalarını ve skorlarını denetler. Bu test video istemez. `tests/court_clips.py` deneysel bulucunun çizilmiş salonunu üretir. `tests/scout_files.py` uydurma maçlardan `.dvw` dosyaları üretir ve hiçbir satırını gerçek bir dosyadan almaz.
 
 GitHub Actions bu testleri `.github/workflows/ml-tests.yml` iş akışıyla çalıştırır. İş akışı `ml/` klasörüne, adaptör dosyasına, adaptörün dayandığı arayüz dosyalarına ya da `backend/app/report.py` dosyasına dokunan her PR'da başlar. Aynı dosyalara dokunan ve `main` dalına gelen her push da iş akışını başlatır.
