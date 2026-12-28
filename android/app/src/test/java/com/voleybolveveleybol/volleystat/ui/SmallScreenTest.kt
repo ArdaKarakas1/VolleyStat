@@ -686,6 +686,11 @@ class SmallScreenTest {
         namePhones.forEach { phone ->
             on(phone, content = { PlayersScreen(match(clubA, clubB), report, emptyList(), emptyList()) {} }) { assertBothNamesReadable(phone, times = 1) }
         }
+        // One long word finds no room in half the width of a small phone: the two choices stand one below the other there.
+        val names = listOf("Büyükçekmecespor A", "Büyükçekmecespor B")
+        namePhones.forEach { phone ->
+            on(phone, content = { PlayersScreen(match(names[0], names[1]), report, emptyList(), emptyList()) {} }) { names.forEach { assertReadable("'$it' on $phone", word(it)) } }
+        }
     }
 
     @Test fun theReportSaysThatTheScoreIsPartialWithLargeText() {
