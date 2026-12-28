@@ -188,7 +188,7 @@ class UploadEngineTest {
         }
     }
 
-    /** Design 14.1, B3 row: the sweep closed the saved upload (ABORTED), so the next run opens a new one and sends from byte 0. */
+    /** The sweep closed the saved upload (ABORTED), so the next run opens a new one and sends from byte 0. */
     @Test fun anAbortedUploadStartsAgainFromZero() {
         val saved = stoppedAfterOneChunk()
         server.status = "ABORTED"
@@ -278,7 +278,7 @@ class UploadEngineTest {
         assertEquals(1, server.uploadsCreated)
     }
 
-    /** A 403 is no "upload gone": the saved upload stays saved, and nothing opens a second one (design 10.7). */
+    /** A 403 is no "upload gone": the saved upload stays saved, and nothing opens a second one. */
     @Test fun aMatchThisAccountCanNotSeeIsARefusalAndTheSavedUploadStays() {
         val saved = stoppedAfterOneChunk()
         server.notAMember = true

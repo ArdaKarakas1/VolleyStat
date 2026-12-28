@@ -19,7 +19,7 @@ import java.security.GeneralSecurityException
 import javax.crypto.KeyGenerator
 
 /**
- * session.bin (design 10.3): the token of the signed-in account, sealed with AES-256-GCM. The
+ * session.bin: the token of the signed-in account, sealed with AES-256-GCM. The
  * app's key lives in AndroidKeyStore, which the JVM does not have, so these tests seal with the
  * same AES-GCM code over a software key.
  */
@@ -44,7 +44,7 @@ class SessionStoreTest {
         assertFalse(String(bytes, Charsets.UTF_8).contains("Öztürk"))
     }
 
-    /** The third review's A2: the temporary password is kept with the session, and a file of an earlier round reads as an ordinary password. */
+    /** The temporary password is kept with the session, and a file of an earlier round reads as an ordinary password. */
     @Test fun aTemporaryPasswordIsKeptAndAnOlderFileWithoutItReadsAsAnOrdinaryPassword() {
         val file = File(folder.root, "session.bin")
         SessionStore(file, cipher).save(session.copy(passwordTemporary = true))
@@ -103,7 +103,7 @@ class SessionStoreTest {
         assertEquals("the old file stays as it was", 40, file.length())
     }
 
-    // The second review's R2-C: one failure of the keystore at the start of the app must not read a live
+    // One failure of the keystore at the start of the app must not read a live
     // session as none. The store tries a failure that is no damage once more, as device.bin does.
 
     /** Fails the next [failures] opens with [error], and counts every open. */

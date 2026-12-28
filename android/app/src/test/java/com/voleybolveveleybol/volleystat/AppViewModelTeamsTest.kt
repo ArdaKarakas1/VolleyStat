@@ -40,8 +40,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The view model's server teams (slice B4, plan P6): the list and its badge, Takım Kur with its client id, the seat
- * change, the captain's joins-seen, the refusals, and the team state that belongs to one session (D1).
+ * The view model's server teams (slice B4): the list and its badge, Takım Kur with its client id, the seat
+ * change, the captain's joins-seen, the refusals, and the team state that belongs to one session.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -171,7 +171,7 @@ class AppViewModelTeamsTest {
     }
 
     /**
-     * A read of the list replaces the one on its way (P6 checker, M6): a slow read that answers after a newer one has
+     * A read of the list replaces the one on its way: a slow read that answers after a newer one has
      * answered must not put its older list back.
      */
     @Test fun aSlowReadOfTheListThatAnswersAfterANewerOneIsDropped() {
@@ -283,7 +283,7 @@ class AppViewModelTeamsTest {
         await("the repeat") { created.isNotEmpty() }
         val ids = creations()
         assertEquals(2, ids.size)
-        assertEquals("the repeat names the id of the lost request (design 9.6)", ids[0], ids[1])
+        assertEquals("the repeat names the id of the lost request", ids[0], ids[1])
         assertEquals(listOf(ids[0]), created.toList())
         assertNull(vm.state.value.serverTeams.problem)
         val sent = JSONObject(seen.first { it.key == "PUT /teams/{new}" }.body)
@@ -299,7 +299,7 @@ class AppViewModelTeamsTest {
     }
 
     /**
-     * A server that makes a team under each new id and answers a repeated id with the team it made first (design 9.6). The
+     * A server that makes a team under each new id and answers a repeated id with the team it made first. The
      * first creation's answer is lost after the server made the team. The list answers with every team it made.
      */
     private fun serverThatLosesTheFirstCreation(listFails: Boolean = false): ConcurrentHashMap<String, String> {
@@ -351,7 +351,7 @@ class AppViewModelTeamsTest {
         vm.createTeam(TeamDraft("Kuzey Spor ")) { opened += it }
         await("the repeat") { opened.isNotEmpty() || vm.state.value.serverTeams.problem != null }
         val ids = creations()
-        assertEquals("the repeat names the lost request's id (design 9.6)", ids[0], ids[1])
+        assertEquals("the repeat names the lost request's id", ids[0], ids[1])
         assertEquals(listOf("Kuzey Spor"), made.values.toList())
         assertEquals(listOf(ids[0]), opened.toList())
     }
@@ -393,7 +393,7 @@ class AppViewModelTeamsTest {
         assertEquals(listOf(ids[1]), opened.toList())
     }
 
-    /** Every team call's answer is there before the call returns, as when a busy phone lets the main thread wait (R2-1). */
+    /** Every team call's answer is there before the call returns, as when a busy phone lets the main thread wait. */
     private fun AppViewModel.withAnswersAtOnce() = apply {
         teamCallDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
             override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Thread(block).run { start(); join() }
@@ -401,7 +401,7 @@ class AppViewModelTeamsTest {
     }
 
     /**
-     * R2-1 of the last B4 check: the server made the first team, and its answer was there before createTeam returned. The
+     * The server made the first team, and its answer was there before createTeam returned. The
      * next Takım Kur, for another team, takes a new id also while no read of the list has shown the first team.
      */
     @Test fun aCreationAnsweredAtOnceIsSettledAndTheNextTeamTakesANewId() {
@@ -426,7 +426,7 @@ class AppViewModelTeamsTest {
         assertEquals(ids, opened.toList())
     }
 
-    /** R2-1: the refusal of an id that another team holds was there before createTeam returned. The next try takes a new id. */
+    /** The refusal of an id that another team holds was there before createTeam returned. The next try takes a new id. */
     @Test fun anIdRefusedAtOnceIsNotSentAgain() {
         TestAccounts.seed(context)
         val taken = AtomicBoolean(true)
@@ -446,7 +446,7 @@ class AppViewModelTeamsTest {
         assertEquals(listOf(ids[1]), opened.toList())
     }
 
-    /** R2-1: a lost answer that was known at once keeps its id, so the repeat makes no second team (design 9.6). */
+    /** A lost answer that was known at once keeps its id, so the repeat makes no second team. */
     @Test fun aCreationLostAtOnceStillRepeatsItsId() {
         TestAccounts.seed(context)
         val made = serverThatLosesTheFirstCreation(listFails = true)
@@ -562,7 +562,7 @@ class AppViewModelTeamsTest {
     }
 
     /**
-     * S8's bound itself (P6 checker, M4): 6 substitutes after the change still fit the 6 substitute seats a team can have,
+     * The bound of the hint itself: 6 substitutes after the change still fit the 6 substitute seats a team can have,
      * so a higher count still helps; 7 do not.
      */
     @Test fun theSeatHintAtExactlySixSubstitutesStillOffersAHigherCount() {
@@ -595,7 +595,7 @@ class AppViewModelTeamsTest {
         on("GET /teams/t1") { refuse(403, "NOT_A_MEMBER") }
         val vm = viewModel().loaded()
         vm.openTeam("t1")
-        // The team screen's read keeps its own refusal; the list's problem is the list's (P6-C1).
+        // The team screen's read keeps its own refusal; the list's problem is the list's.
         await("the refusal") { vm.state.value.serverTeams.opened?.problem != null }
         assertEquals(TeamProblem.NoAccess, vm.state.value.serverTeams.opened?.problem)
         assertNull(vm.state.value.serverTeams.loadProblem)
@@ -646,7 +646,7 @@ class AppViewModelTeamsTest {
 
     @Test fun aMemberOpeningATeamSendsNoJoinsSeenAndSeesNoProblem() {
         TestAccounts.seed(context)
-        // The server sends a member no newJoins; the rule is the role's all the same (plan D4), so a member's answer that named
+        // The server sends a member no newJoins; the rule is the role's all the same, so a member's answer that named
         // new members would send nothing either.
         on("GET /teams/t1") { ok(team("t1", role = "MEMBER").put("newJoins", 1)) }
         on("GET /teams/t2") { ok(team("t2", newJoins = 0)) }
@@ -672,7 +672,7 @@ class AppViewModelTeamsTest {
         val vm = viewModel().loaded()
         vm.openTeam("t1", "screen-1")
         await("the refusal") { vm.state.value.serverTeams.opened?.problem != null }
-        // A resume reads the list, which answers without the team: the screen still knows why it shows none (P6-C1).
+        // A resume reads the list, which answers without the team: the screen still knows why it shows none.
         on("GET /teams") { teams(team("t2", name = "Güney Spor")) }
         vm.loaded()
         var ui = vm.state.value.serverTeams
@@ -704,7 +704,7 @@ class AppViewModelTeamsTest {
         vm.openTeam("b", "screen-b")
         await("Beta's answer") { vm.state.value.serverTeams.opened?.recentJoins != null }
         heldA.countDown()
-        // Alfa's refusal still takes Alfa off the list (P6-C2).
+        // Alfa's refusal still takes Alfa off the list.
         await("Alfa's answer") { vm.state.value.serverTeams.teams?.map { it.id } == listOf("b") }
         val read = vm.state.value.serverTeams.opened!!
         assertEquals("screen-b", read.screen)
@@ -798,7 +798,7 @@ class AppViewModelTeamsTest {
         assertEquals(1, vm.state.value.serverTeams.opened?.recentJoins)
     }
 
-    // ----- P7: the jersey, the members, Çıkarılanlar, the transfer, leaving, deletion and the logo -----
+    // ----- the jersey, the members, Çıkarılanlar, the transfer, leaving, deletion and the logo -----
 
     private val ece = member("u-2", "Ece Yeni", Seat.SUBSTITUTE, "2026-11-21T12:00:00Z", jersey = 12)
     private val gul = member("u-3", "Gül Ak", Seat.STARTER, "2026-11-21T13:00:00Z")
@@ -1015,7 +1015,7 @@ class AppViewModelTeamsTest {
     }
 
     /**
-     * P7-C7 (M6): the read of the logo the list named answers only after the captain sent a new one. The app keeps the new
+     * The read of the logo the list named answers only after the captain sent a new one. The app keeps the new
      * logo it showed at once, because the late answer belongs to a version the team no longer shows.
      */
     @Test fun aLateReadOfAnOlderLogoLeavesTheNewerOne() {
@@ -1136,7 +1136,7 @@ class AppViewModelTeamsTest {
     }
 
     /**
-     * P7-C2: the user leaves Takım Kur while the app still prepares the picked picture. The picture that is ready after the
+     * The user leaves Takım Kur while the app still prepares the picked picture. The picture that is ready after the
      * form was left is no draft logo of the next form.
      */
     @Test fun aDraftLogoReadyAfterTheFormWasLeftIsDropped() {
@@ -1174,7 +1174,7 @@ class AppViewModelTeamsTest {
     }
 
     /**
-     * RE-1 and AP-6 of the last B4 check: every team action holds its screen, so none of them waits longer than the app's
+     * Every team action holds its screen, so none of them waits longer than the app's
      * other writes do when the server takes the request and never answers.
      */
     @Test fun aTeamActionWithoutAnAnswerGivesUpAfterTheShortWait() {
@@ -1210,7 +1210,7 @@ class AppViewModelTeamsTest {
         }
     }
 
-    // ----- the session (D1) -----
+    // ----- the session -----
 
     @Test fun anEndedSessionDuringATeamCallLeadsToTheLogin() {
         TestAccounts.seed(context)

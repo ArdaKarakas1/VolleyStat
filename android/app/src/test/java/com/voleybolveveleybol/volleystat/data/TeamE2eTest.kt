@@ -22,9 +22,9 @@ import java.util.UUID
 
 /**
  * Slice B4 against a running VolleyStat backend (server 0.10): the app's team calls, the captain limit, the deletion
- * and the name rule the app describes (plan D6). Skipped unless VOLLEYSTAT_E2E_URL is set; the server runs with
+ * and the name rule the app describes. Skipped unless VOLLEYSTAT_E2E_URL is set; the server runs with
  * VOLLEYSTAT_SIGNUP=open, as CI starts it. Each test opens its own e2e_ account and deletes it at the end, which also
- * deletes the teams it is the only member of (design 3.7, 14.2).
+ * deletes the teams it is the only member of.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -67,7 +67,7 @@ class TeamE2eTest {
         assertEquals(TeamRules.DEFAULT_SUBSTITUTES, created.seats.substitute.seats)
         assertEquals("nobody joined after the captain", 0, created.newJoins)
         assertNull(created.logoVersion)
-        // The repeat of a creation whose answer was lost is no second team (design 9.6).
+        // The repeat of a creation whose answer was lost is no second team.
         val (again, againNew) = api.putTeam(id, "E2E Kuzey Spor", TeamRules.DEFAULT_SUBSTITUTES, Seat.STARTER, Schedule(2, "20:00"), 7)
         assertFalse(againNew)
         assertEquals(created.tag, again.tag)
@@ -109,7 +109,7 @@ class TeamE2eTest {
 
     @Test fun theServerTakesTheTeamNamesTheAppDescribes() {
         val api = account()
-        // Three creations at most, so the day's count of the account holds (design 3.6).
+        // Three creations at most, so the day's count of the account holds.
         api.putTeam(newId(), "K".repeat(TeamRules.NAME_MAX), 2, Seat.STARTER, null, null)
         api.putTeam(newId(), "Kuzey Spor & Co.", 2, Seat.STARTER, null, null)
         assertEquals(TeamProblem.NameInvalid, refusal { api.putTeam(newId(), "K".repeat(TeamRules.NAME_MAX + 1), 2, Seat.STARTER, null, null) })
@@ -118,9 +118,9 @@ class TeamE2eTest {
     }
 
     /**
-     * Plan P7 on the real server: the logo that the platform's encoder (Skia, which the test runtime runs) writes and the
-     * app rewrites as a simple lossy WebP is taken with 200 and read back byte for byte; Logoyu Kaldır; the own jersey;
-     * the captain's empty Çıkarılanlar and the transfer to oneself (plan U29); a sole captain's leave deletes the
+     * The logo and the member calls on the real server: the logo that the platform's encoder (Skia, which the test
+     * runtime runs) writes and the app rewrites as a simple lossy WebP is taken with 200 and read back byte for byte; Logoyu Kaldır; the own jersey;
+     * the captain's empty Çıkarılanlar and the transfer to oneself; a sole captain's leave deletes the
      * team. Removal and a transfer to another member need a second member, whom this test does not bring in.
      */
     @Test fun theLogoAndTheMemberCallsOfTheAppWorkOnTheRealServer() {

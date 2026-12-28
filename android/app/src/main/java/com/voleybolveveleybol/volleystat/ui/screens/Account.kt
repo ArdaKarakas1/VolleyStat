@@ -99,7 +99,7 @@ import com.voleybolveveleybol.volleystat.ui.components.VsCard
 import com.voleybolveveleybol.volleystat.ui.components.announced
 import com.voleybolveveleybol.volleystat.ui.theme.Dimens
 
-// ----- Texts (design 10.7 and 10.8) -----
+// ----- Texts -----
 
 /** The account call a problem belongs to. A few answers read differently by the call: a failed logout keeps the session. */
 enum class AccountAction { LOGIN, REGISTER, DISPLAY_NAME, PASSWORD, LOGOUT, DELETE }
@@ -117,15 +117,15 @@ data class AccountText(@param:StringRes val id: Int, val arguments: List<Any> = 
  * The text that tells the user what the server answered to an account call. Every case of
  * [AuthProblem] has one; no text shows a server code, and none guesses a cause the app does not know.
  * [signup] is the sign-up mode health named (null: unread). A text that holds under only one mode
- * needs that mode (slice B4, F3 of the v5.1 checker).
+ * needs that mode (slice B4).
  */
 fun accountProblemText(problem: AuthProblem, action: AccountAction, signup: SignupMode? = null): AccountText {
     // A logout that did not get its 204 leaves the session on the phone, whatever the reason. The text names the way out.
     if (action == AccountAction.LOGOUT) return AccountText(R.string.logout_not_confirmed, listOf(LabelArgument(R.string.action_logout_anyway)))
     return when (problem) {
         AuthProblem.Unreachable -> AccountText(R.string.net_no_answer)
-        // A call that changes something may have changed it before an answer the app can not read (third review, B3). The
-        // server choice is locked while a session is open, so only a login and a registration get advice about it (D4).
+        // A call that changes something may have changed it before an answer the app can not read. The
+        // server choice is locked while a session is open, so only a login and a registration get advice about it.
         AuthProblem.UnexpectedAnswer -> AccountText(
             when (action) {
                 AccountAction.LOGIN -> R.string.account_unexpected
@@ -170,8 +170,8 @@ fun accountProblemText(problem: AuthProblem, action: AccountAction, signup: Sign
         AuthProblem.PasswordWrong -> AccountText(R.string.password_wrong)
         // No screen sends an invite with a registration yet, so no answer about one can come.
         AuthProblem.LinkNotFound, is AuthProblem.Refused -> AccountText(R.string.account_refused)
-        // A 5xx may come after the change: the text says that the app does not know, never that nothing changed (third review, B3).
-        // Only an answer in the API's envelope is the server's own report; a gateway on the way may send one without it (D4).
+        // A 5xx may come after the change: the text says that the app does not know, never that nothing changed.
+        // Only an answer in the API's envelope is the server's own report; a gateway on the way may send one without it.
         is AuthProblem.ServerFailed -> AccountText(if (problem.withEnvelope) R.string.account_outcome_unknown else R.string.account_outcome_unknown_on_the_way)
     }
 }
@@ -199,7 +199,7 @@ fun accountProblemMessage(problem: AuthProblem, action: AccountAction, signup: S
 
 /**
  * What a submit does for the autofill service. Unset, it commits the platform's autofill session,
- * so the password-save sheet can appear while the request is on its way (design 10.2). The
+ * so the password-save sheet can appear while the request is on its way. The
  * autofill manager can not be stood in for, so a test counts the commits through this.
  */
 val LocalAutofillCommit = staticCompositionLocalOf<(() -> Unit)?> { null }
@@ -289,7 +289,7 @@ private fun keyboardNeedsTheRoom(): Boolean {
 /**
  * "The app waits for the server's answer", while an account call is on its way. While the app
  * waits out a SERVER_BUSY answer before its next try ([retrying]), the line says that instead:
- * the answer already came (review finding T5).
+ * the answer already came.
  */
 @Composable
 fun AccountWaiting(retrying: Boolean, modifier: Modifier = Modifier) {
@@ -309,7 +309,7 @@ fun AccountOutcome(account: AccountUi, action: AccountAction, modifier: Modifier
 }
 
 /**
- * A password field (design 10.9): hidden while typed, a show/hide toggle with its own description,
+ * A password field: hidden while typed, a show/hide toggle with its own description,
  * and the autofill type of [contentType]. The field keeps no copy of the password anywhere else.
  */
 @Composable
@@ -367,13 +367,13 @@ private fun AccountField(
 // ----- Screens -----
 
 /**
- * The first start without any account on this phone (design 10.1, `start`). Kod Gir, the main
- * action of the design, comes with the invite links (slice B6). The text follows health's
+ * The first start without any account on this phone (route `start`). Kod Gir comes
+ * here with the join screens (slice B6), because no screen opens an invite yet. The text follows health's
  * [signup] mode (slice B4): under OPEN anyone opens an account, under LINK a registration takes
  * the operator's code, and while health is unread (null) the text says only what holds under
  * both. A build without a server address (a release build until the hosting slice) can neither
  * open an account nor log in: the screen says so in place of the promise, and its buttons open
- * no form (third review, B5).
+ * no form.
  */
 @Composable
 fun StartScreen(onCreateAccount: () -> Unit, onLogin: () -> Unit, serverConfigured: Boolean = true, signup: SignupMode? = null) {
@@ -405,7 +405,7 @@ fun StartScreen(onCreateAccount: () -> Unit, onLogin: () -> Unit, serverConfigur
 }
 
 /**
- * Giriş Yap (design 10.1, `login`): username and password with the autofill semantics of a login.
+ * Giriş Yap (route `login`): username and password with the autofill semantics of a login.
  * The submit commits the autofill, so the password-save sheet can appear while the request is on
  * its way. [server] is the server choice of a debug build; a build without a server says so.
  */
@@ -460,7 +460,7 @@ fun LoginScreen(
 }
 
 /**
- * A deletion whose answer was lost, after its session left the phone (review finding S1). The text
+ * A deletion whose answer was lost, after its session left the phone. The text
  * says what the app does not know. Telefondan Sil asks once more and then deletes only the phone's
  * data of that account; the server is not asked. An account whose username the phone can no longer
  * read is named as such.
@@ -496,7 +496,7 @@ private fun UnconfirmedDeletionCard(doubt: UnconfirmedDeletion, enabled: Boolean
 }
 
 /**
- * Hesap Oluştur (design 10.1, `register`): the display name, the username the app suggests from it
+ * Hesap Oluştur (route `register`): the display name, the username the app suggests from it
  * (editable), the password and the operator's sign-up code. A taken username gets two digits once,
  * and the screen says why. The code field follows health's [signup] mode (slice B4): under LINK it
  * shows at once (B2's layout); under OPEN, and in the same layout while health is unread, it hides
@@ -610,10 +610,10 @@ fun RegisterScreen(
 }
 
 /**
- * The question of the first login about the data app 0.7 kept without an account (design 10.3).
+ * The question of the first login about the data app 0.7 kept without an account.
  * It lists what would move; one answer, and the buttons wait for it to land. [moving] is the view
  * model's word that an answer is on its way, so a move that did not reach the disk gives the
- * buttons back each time it fails (review finding F4).
+ * buttons back each time it fails.
  */
 @Composable
 fun LegacyScreen(question: LegacyQuestion, saveFailed: Boolean, moving: Boolean, onAnswer: (move: Boolean) -> Unit) {
@@ -641,7 +641,7 @@ fun LegacyScreen(question: LegacyQuestion, saveFailed: Boolean, moving: Boolean,
     }
 }
 
-// ----- Profile: the account rows (design 10.1, Profile) -----
+// ----- Profile: the account rows -----
 
 /**
  * The account card of the profile: the username, the display name the server keeps, Şifreyi
@@ -676,7 +676,7 @@ fun AccountSection(state: AppUiState, user: AccountUser, actions: ProfileAccount
                 },
                 enabled = name.isNotBlank() && name.trim() != user.displayName && !account.busy,
             )
-            // A name change whose profile the user left while it was on its way says how it ended when the profile is back (D1).
+            // A name change whose profile the user left while it was on its way says how it ended when the profile is back.
             val nameAfterLeave = account.afterLeave?.takeIf { it.change == AccountChange.DISPLAY_NAME }
             if ((savingName || nameAfterLeave != null) && !logout) {
                 when {
@@ -687,13 +687,13 @@ fun AccountSection(state: AppUiState, user: AccountUser, actions: ProfileAccount
             }
             SecondaryButton(stringResource(R.string.action_change_password), { savingName = false; actions.onOpenPasswordChange() }, enabled = !account.busy)
             // The password screen closes on the server's confirmation; the card says what the server did, and why the
-            // new password reached no password manager when it did not (R2-D, and the third review's B1 and B2).
+            // new password reached no password manager when it did not.
             if (account.confirmed == AccountChange.PASSWORD) {
                 Notice(stringResource(R.string.password_changed), Tone.POSITIVE, Modifier.announced())
                 account.newPasswordNotHandedOver?.let { Notice(notHandedOverText(it), Tone.CAUTION, Modifier.announced()) }
             }
             // The user left Şifreyi Değiştir before the answer came, and no confirmation came: the screen is gone, so the
-            // profile says how the change ended, and what the app does not know when the answer leaves it open (D1).
+            // profile says how the change ended, and what the app does not know when the answer leaves it open.
             account.afterLeave?.takeIf { it.change == AccountChange.PASSWORD }?.let { left ->
                 Notice(accountProblemMessage(left.problem, AccountAction.PASSWORD), Tone.NEGATIVE, Modifier.announced())
                 if (left.outcomeUnknown) Notice(stringResource(R.string.password_left_outcome_unknown), Tone.CAUTION, Modifier.announced())
@@ -764,21 +764,21 @@ internal fun DangerButton(text: String, onClick: () -> Unit, enabled: Boolean) {
  * Şifreyi Değiştir: the current password and a new one. The screen closes once the server confirmed
  * the change. The password manager hears of the new password only then: the server can refuse a
  * password the app can not check in advance (a common one, say), and a refused password must never
- * be offered for saving (review finding S6). The username field, read-only, tells the password
+ * be offered for saving. The username field, read-only, tells the password
  * manager which entry the new password belongs to.
  *
  * The password manager never gets a password other than the one the server got. The fields stay
  * editable while the change waits (Android's autofill commit may need them), so the screen keeps the
  * new password it sent, in memory only, and commits at the confirmation only when the field still
- * holds exactly that text (third review, B2).
+ * holds exactly that text.
  *
  * When the screen can not hand a confirmed new password over, it says why, and the profile says so:
  * - Android rebuilt it while the change was on its way (a new text size, say), and the call went
- *   on (F8). The rebuilt screen knows that it sent a change, but its password fields start empty by
- *   design. At the confirmation it calls [onNewPasswordNotHandedOver] (second review, R2-D).
+ *   on. The rebuilt screen knows that it sent a change, but its password fields start empty by
+ *   design. At the confirmation it calls [onNewPasswordNotHandedOver].
  * - The new password was edited while the change waited: [onNewPasswordNotHandedOver] at the confirmation.
  * - The screen goes while a change it sent is not committed: [onGoneWithoutHandingOver]. The user left
- *   it, or Android rebuilds it; the caller tells the two apart (third review, B1).
+ *   it, or Android rebuilds it; the caller tells the two apart.
  */
 @Composable
 fun PasswordChangeScreen(

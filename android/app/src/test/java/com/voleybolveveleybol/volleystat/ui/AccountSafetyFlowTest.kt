@@ -37,7 +37,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /**
- * The whole app after a deletion whose answer was lost (review finding S1): the repeat finds the
+ * The whole app after a deletion whose answer was lost: the repeat finds the
  * account gone, the login screen says what the app does not know, and Telefondan Sil removes the
  * account's folder only after the user confirms.
  */
@@ -110,7 +110,7 @@ class AccountSafetyFlowTest {
 }
 
 /**
- * The password change in the whole app (review finding S6): the password manager hears of the new
+ * The password change in the whole app: the password manager hears of the new
  * password once, after the server took it, while the screen that closes on that answer still holds
  * its fields. A refusal commits nothing.
  */

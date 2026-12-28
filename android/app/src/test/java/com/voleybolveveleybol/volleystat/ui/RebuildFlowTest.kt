@@ -137,7 +137,7 @@ class SlowGallery : ContentProvider() {
 }
 
 /**
- * Android rebuilds the activity for a text size, a language and more (AP-2). The view model and what it does live on, and
+ * Android rebuilds the activity for a text size, a language and more. The view model and what it does live on, and
  * the navigation is a new one: what ends meanwhile has to reach the screen that is there now. The rebuild comes before the
  * answer, or the answer comes while the app is in the background and Android then builds the screen from the state it saved
  * earlier.

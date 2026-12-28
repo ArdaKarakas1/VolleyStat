@@ -160,7 +160,7 @@ class AccessE2eTest {
                 error,
             )
         }
-        // A phone that lost the answer asks again for the same file (review finding Q1). The server names the upload it
+        // A phone that lost the answer asks again for the same file. The server names the upload it
         // already holds, from its first byte, instead of opening a second one: the account's one unfinished upload is not
         // spent, and the size counts once (usedBytes below).
         val again = owner.createUpload(second, "e2e.mp4", gib, "video/mp4", "0".repeat(64))

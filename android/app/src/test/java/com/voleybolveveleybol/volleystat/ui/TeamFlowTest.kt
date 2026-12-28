@@ -50,8 +50,8 @@ import java.util.concurrent.CountDownLatch
 private const val PASSWORD = "uzun bir şifre 42"
 
 /**
- * The team screen's route through the real activity, navigation and view model, against the account stand-in (slice B4,
- * plan P6): its own read of the team, which a read of the list, an earlier team screen and a resume leave alone, and the
+ * The team screen's route through the real activity, navigation and view model, against the account stand-in (slice
+ * B4): its own read of the team, which a read of the list, an earlier team screen and a resume leave alone, and the
  * Son katılanlar line, which counts what the app marks seen.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -195,7 +195,7 @@ class TeamFlowTest {
     private fun systemBack() = scenario!!.onActivity { it.onBackPressedDispatcher.onBackPressed() }
 
     /**
-     * P7-C2: the user picks a logo on Takım Kur, changes their mind and leaves with the system back, the usual Android way
+     * The user picks a logo on Takım Kur, changes their mind and leaves with the system back, the usual Android way
      * out. The logo goes with the form, as it does with the top bar's arrow, so the next Takım Kur starts without it.
      */
     @Test fun theSystemBackLeavesTakimKurWithoutItsLogo() {
@@ -215,7 +215,7 @@ class TeamFlowTest {
     }
 
     /**
-     * P7-C2: the server refuses the logo on Takım Ayarları and the user leaves with the system back. The refusal goes with
+     * The server refuses the logo on Takım Ayarları and the user leaves with the system back. The refusal goes with
      * the screen, as it does with the arrow, and the team screen does not show it.
      */
     @Test fun theSystemBackLeavesTakimAyarlariWithoutItsRefusal() {
@@ -237,8 +237,8 @@ class TeamFlowTest {
     }
 
     /**
-     * APP-1 of the B4 review: the top bar's arrow is off while As ve Yedek Yerleri waits for the server, and so is the system
-     * back. The screen stays, and the refusal that arrives shows there with its hint (S8) and the user's input, not on the
+     * The top bar's arrow is off while As ve Yedek Yerleri waits for the server, and so is the system
+     * back. The screen stays, and the refusal that arrives shows there with its hint and the user's input, not on the
      * team screen. Once the answer is in, the system back leaves as the arrow does and takes the refusal along.
      */
     @Test fun theSystemBackWaitsForTheSeatsAnswerAndItsRefusalStaysOnAsVeYedekYerleri() {
@@ -280,7 +280,7 @@ class TeamFlowTest {
     }
 
     /**
-     * APP-1 of the B4 review: the system back while Takım Kur waits for the server keeps the form, so the refusal that
+     * The system back while Takım Kur waits for the server keeps the form, so the refusal that
      * arrives shows on Takım Kur with the name the user typed, and no other screen shows it afterwards.
      */
     @Test fun theSystemBackWaitsForTakimKursAnswerAndItsRefusalStaysOnTheForm() {
@@ -356,7 +356,7 @@ class TeamFlowTest {
     }
 
     /**
-     * AP-2 of the last B4 check: the phone changes its text size while Takım Kur waits. The answer reaches the activity that is on the
+     * The phone changes its text size while Takım Kur waits. The answer reaches the activity that is on the
      * screen now, which opens the new team; the app sends no second creation.
      */
     @Test fun aRebuildDuringTakimKurStillEndsOnTheNewTeam() {
@@ -383,7 +383,7 @@ class TeamFlowTest {
         assertTrue(shown("Güney Spor"))
         assertFalse("the form is gone", shown(text(R.string.field_team_name)))
         assertEquals(1, standIn.requests.count { created.matches(it.first) })
-        // Back leads to the Teams tab, as without the rebuild (plan U36).
+        // Back leads to the Teams tab, as without the rebuild.
         systemBack()
         waitFor(text(R.string.action_create_team))
         assertFalse(shown(text(R.string.field_team_name)))
@@ -442,7 +442,7 @@ class TeamFlowTest {
     }
 
     /**
-     * AP-3 of the last B4 check: the captain deleted the team on another phone, and this phone still shows it. Takımı Sil
+     * The captain deleted the team on another phone, and this phone still shows it. Takımı Sil
      * here gets 404 TEAM_NOT_FOUND, and the screen says that the team is gone; it waits for no read.
      */
     @Test fun takimiSilOfATeamThatIsGoneSaysSo() {
@@ -462,7 +462,7 @@ class TeamFlowTest {
         assertFalse("the Teams tab shows no refusal of the team screen", shown(text(R.string.team_gone)))
     }
 
-    /** AP-3: the captain removes the member while that member taps Takımdan Ayrıl, so the server answers 403 NOT_A_MEMBER. */
+    /** The captain removes the member while that member taps Takımdan Ayrıl, so the server answers 403 NOT_A_MEMBER. */
     @Test fun takimdanAyrilAfterARemovalSaysThatTheTeamIsNoLongerShown() {
         val viewModel = ownTeam("MEMBER")
         val route = "DELETE /teams/t1/members/${standIn.userId("ali")}"
@@ -478,7 +478,7 @@ class TeamFlowTest {
     }
 
     /**
-     * RE-1 and AP-6 of the last B4 check: the server takes Kaydet and never answers. The screen holds the user only for the
+     * The server takes Kaydet and never answers. The screen holds the user only for the
      * short wait of the app's other writes, then it says that no answer came, keeps the input and lets the user go back.
      */
     @Test fun aServerThatNeverAnswersHoldsAsVeYedekYerleriOnlyForTheShortWait() {
@@ -499,7 +499,7 @@ class TeamFlowTest {
     }
 
     /**
-     * AP-7 of the last B4 check: Logo Seç on Takım Ayarları and on Takım Kur first prepares the picture on the phone, which
+     * Logo Seç on Takım Ayarları and on Takım Kur first prepares the picture on the phone, which
      * can take long for a picture that the photo picker fetches. Both forms say so and name no server, the system back
      * leaves them, and a picture that is ready after that goes to no server and to no other form.
      */
@@ -572,7 +572,7 @@ class TeamFlowTest {
     }
 
     /**
-     * Plan P7 through the real navigation: Takım Ayarları, Forma Numaran and Çıkarılanlar open from the team screen, each
+     * The real navigation: Takım Ayarları, Forma Numaran and Çıkarılanlar open from the team screen, each
      * sends its call and goes back, and Takımı Sil ends on the Teams tab without the team.
      */
     @Test fun theCaptainsScreensOpenFromTheTeamScreenAndTakimiSilEndsOnTheList() {

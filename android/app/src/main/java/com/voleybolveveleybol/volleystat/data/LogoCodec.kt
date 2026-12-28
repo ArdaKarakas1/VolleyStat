@@ -24,7 +24,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * A team's logo on the phone (design 4.2 and 10.5; plan P7). The app crops the picked picture to its centred square,
+ * A team's logo on the phone. The app crops the picked picture to its centred square,
  * draws it on an opaque background in a bitmap without alpha, and encodes two lossy WebP files: 256 px for members and
  * 128 px for link views. The server takes only a simple lossy WebP (one `VP8 ` chunk, no alpha, no metadata) of at most
  * 36 KiB and 8 KiB. Decoding always names its bounds, so a large picture never fills the memory.
@@ -34,7 +34,7 @@ object LogoCodec {
     const val SMALL = 128
     const val LARGE_MAX_BYTES = 36 * 1024
     const val SMALL_MAX_BYTES = 8 * 1024
-    /** The qualities the app tries, best first, until a file fits its limit (design 4.2: quality 80). */
+    /** The qualities the app tries, best first, until a file fits its limit. */
     val QUALITIES = listOf(80, 70, 60)
     /**
      * The longest side the app decodes a picked picture to before it crops ([sourceSize]), unless the shorter side would
@@ -42,7 +42,7 @@ object LogoCodec {
      */
     const val SOURCE_SIDE = 1024
     /**
-     * The longest side a wide or tall picture may keep so that its shorter side reaches [LARGE] (P7-C4): a panorama up to
+     * The longest side a wide or tall picture may keep so that its shorter side reaches [LARGE]: a panorama up to
      * 16:1 keeps a sharp square, and the decoded picture stays at most 4096 × 256 px (4 MiB).
      */
     const val SOURCE_LONG_SIDE = 4096
@@ -51,7 +51,7 @@ object LogoCodec {
     /** The background a picture's transparent parts get, so the files need no alpha. */
     const val BACKGROUND = Color.WHITE
     /**
-     * The background of light art on a transparent picture, such as a white crest made for dark shirts (P7-C5): the app's
+     * The background of light art on a transparent picture, such as a white crest made for dark shirts: the app's
      * ink colour.
      */
     const val DARK_BACKGROUND = 0xFF111827.toInt()
@@ -82,8 +82,8 @@ object LogoCodec {
 
     /**
      * [file] as a simple lossy WebP: RIFF, WEBP and its one `VP8 ` chunk. The platform's encoder (Skia) writes a VP8X
-     * header and the bitmap's sRGB colour profile (ICCP) before the frame, and the server refuses every VP8X file
-     * (design 4.2). The app draws every logo into an sRGB bitmap, so the frame without the profile looks the same: the app
+     * header and the bitmap's sRGB colour profile (ICCP) before the frame, and the server refuses every VP8X
+     * file. The app draws every logo into an sRGB bitmap, so the frame without the profile looks the same: the app
      * keeps the frame and drops these two. Any other chunk (alpha, a lossless frame, animation, metadata) or a broken file
      * throws [NotSimple], and nothing is sent.
      */
@@ -125,7 +125,7 @@ object LogoCodec {
 
     /**
      * The lossy WebP format of [sdk]: `WEBP_LOSSY` from API 30, and before it `WEBP`, which encodes lossy below quality
-     * 100 (design 10.5).
+     * 100.
      */
     @SuppressLint("NewApi") // WEBP_LOSSY is read only when sdk is 30 or later.
     fun format(sdk: Int = Build.VERSION.SDK_INT): Bitmap.CompressFormat =
@@ -151,7 +151,7 @@ object LogoCodec {
     /**
      * The background under [picture]'s transparent parts: [BACKGROUND] (white), or [DARK_BACKGROUND] when most of what
      * the picture draws, weighed by its opacity, is light ([LIGHT_LUMINANCE]). A white crest on a transparent picture
-     * would vanish on white (P7-C5). A picture without transparent parts shows no background, and gets white.
+     * would vanish on white. A picture without transparent parts shows no background, and gets white.
      */
     fun background(picture: Bitmap): Int {
         val pixels = IntArray(picture.width * picture.height)
@@ -230,7 +230,7 @@ object LogoCodec {
     }
 
     /**
-     * The size a picked picture of [width] × [height] gets before the app crops its square (P7-C4): at most [SOURCE_SIDE]
+     * The size a picked picture of [width] × [height] gets before the app crops its square: at most [SOURCE_SIDE]
      * on its longer side, unless its shorter side would then end below [LARGE]. A wide or tall picture keeps [LARGE] px on
      * its shorter side instead, with its longer side at most [SOURCE_LONG_SIDE]. A picture is never enlarged.
      */
@@ -259,7 +259,7 @@ object LogoCodec {
     /**
      * API 26 and 27: the bounds first, then a power of two that keeps the decoded picture at least as large as [size]
      * asks, then a scale to that size. BitmapFactory ignores the EXIF orientation that ImageDecoder applies from API 28,
-     * so the app reads it with ExifInterface and turns or mirrors the picture the same way (P7-C1): a portrait camera
+     * so the app reads it with ExifInterface and turns or mirrors the picture the same way: a portrait camera
      * photo stored as landscape pixels becomes an upright logo on every API level. [size] treats both sides alike, so the
      * app sizes the stored pixels before it turns them.
      */

@@ -364,7 +364,7 @@ class RallyListFlowTest {
     }
 
     @Test fun theRangeEditorAndTheReviewClipReadTheVideoWithTheSessionInAHeader() {
-        // What the app hands each player: the video's own address and the headers of every request (review finding F9).
+        // What the app hands each player: the video's own address and the headers of every request.
         val editors = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
         val clips = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
         ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = server.url("/v1").toString()
@@ -396,7 +396,7 @@ class RallyListFlowTest {
         }
     }
 
-    // The checker's mutant N04d: the app's own players, the defaults of VolleyStatApp, read with the session's header too.
+    // The app's own players, the defaults of VolleyStatApp, read with the session's header too.
 
     private fun startWithTheAppsOwnPlayers() {
         ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = server.url("/v1").toString()

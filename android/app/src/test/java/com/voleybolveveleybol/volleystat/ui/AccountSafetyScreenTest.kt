@@ -55,9 +55,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The login screen after a deletion whose answer was lost (review finding S1): it says what the
+ * The login screen after a deletion whose answer was lost: it says what the
  * app does not know, and it deletes the phone's data of that account only after the user confirms.
- * The server choice while signed in (S5), and the autofill of the password change (S6).
+ * The server choice while signed in, and the autofill of the password change.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -97,7 +97,7 @@ class AccountSafetyScreenTest {
         compose.onNode(hasClickAction() and hasText(button) and hasAnyAncestor(isDialog())).performClick()
         assertEquals(1, deletions)
 
-        // The confirmation names the account whose data went: another account of the phone keeps its own (checker's finding).
+        // The confirmation names the account whose data went: another account of the phone keeps its own.
         account = AccountUi(confirmed = AccountChange.PHONE_DATA_DELETED, deletedFromPhone = doubt)
         compose.onNodeWithText("Uygulama ali hesabının bu telefondaki maç kayıtlarını, kadrolarını ve kamerayla çektiğin videoları sildi.").assertIsDisplayed()
         assertEquals("Uygulama ali hesabının bu telefondaki maç kayıtlarını, kadrolarını ve kamerayla çektiğin videoları sildi.", text(R.string.phone_data_deleted, "ali"))
@@ -134,7 +134,7 @@ class AccountSafetyScreenTest {
         assertFalse(shown("null"))
     }
 
-    // Review finding S5: while someone is signed in, the server choice stays as it is.
+    // While someone is signed in, the server choice stays as it is.
 
     @Test fun whileSignedInTheServerChoiceIsReadOnlyAndSaysWhy() {
         var state by mutableStateOf(
@@ -160,7 +160,7 @@ class AccountSafetyScreenTest {
         assertEquals(listOf(ServerTarget.USB_DEVICE), chosen)
     }
 
-    // The second review's R2-B: the login and register screens show the choice too, and it waits while their call is on its way.
+    // The login and register screens show the choice too, and it waits while their call is on its way.
 
     @Test fun theLoginScreensServerChoiceWaitsWhileTheLoginIsOnItsWay() {
         var state by mutableStateOf(AppUiState(settings = Settings(serverTarget = ServerTarget.USB_DEVICE), account = AccountUi(busy = true)))
@@ -177,7 +177,7 @@ class AccountSafetyScreenTest {
         assertEquals(listOf(ServerTarget.EMULATOR), chosen)
     }
 
-    // Review finding S6: the password manager hears of a new password only after the server took it.
+    // The password manager hears of a new password only after the server took it.
 
     private val ali = AccountUser("user-ali", "ali", "Ali")
     private fun field(label: Int) = compose.onNode(hasSetTextAction() and hasText(text(label)))
@@ -232,8 +232,8 @@ class AccountSafetyScreenTest {
     }
 
     /**
-     * The second review's R2-D: a new text size rebuilds the screen while the change is on its way, and the
-     * call goes on (F8). The rebuilt screen has empty fields by design, so it can not commit the new password.
+     * A new text size rebuilds the screen while the change is on its way, and the
+     * call goes on. The rebuilt screen has empty fields by design, so it can not commit the new password.
      * It says so instead of closing as if the password manager had it.
      */
     @Test fun aPasswordChangeConfirmedAfterTheScreenWasRebuiltSaysThePasswordManagerDidNotGetIt() {
@@ -302,7 +302,7 @@ class AccountSafetyScreenTest {
         assertEquals("nor does it speak of a password it never sent", 0, autofill.notHandedOver)
     }
 
-    // The third review's B1 and B2: the password manager never gets a password other than the one the server got,
+    // The password manager never gets a password other than the one the server got,
     // and a change it did not get is named, also when the user left the screen or edited the field meanwhile.
 
     /** The password change screen with counting autofill. [account] follows the screen's own call: a tap makes it busy. */
@@ -372,7 +372,7 @@ class AccountSafetyScreenTest {
     }
 
     /**
-     * The fifth check's P3: a screen that stays and gets an answer that leaves the outcome open hands nothing over either.
+     * A screen that stays and gets an answer that leaves the outcome open hands nothing over either.
      * The missing confirmation is why nothing went to the password manager, and the profile's note names that reason, not
      * the leaving of the screen.
      */
@@ -459,7 +459,7 @@ class AccountSafetyScreenTest {
         }
     }
 
-    // ----- the fourth review's D1: the profile says how a change ended whose screen the user left -----
+    // ----- the profile says how a change ended whose screen the user left -----
 
     private fun profileWith(afterLeave: com.voleybolveveleybol.volleystat.OutcomeAfterLeave?): (AppUiState) -> AppUiState =
         { it.copy(account = it.account.copy(afterLeave = afterLeave)) }
@@ -485,7 +485,7 @@ class AccountSafetyScreenTest {
         compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
         assertFalse(shown(text(R.string.net_no_answer)))
 
-        // An answer the app can not read (a proxy's page for a 4xx, say, sixth checker's Q2): the text of that answer, and the note.
+        // An answer the app can not read (a proxy's page for a 4xx, say): the text of that answer, and the note.
         state = profileWith(left(AuthProblem.UnexpectedAnswer, unknown = true))(state)
         compose.onNodeWithText(text(R.string.account_unexpected_change_signed_in)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()

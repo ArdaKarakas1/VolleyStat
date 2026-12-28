@@ -1,12 +1,12 @@
 package com.voleybolveveleybol.volleystat.model
 
 /**
- * The teams the server keeps (slice B4; docs/API_V1.md section 10, Takımlar; design 9.3). They live in memory only:
- * the view model reads them from the server and forgets them when the session ends (design 10.3, plan U20). The
+ * The teams the server keeps (slice B4; docs/API_V1.md section 10, Takımlar). They live in memory only:
+ * the view model reads them from the server and forgets them when the session ends. The
  * local rosters of the personal flow are [Team] and stay on the phone.
  */
 
-/** The two seat types of a team's pool (design 2.3). */
+/** The two seat types of a team's pool. */
 enum class Seat { STARTER, SUBSTITUTE }
 
 /** A member's role in a team. */

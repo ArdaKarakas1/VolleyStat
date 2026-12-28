@@ -556,7 +556,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review finding T1. Besides the name and the password digest, the server keeps when and how the
+     * Besides the name and the password digest, the server keeps when and how the
      * account opened, when the password last changed, and a digest per session and per phone that
      * logged in, each with its times (backend db.py). The card names them all and claims no "only".
      * A deletion removes the user row, and its sessions and phones go with it (backend test_auth).
@@ -636,7 +636,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Slice B4 (plan D2): "Takımlarım" counts the teams the server holds. While the list is unread, or its read failed,
+     * Slice B4: "Takımlarım" counts the teams the server holds. While the list is unread, or its read failed,
      * the row names no count: "Henüz takım yok" would be false for an account with teams. The local rosters count no longer.
      */
     @Test fun homeShowsNoTeamCountUntilTheServerAnswered() {
@@ -655,7 +655,7 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.home_teams)).performScrollTo().assertIsDisplayed()
         assertFalse("an unread list is no empty one", shown(text(R.string.home_no_teams)))
         assertFalse("the local rosters are no server teams", shown(context.resources.getQuantityString(R.plurals.count_teams, 1, 1)))
-        assertFalse("the players row is gone (plan U19)", shown("Oyuncular"))
+        assertFalse("the players row is gone", shown("Oyuncular"))
         home = home.copy(serverTeams = com.voleybolveveleybol.volleystat.TeamsUi(loadProblem = com.voleybolveveleybol.volleystat.data.TeamProblem.Unreachable))
         compose.waitForIdle()
         assertFalse("a failed read is no empty list", shown(text(R.string.home_no_teams)))
@@ -759,7 +759,7 @@ class ScreenStatesTest {
         assertFalse(shown("Kod Gir"))
     }
 
-    /** The third review's B5: a release build has no server address, so the start screen says what that means and opens no form. */
+    /** A release build has no server address, so the start screen says what that means and opens no form. */
     @Test fun aStartScreenWithoutAServerSaysSoAndItsButtonsOpenNoForm() {
         var created = 0
         var login = 0
@@ -783,7 +783,7 @@ class ScreenStatesTest {
         compose.onNode(hasClickAction() and hasText(text(R.string.action_login))).assertIsEnabled()
     }
 
-    // Slice B4 (design 10.1, D4 and F3 of the v5.1 checker): the start screen and the register form follow health's sign-up mode.
+    // Slice B4: the start screen and the register form follow health's sign-up mode.
     // A text that holds only under one mode shows only after health named that mode.
 
     @Test fun theStartScreenNamesOpenSignupOnlyAfterTheServerSaidOpen() {
@@ -883,7 +883,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Checker finding P2-C1. The mode can leave LINK under a form that holds a typed code: a debug
+     * The mode can leave LINK under a form that holds a typed code: a debug
      * build switches the server (anotherServer() sets it to null), or a stale health answer says OPEN
      * after a NO_LINK answer set LINK. The field keeps the code in sight, and the form sends only
      * what the user sees.
@@ -957,8 +957,8 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review finding T5. After SERVER_BUSY the app already has the server's answer and waits out its
-     * Retry-After before it sends again. Every account form says so (design 2.12 `server_busy`) and
+     * After SERVER_BUSY the app already has the server's answer and waits out its
+     * Retry-After before it sends again. Every account form says so (`server_busy`) and
      * keeps its buttons off; the ordinary wait for an answer keeps its own text.
      */
     @Test fun whileTheAppWaitsToSendAgainAfterABusyServerEveryAccountFormSaysSo() {
@@ -1117,7 +1117,7 @@ class ScreenStatesTest {
             )
         }
         compose.onNodeWithText(text(R.string.legacy_body)).assertIsDisplayed()
-        // Review finding T8: two teams have their rosters, "kadroları".
+        // Two teams have their rosters, "kadroları".
         listOf("Hazırlık Maçı", "A Takımı - B Takımı", "2 takım ve kadroları", text(R.string.legacy_recordings, 1), text(R.string.legacy_draft), text(R.string.legacy_keep_note))
             .forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         compose.onNodeWithText(text(R.string.legacy_move)).performClick()
@@ -1132,12 +1132,12 @@ class ScreenStatesTest {
         var failed by mutableStateOf(false)
         var moving by mutableStateOf(false)
         show { LegacyScreen(LegacyQuestion(emptyList(), teams = 1, recordings = 0, draft = false), saveFailed = failed, moving = moving, onAnswer = { answers += it; moving = true }) }
-        // Review finding T8: one team has one roster, "kadrosu".
+        // One team has one roster, "kadrosu".
         compose.onNodeWithText("1 takım ve kadrosu").assertIsDisplayed()
         assertFalse(shown("kadroları"))
         assertFalse(shown(text(R.string.legacy_recordings, 0)))
         assertFalse(shown(text(R.string.legacy_draft)))
-        // The first failure turns saveFailed on; the second one leaves it on. Each gives the buttons back (F4).
+        // The first failure turns saveFailed on; the second one leaves it on. Each gives the buttons back.
         repeat(2) {
             compose.onNodeWithText(text(R.string.legacy_move)).performClick()
             compose.onNodeWithText(text(R.string.legacy_keep)).assertIsNotEnabled()
@@ -1203,7 +1203,7 @@ class ScreenStatesTest {
         field(R.string.field_new_password).assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentType, ContentType.NewPassword))
         confirm.assertIsEnabled().performClick()
         assertEquals(listOf("eski bir şifre 1" to "yeni bir şifre 2"), sent)
-        // The save sheet waits for the server's word: it may refuse the new password (review finding S6).
+        // The save sheet waits for the server's word: it may refuse the new password.
         assertEquals(0, autofill.commits)
         account = account.copy(busy = true)
         compose.onNodeWithText(text(R.string.account_waiting)).assertIsDisplayed()
@@ -1257,7 +1257,7 @@ class ScreenStatesTest {
         show { DeleteAccountScreen(AccountUi(user = ali), holdsUploadedMatches = false, onDelete = {}, onBack = {}) }
         compose.onNodeWithText(text(R.string.delete_account_body)).assertIsDisplayed()
         assertTrue(text(R.string.delete_account_body).contains("Sunucu bu hesaba bağladığı maçları, videolarını ve analizlerini de siler."))
-        // Slice B4 (plan U24): the memberships, a team without another member, and the captaincy that moves on.
+        // Slice B4: the memberships, a team without another member, and the captaincy that moves on.
         assertTrue(text(R.string.delete_account_body).startsWith("Sunucu kullanıcı adını, görünen adını, şifre özetini, oturumlarını ve takım üyeliklerini siler."))
         assertTrue(text(R.string.delete_account_body).contains("Takımında senden başka üye yoksa sunucu takımı da siler."))
         assertTrue(text(R.string.delete_account_body).contains("Başka üyesi olan bir takımın kaptanıysan sunucu kaptanlığı takıma en önce katılan öteki üyeye verir."))
@@ -1267,7 +1267,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review findings ACC-1 and F1: servers before 0.9 bound no match to an account, and the deletion leaves such a
+     * Servers before 0.9 bound no match to an account, and the deletion leaves such a
      * match on the server. The app can not tell which of its matches went to such a server, so the notice is a
      * condition that holds for every match the list holds.
      */
@@ -1279,7 +1279,7 @@ class ScreenStatesTest {
         assertTrue(text(R.string.delete_account_legacy).endsWith("hesabını silmeden önce maçın takım adlarını ve tarihini not al."))
     }
 
-    /** Review finding F1: the card limits what the server shows, keeps and deletes with the account to the matches bound to it. */
+    /** The card limits what the server shows, keeps and deletes with the account to the matches bound to it. */
     @Test fun thePrivacyCardSaysWhatHappensToTheMatchesOfOlderServers() {
         show { ProfileScreen(AppUiState(), "0.9.0", {}, {}, {}, { true }) }
         compose.onNodeWithText(text(R.string.privacy_matches)).performScrollTo().assertIsDisplayed()
@@ -1288,13 +1288,13 @@ class ScreenStatesTest {
         assertTrue(text(R.string.privacy_retention).contains("Sunucu hesabına bağladığı maçların videolarını ve bilgilerini sen maçı ya da hesabını silene kadar saklar."))
         assertTrue(text(R.string.privacy_retention).contains("Sunucu hiçbir hesaba bağlı olmayan maçları Voleybol Ve Veleybol silene ya da bir hesaba bağlayana kadar saklar."))
         assertTrue(text(R.string.privacy_retention).contains("Sen hesabını silince sunucu bu maçları silmez."))
-        // Slice B4 (plan U25): the first sentence names the teams, and the teammates' line says what they see.
+        // Slice B4: the first sentence names the teams, and the teammates' line says what they see.
         assertTrue(text(R.string.privacy_retention).startsWith("Sunucu hesabını, takımlarını ve maçlarını sen silene kadar saklar. "))
         compose.onNodeWithText(text(R.string.privacy_teams)).performScrollTo().assertIsDisplayed()
     }
 
     /**
-     * DOC-1 to DOC-4 and CMP-2 of the B4 review: since B4 the app reads a picture the user picks for a team's logo and
+     * Since B4 the app reads a picture the user picks for a team's logo and
      * sends it with the team's details, the server lists the members by their display names, and every member sees when
      * the others joined. The privacy card and the display name's hint say so, and the local roster's line speaks only of
      * the names typed into a roster on the phone.
@@ -1320,7 +1320,7 @@ class ScreenStatesTest {
         assertTrue(hint, hint.contains("Takım arkadaşların da bu adı görür."))
     }
 
-    /** Review finding F6: the lists show the server's refusal, not the analysis state the phone remembered before it. */
+    /** The lists show the server's refusal, not the analysis state the phone remembered before it. */
     @Test fun aMatchTheServerDoesNotShowSaysSoOnItsCardAndCountsAsNoReport() {
         val reported = match.copy(analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 3), noAccess = true)
         val analyzing = match.copy(localId = "m2", homeTeam = "C Takımı", awayTeam = "D Takımı", noAccess = true,
@@ -1343,7 +1343,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review finding Q3: the server counts idle time only while it runs, so a phone gets a whole day again after the
+     * The server counts idle time only while it runs, so a phone gets a whole day again after the
      * server was off. Every text that names the day says so, and none promises a deletion the server does not make.
      */
     @Test fun theTextsAboutTheDayCountOnlyTheTimeTheServerIsOn() {
@@ -1383,7 +1383,7 @@ class ScreenStatesTest {
     private fun refused(refusal: UploadRefusal?, code: String) =
         UploadProgress(unfinished.localId, failure = UploadFailure.SERVER_REFUSED, serverCode = code, refusal = refusal)
 
-    /** Design 10.7: the phone can only forget such a match. Nothing on the screen offers a call the server would refuse. */
+    /** The phone can only forget such a match. Nothing on the screen offers a call the server would refuse. */
     @Test fun aMatchWithoutAccessOffersOnlyRemovalFromThePhone() {
         var screen by mutableStateOf(0)
         var removals = 0
@@ -1459,7 +1459,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Slice B4 (design 10.8): the one-unfinished-upload rule has its own text. The answer's numbers name the space the
+     * Slice B4: the one-unfinished-upload rule has its own text. The answer's numbers name the space the
      * account holds, not what this video needs, so the text names no size; Yeniden Dene sends the video once the other
      * upload ended.
      */
@@ -1473,7 +1473,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Checker finding P2: the server refuses a new upload at the floor also for the bytes that other unfinished
+     * The server refuses a new upload at the floor also for the bytes that other unfinished
      * uploads still owe, so a video that fits alone can meet the floor. A chunk meets half the floor. The text holds
      * in both states: it names this upload together with the other uploads in progress, if there are any, and says
      * neither that other uploads exist nor that this video alone takes the space.

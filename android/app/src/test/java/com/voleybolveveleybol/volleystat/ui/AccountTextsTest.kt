@@ -26,7 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Every answer of the account routes (docs/API_V1.md section 10, design 10.7) has a Turkish text
+ * Every answer of the account routes (docs/API_V1.md section 10) has a Turkish text
  * that says what the server did. No text shows a server code, and none guesses a cause.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -52,7 +52,7 @@ class AccountTextsTest {
         assertEquals(string(R.string.register_gate), text(AuthProblem.SignupClosed(SignupClosedReason.NO_LINK), action))
         assertEquals(string(R.string.register_gate), text(AuthProblem.SignupClosed(SignupClosedReason.OPEN_MATCH_LINK), action))
         assertEquals(string(R.string.register_code_invalid), text(AuthProblem.SignupCodeInvalid, action))
-        // Slice B4 (F3 of the v5.1 checker): only after health said OPEN does the text offer to leave the field empty.
+        // Slice B4: only after health said OPEN does the text offer to leave the field empty.
         assertEquals(string(R.string.register_code_invalid_open), accountProblemText(AuthProblem.SignupCodeInvalid, action, SignupMode.OPEN).resolve(context))
         assertEquals(string(R.string.register_code_invalid), accountProblemText(AuthProblem.SignupCodeInvalid, action, SignupMode.LINK).resolve(context))
         assertEquals(string(R.string.register_code_invalid), accountProblemText(AuthProblem.SignupCodeInvalid, action, null).resolve(context))
@@ -82,7 +82,7 @@ class AccountTextsTest {
     }
 
     /**
-     * Review finding T2. The server folds case and drops marks before it counts (API_V1 section 10), so
+     * The server folds case and drops marks before it counts (API_V1 section 10), so
      * "AaBbAaBbAaBb" holds four typed characters and is still refused. The text says what the server
      * counted and how, never that the typed password holds fewer than four.
      */
@@ -94,7 +94,7 @@ class AccountTextsTest {
         )
     }
 
-    /** Review finding T3. ".." meets the length and the characters, and the server refuses it: it holds no letter or digit. */
+    /** ".." meets the length and the characters, and the server refuses it: it holds no letter or digit. */
     @Test fun aRefusedDisplayNameNamesEveryRuleOfTheServer() {
         val expected = "Görünen ad 2 ile 40 karakter arasında olmalı ve en az bir harf ya da rakam içermeli. " +
             "Görünen ad harf ve rakamın yanında yalnız boşluk, nokta, kesme işareti ve kısa çizgi taşıyabilir."
@@ -191,7 +191,7 @@ class AccountTextsTest {
     }
 
     /**
-     * Slice B4 (plan D6): the text of 422 NAME_INVALID states exactly the rule the server checks, with the bounds the app
+     * Slice B4: the text of 422 NAME_INVALID states exactly the rule the server checks, with the bounds the app
      * shares with the server (TeamRules, tied to the server by TeamE2eTest). The server takes any other character ("Kuzey
      * Spor & Co." passes), so the text names no character class as the only allowed one.
      */
@@ -215,7 +215,7 @@ class AccountTextsTest {
             string(R.string.seats_raise_or_swap_hint), string(R.string.seats_swap_hint), string(R.string.team_starter_free_hint, 1, 2),
             string(R.string.team_no_access), string(R.string.team_gone), string(R.string.team_captain_only), string(R.string.teams_server_older),
             string(R.string.team_time_invalid),
-            // P7: member management, Çıkarılanlar, the settings and the logo.
+            // Member management, Çıkarılanlar, the settings and the logo.
             string(R.string.transfer_captain_limit, "Ece", 3), string(R.string.jersey_taken, 12), string(R.string.member_remove_body_no_invite),
             string(R.string.team_jersey_body), string(R.string.jersey_empty_hint), string(R.string.logo_invalid), string(R.string.logo_unreadable),
             string(R.string.logo_too_large), string(R.string.team_leave_body), string(R.string.team_delete_body), string(R.string.transfer_body, "Ece"),
@@ -241,7 +241,7 @@ class AccountTextsTest {
             listOf("TEAM", "SEATS", "CAPTAIN", "NOT_FOUND", "STARTER", "SUBSTITUTE", "TOO_MANY", "JERSEY", "LOGO", "WEBP", "TRANSFER").forEach { assertFalse(shown, shown.contains(it)) }
             assertFalse(shown, Regex("%[0-9]").containsMatchIn(shown))
         }
-        // The fixed numbers of the texts are the server's (design 2.3; backend/app/teams.py).
+        // The fixed numbers of the texts are the server's (backend/app/teams.py).
         assertTrue(string(R.string.team_new_seats_body).startsWith("Bir takımda her zaman ${TeamRules.STARTERS} as yeri olur."))
         assertTrue(string(R.string.team_new_seats_body).contains("yedek yeri sayısını ${TeamRules.DEFAULT_SUBSTITUTES} olarak"))
         listOf(R.string.team_new_seats_body, R.string.team_seats_body, R.string.seats_invalid).forEach {
@@ -257,7 +257,7 @@ class AccountTextsTest {
         assertEquals(string(R.string.account_outcome_unknown), teamProblemText(TeamProblem.Failed(500, "INTERNAL")).resolve(context))
         assertEquals(string(R.string.account_outcome_unknown_on_the_way), teamProblemText(TeamProblem.Failed(502, "HTTP_502")).resolve(context))
         assertEquals(string(R.string.account_unexpected_change_signed_in), teamProblemText(TeamProblem.Failed(200, "UNEXPECTED_ANSWER")).resolve(context))
-        // P7's refusals read the server's numbers, and a refusal without its number names none.
+        // These refusals read the server's numbers, and a refusal without its number names none.
         assertEquals(string(R.string.jersey_taken, 12), teamProblemText(TeamProblem.JerseyTaken(12)).resolve(context))
         assertEquals(string(R.string.account_refused), teamProblemText(TeamProblem.JerseyTaken(null)).resolve(context))
         assertEquals(string(R.string.transfer_captain_limit, "Ece", 3), teamProblemText(TeamProblem.Limit(TeamLimitScope.CAPTAIN, 3, "u-2", "Ece")).resolve(context))
@@ -265,14 +265,14 @@ class AccountTextsTest {
         assertEquals(string(R.string.logo_invalid), teamProblemText(TeamProblem.LogoInvalid("small")).resolve(context))
         assertEquals(string(R.string.logo_unreadable), teamProblemText(TeamProblem.LogoUnreadable).resolve(context))
         assertEquals(string(R.string.logo_too_large), teamProblemText(TeamProblem.LogoTooLarge).resolve(context))
-        // The verbatim texts of the design (plan §11.1, §11.2).
+        // The texts whose wording was settled before the screens (res/values/strings.xml).
         assertEquals("%1\$s şu an en az %2\$d takımın kaptanı. Sunucu bir kişiye en çok %2\$d takımın kaptanlığını verir.", context.resources.getString(R.string.transfer_captain_limit))
         assertEquals("Bir üyeyi çıkarınca sunucu bu hesabın takıma yeniden katılmasını engeller. Engeli Çıkarılanlar listesinden kaldırabilirsin.", string(R.string.member_remove_body_no_invite))
         assertEquals("Takım arkadaşların forma numaranı görür.", string(R.string.team_jersey_body))
     }
 
     /**
-     * The third review's B3: account_refused says that the server changed nothing, which the app knows only for a
+     * Account_refused says that the server changed nothing, which the app knows only for a
      * 4xx. After a 5xx, or an answer the app can not read for a call that changes something, the app does not know
      * whether the server made the change, and the text says so.
      */
@@ -284,11 +284,11 @@ class AccountTextsTest {
         val changing = listOf(AccountAction.REGISTER) + signedIn
         (changing + AccountAction.LOGIN).forEach { action ->
             assertEquals("$action, a 500 with the envelope", unknown, text(failure(500, "INTERNAL"), action))
-            // The fourth review's D4: a 5xx without the envelope may come from a gateway on the way, not from the server.
+            // A 5xx without the envelope may come from a gateway on the way, not from the server.
             assertEquals("$action, a 502 without it", onTheWay, text(failure(502, "HTTP_502"), action))
             assertEquals("$action, a 4xx changed nothing", string(R.string.account_refused), text(failure(409, "SOMETHING_NEW"), action))
         }
-        // The registration can go to another server choice; the signed-in calls can not (fourth review, D4).
+        // The registration can go to another server choice; the signed-in calls can not.
         assertEquals(string(R.string.account_unexpected_change), text(AuthProblem.UnexpectedAnswer, AccountAction.REGISTER))
         signedIn.forEach { action ->
             assertEquals("$action, an answer the app can not read", string(R.string.account_unexpected_change_signed_in), text(AuthProblem.UnexpectedAnswer, action))
@@ -304,7 +304,7 @@ class AccountTextsTest {
     }
 
     /**
-     * The third review's B4: the login screen of a phone names an account whose deletion got no answer, to whoever
+     * The login screen of a phone names an account whose deletion got no answer, to whoever
      * holds the phone. The hint of the register form promises only what holds: the app shows the username on the
      * phones the user logged in on, and the server sends it to no other user.
      */
@@ -321,7 +321,7 @@ class AccountTextsTest {
     /**
      * The note about a new password edited while the change waited names who sent the change and that the server saved
      * the password (turkce-insansi-metin: every sentence names its actor). It names the sending, not a tap of Şifreyi
-     * Değiştir: the keyboard's Done key sends the change as well (fourth review, D3).
+     * Değiştir: the keyboard's Done key sends the change as well.
      */
     @Test fun theNoteAboutAnEditedNewPasswordNamesTheSendingAndThatTheServerSavedThePassword() {
         val button = string(R.string.action_change_password)
@@ -333,7 +333,7 @@ class AccountTextsTest {
     }
 
     /**
-     * The fourth review's D4 (the reader's probe): a 502 without the API's envelope comes from something on the way (a
+     * A 502 without the API's envelope comes from something on the way (a
      * gateway), not from the API. The text does not say that the server reported an error.
      */
     @Test fun aGatewayErrorWithoutTheEnvelopeIsNotWordedAsTheServersOwnReport() {
@@ -349,7 +349,7 @@ class AccountTextsTest {
     }
 
     /**
-     * The fourth review's D4 (the reader's probe): the app keeps the server choice locked while a session is open, so an
+     * The app keeps the server choice locked while a session is open, so an
      * unreadable answer to a signed-in call gives no advice about the server choice. Login and registration keep it.
      */
     @Test fun anUnreadableAnswerToASignedInCallGivesNoAdviceTheUserCanNotFollow() {
@@ -369,7 +369,7 @@ class AccountTextsTest {
         }
     }
 
-    /** The fourth review's D1: the note of a password change whose screen was left and whose outcome is open. */
+    /** The note of a password change whose screen was left and whose outcome is open. */
     @Test fun theNoteAboutALeftPasswordChangeSaysThatTheAppDoesNotKnowAndNamesTheOldPassword() {
         val note = string(R.string.password_left_outcome_unknown)
         assertTrue(note, note.startsWith("Şifre değiştirme ekranından sunucunun yanıtı gelmeden çıktın."))
@@ -379,7 +379,7 @@ class AccountTextsTest {
     }
 
     /**
-     * The fifth check's P3: the profile shows the note only when no confirmation the app could read came (no answer, a 5xx, an
+     * The profile shows the note only when no confirmation the app could read came (no answer, a 5xx, an
      * answer the app can not read), and a screen that stays and gets the same answer hands nothing over either. The note names
      * the missing confirmation as the reason the password manager got nothing, not the leaving of the screen. After an answer
      * the app could not read, that answer may have been the server's confirmation: the note does not say that none came.
@@ -398,7 +398,7 @@ class AccountTextsTest {
     }
 
     /**
-     * The fifth check's P2: the offer of Telefondan Sil stands after every state that leaves the mark: no answer, a 5xx, an
+     * The offer of Telefondan Sil stands after every state that leaves the mark: no answer, a 5xx, an
      * answer the app can not read, a process that ended while the deletion was on its way. After a 5xx the form said a moment
      * before that the server reported an error, so the offer never says that no answer came. It says what the app does not know.
      */
@@ -419,7 +419,7 @@ class AccountTextsTest {
     }
 
     /**
-     * The eighth checker's S2: an answer the app can not read may come from something other than the server (a 3xx, a 4xx
+     * An answer the app can not read may come from something other than the server (a 3xx, a 4xx
      * without the API's envelope, a gateway's Bearer 401 to a request without a session, a 2xx HTML page, an empty 2xx). The
      * app can not know who sent it, so no text names the server as its sender. Each text opens with the answer that came to
      * the request. The rally list and the report fail the same way when a 2xx comes that the app can not read as the list or

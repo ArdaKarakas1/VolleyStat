@@ -52,15 +52,15 @@ class ApiException(
      * marks the username, and the next try looks for the account with a login. Only a 5xx other than
      * SERVER_BUSY and 511, and a 2xx with a JSON Content-Type that the app can not read (UNEXPECTED_ANSWER),
      * mark; no answer to a request that left the phone marks too (AppViewModel.register). A 4xx comes before
-     * the server changes anything, and SERVER_BUSY before it counts or writes anything (third review, B3). A 4xx
-     * without the API's envelope marks none, nor does a 3xx (seventh checker, R1), nor a 4xx or a 3xx whose
-     * envelope names UNEXPECTED_ANSWER (eighth checker, S1). The API answers a registration with JSON or a 5xx,
+     * the server changes anything, and SERVER_BUSY before it counts or writes anything. A 4xx
+     * without the API's envelope marks none, nor does a 3xx, nor a 4xx or a 3xx whose
+     * envelope names UNEXPECTED_ANSWER. The API answers a registration with JSON or a 5xx,
      * never with a 3xx, RFC 6585's 511 Network Authentication Required or a 2xx of another Content-Type: such
-     * an answer most likely comes from a gateway or a captive portal that never passed the request on
-     * (eighth checker, S3), and the mark would send a login with the typed password to the account that holds
+     * an answer most likely comes from a gateway or a captive portal that never passed the request
+     * on, and the mark would send a login with the typed password to the account that holds
      * the username. The changes of the user's own account read the wider [outcomeUnknownAfter], which leaves
      * the outcome open after all of these answers. HTTP has no status of 600 or above and the API never sends
-     * one, so such a status marks nothing either (ninth checker).
+     * one, so such a status marks nothing either.
      */
     val leavesOutcomeUnknown: Boolean
         get() = (status in 500..599 && status != 511 && code != "SERVER_BUSY") || (status in 200..299 && code == "UNEXPECTED_ANSWER" && namesJson(contentType))
@@ -72,7 +72,7 @@ private fun namesJson(contentType: String?): Boolean = contentType?.substringBef
 /**
  * The request never left the phone: the app could not open a connection to the server's address (the
  * connection was refused, the name did not resolve, no route led there, or no connection came within the
- * wait). Nothing of the request reached the server, so the server can not have acted on it (fourth review, D2).
+ * wait). Nothing of the request reached the server, so the server can not have acted on it.
  */
 class RequestNotSent(cause: IOException) : IOException("The request never left the phone", cause)
 
@@ -124,7 +124,7 @@ class ApiClient(
      * How long the app waits for the answer to a correction, and for the list and the cards it
      * reads right after one. The screen that sent the correction keeps the user until all three
      * are there, so the wait is short: the server applies a correction in one small transaction.
-     * The writes to a team wait as long, because their screens keep the user as well (RE-1).
+     * The writes to a team wait as long, because their screens keep the user as well.
      */
     val correctionTimeoutMs: Int = CORRECTION_TIMEOUT_MS,
     private val token: String? = null,
@@ -134,7 +134,7 @@ class ApiClient(
         const val CORRECTION_TIMEOUT_MS = 15_000
         /** How much longer than the server's own wait the app waits for the answer to a poll. */
         const val POLL_MARGIN_MS = 3_000
-        /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB (design 4.2). */
+        /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB. */
         const val LOGO_READ_LIMIT = 64 * 1024
     }
 
@@ -154,7 +154,7 @@ class ApiClient(
         return readable(received) { parseSignedIn(request("POST", "/auth/register", body.toString().toByteArray(), received = received)) }
     }
 
-    /** Opens a session. [deviceToken] is the token this phone got at an earlier login of [username], if any (design 3.2). */
+    /** Opens a session. [deviceToken] is the token this phone got at an earlier login of [username], if any. */
     fun login(username: String, password: String, deviceToken: String?): SignedIn {
         val body = JSONObject().put("username", username).put("password", password).putOpt("deviceToken", deviceToken)
         return readable { parseSignedIn(request("POST", "/auth/login", body.toString().toByteArray())) }
@@ -207,7 +207,7 @@ class ApiClient(
     }
 
     // ----- Teams (docs/API_V1.md, section 10, Takımlar; slice B4) -----
-    // A team id is chosen by the phone, so a creation whose answer was lost is repeated with the same id (design 9.6).
+    // A team id is chosen by the phone, so a creation whose answer was lost is repeated with the same id.
     // Every write but joins-seen keeps the user on its screen, so it waits only [correctionTimeoutMs] for the answer.
 
     /** The teams of the signed-in account, in the order it joined them. */
@@ -284,7 +284,7 @@ class ApiClient(
     fun transferCaptain(teamId: String, userId: String): TeamInfo =
         readable { parseTeamInfo(request("POST", "/teams/$teamId/captain", JSONObject().put("userId", userId).toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
 
-    /** Sends the logo's two lossy WebP files (captain, design 4.2) and reads the logo's new version. */
+    /** Sends the logo's two lossy WebP files (captain) and reads the logo's new version. */
     fun putLogo(teamId: String, large: ByteArray, small: ByteArray): Int {
         val encoder = Base64.getEncoder()
         val body = JSONObject().put("large", encoder.encodeToString(large)).put("small", encoder.encodeToString(small))
@@ -727,7 +727,7 @@ class ApiClient(
                 connection.setFixedLengthStreamingMode(length)
             }
             // The connection is opened on its own, before any of the body goes: a failure here (refused, no such
-            // name, no route, no connection within the wait) means that the request never left the phone (D2).
+            // name, no route, no connection within the wait) means that the request never left the phone.
             try {
                 connection.connect()
             } catch (error: IOException) {
@@ -769,7 +769,7 @@ class ApiClient(
  * with LOGIN_FAILED, and a request that [carriedSession] gets 401 only with AUTH_REQUIRED, which ends
  * that session. A request without a session to any other route has no session to end, and the API
  * never answers a registration with a 401: a Bearer 401 there comes from something on the way and stays
- * unread (seventh checker, R3), as anything else does.
+ * unread, as anything else does.
  */
 private fun unreadable401(status: Int, path: String, carriedSession: Boolean, connection: HttpURLConnection): String? {
     if (status != 401) return null

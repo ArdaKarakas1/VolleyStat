@@ -3,7 +3,7 @@ package com.voleybolveveleybol.volleystat.data
 import org.json.JSONException
 import java.io.IOException
 
-/** Whose failed attempts the server counted, from `details.scope` of a 429 (design 3.6). Each scope has its own text. */
+/** Whose failed attempts the server counted, from `details.scope` of a 429. Each scope has its own text. */
 enum class AttemptScope {
     /** This username, on phones that never logged in with it. */
     USER,
@@ -22,12 +22,12 @@ enum class AttemptScope {
 /** The rule a refused password broke, from `details.reason` of PASSWORD_REJECTED. */
 enum class PasswordRule { TOO_SHORT, TOO_LONG, CONTAINS_USERNAME, REPETITIVE, COMMON, UNKNOWN }
 
-/** Why the sign-up gate stayed closed, from `details.reason` of SIGNUP_CLOSED (design 3.3). */
+/** Why the sign-up gate stayed closed, from `details.reason` of SIGNUP_CLOSED. */
 enum class SignupClosedReason { NO_LINK, OPEN_MATCH_LINK }
 
 /**
  * What went wrong with an account call, one case per answer the screens word differently
- * (docs/API_V1.md section 10, design 10.7). The screens map each case to its Turkish text.
+ * (docs/API_V1.md section 10). The screens map each case to its Turkish text.
  */
 sealed interface AuthProblem {
     /**
@@ -39,7 +39,7 @@ sealed interface AuthProblem {
     data object UnexpectedAnswer : AuthProblem
     /**
      * A login or a registration came back from another address than the one the app talks to now. The
-     * app opened no session with it (second review, R2-B); the server choice waits while a call is on
+     * app opened no session with it; the server choice waits while a call is on
      * its way, so only a change of the address itself leads here.
      */
     data object ServerChanged : AuthProblem
@@ -68,10 +68,9 @@ sealed interface AuthProblem {
     /**
      * A 5xx other than SERVER_BUSY, with the API's envelope or without it: the server, or something on
      * the way to it, failed while it had the request. The server may have made the change before it
-     * failed, so the app does not know what changed (third review, B3). [withEnvelope] is true when the
+     * failed, so the app does not know what changed. [withEnvelope] is true when the
      * answer carries the API's own error envelope: then the server itself reported the error. Without it
-     * the answer may come from a gateway on the way, and the text does not name the server as its sender
-     * (fourth review, D4).
+     * the answer may come from a gateway on the way, and the text does not name the server as its sender.
      */
     data class ServerFailed(val status: Int, val withEnvelope: Boolean = false) : AuthProblem
 
@@ -109,8 +108,8 @@ sealed interface AuthProblem {
                 "UNEXPECTED_ANSWER" -> UnexpectedAnswer
                 else -> when {
                     // The server, or something on the way to it, failed while it had the request: it may have made the change.
-                    // Only the API's own envelope says that the server itself reported it (fourth review, D4). The API never
-                    // sends a 511 (a captive portal's status), so an envelope on one does not say that either (ninth checker).
+                    // Only the API's own envelope says that the server itself reported it. The API never
+                    // sends a 511 (a captive portal's status), so an envelope on one does not say that either.
                     error.status in 500..599 -> ServerFailed(error.status, withEnvelope = !error.code.startsWith("HTTP_") && error.status != 511)
                     // No envelope, or an envelope with a status this API never sends with one (a 3xx, or 600 and above):
                     // not this API's refusal.
@@ -128,13 +127,13 @@ sealed interface AuthProblem {
 /**
  * Whether [error], the failure that ended a change of the user's own account, leaves open whether the
  * server made the change: the request went out and no answer came, a 5xx other than SERVER_BUSY came, or
- * an answer the app can not read (third review, B3). A 3xx is such an answer, and so is a 4xx without the
+ * an answer the app can not read. A 3xx is such an answer, and so is a 4xx without the
  * API's envelope: a gateway on the way may have sent it, and the app can not tell whether the server got
- * the request (sixth checker, Q2). A 401 that names the Bearer scheme reads as AUTH_REQUIRED for a request
+ * the request. A 401 that names the Bearer scheme reads as AUTH_REQUIRED for a request
  * that carried the session, and is not one of them. The registration keeps the narrower
  * [ApiException.leavesOutcomeUnknown], which leaves out the 3xx, the 4xx, the 511 and a 2xx that is not
- * JSON: its mark sends a login to the account that holds the username (seventh checker, R1; eighth
- * checker, S1 and S3). A request that never left the phone leaves nothing open (fourth review, D2), nor does
+ * JSON: its mark sends a login to the account that holds the
+ * username. A request that never left the phone leaves nothing open, nor does
  * an answer from another address, whose session the app closed again.
  */
 fun outcomeUnknownAfter(error: Throwable): Boolean = when (error) {
