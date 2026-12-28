@@ -2,7 +2,7 @@
 
 Bu paket VolleyStat'ın mock olmayan ilk analiz bileşenini ve o bileşeni ölçecek araçları içerir. Paket iki ralli bulucu sunar. Varsayılan bulucu hareket enerjisine dayanan bir sezgisel algoritmadır (baseline). İkinci bulucu arka çizginin arkasında sabit duran bir kamera için yazılmış bir deneydir. İki bulucu da elle yazılmış kurallardan oluşur ve eğitilmiş bir model içermez.
 
-Geliştirici varsayılan bulucuyu iki çekim biçiminde ölçtü. Bulucu iki eski televizyon videosunda (dönen yan kamera, kesmeler, tekrarlar) 141 rallinin 6'sını buldu. Arka çizginin arkasında sabit duran bir kameranın çektiği tek maçta hiçbir ralli önermedi. Deneysel bulucu o maçın kapalı tutulan iki setinde görüntü ve sesle 87 rallinin 76'sını buldu ve 88 öneri verdi.
+Geliştirici varsayılan bulucuyu iki çekim biçiminde ölçtü. Bulucu iki eski televizyon videosunda (dönen yan kamera, kesmeler, tekrarlar) 141 rallinin 6'sını buldu. Arka çizginin arkasında sabit duran bir kameranın çektiği tek maçta hiçbir ralli önermedi. Deneysel bulucunun 0.1 sürümü o maçın kapalı tutulan iki setinde görüntü ve sesle 87 rallinin 76'sını buldu ve 88 öneri verdi. Paketteki 0.2 sürümü kötü çekilmiş kopyalarda çok daha fazla ralli buldu, ama temiz bir testten geçmedi.
 
 Bütün etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Tek bir maç başka bir salon hakkında bilgi vermez. Kimse iki bulucuyu da ürünün kendi çektiği bir videoda ölçmedi. "Doğruluk durumu" bölümü sonuçları ve sınırlarını anlatır.
 
@@ -72,7 +72,8 @@ Sentetik testler yalnızca tesisatın çalıştığını kanıtlar. Testler şun
 - Segmenter zaman damgası boşluğunu durgun düzey saymaz ve aralıkları videonun ilk karesinden sayar.
 - Segmenter tamamen durağan bir dinlenme görüntüsünü durgun düzey sayar ve tek tek gelen kopya kareleri ikinci bir düzey saymaz.
 - Segmenter ilerlemeyi gerçek kare sayısıyla bildirir, `ffmpeg` sürecini her durumda kapatır ve videoyu belleğe yığmaz.
-- Deneysel bulucu çizilmiş salonda dondurulmuş 0.1 sürümünün önerilerini milisaniyesine kadar verir ve eksik girdide ya da bozuk dosyada açık bir hatayla durur.
+- Deneysel bulucu çizilmiş salonda dondurulmuş 0.2 sürümünün önerilerini milisaniyesine kadar verir ve eksik girdide ya da bozuk dosyada açık bir hatayla durur.
+- Deneysel bulucu çizilmiş salonun sallanan, titreyen ve grenli kopyalarında aynı rallileri bulur. Bulucu dönen kamerayı, kesmeyi, çok grenli görüntüyü ve üstte boş yer bırakmayan kadrajı kendi durum koduyla reddeder.
 - Metrik, uyum, resmi sonuç, Data Volley, etiket ve küme araçları kendi kurallarını uygular.
 
 Testler algoritmanın gerçek bir voleybol maçında ralli bulduğunu göstermez. Sentetik kliplerden çıkan sayılar gerçek maç hakkında bilgi taşımaz.
@@ -111,30 +112,33 @@ Etiketler, videoların adresleri ve aynı sayıları veren komutlar `measurement
 
 ### İkinci ölçüm: sabit kameralı bir maç
 
-Geliştirici 23 ve 24 Aralık 2026'da iki bulucuyu arka çizginin arkasında sabit duran bir kameranın çektiği bir maçta ölçtü. Video archive.org'dan gelir, 115 dakika sürer ve dört seti gösterir. Yapay zekâ 175 rallinin etiketini yazdı ve hiçbir insan onları doğrulamadı. Geliştirici deneysel bulucuyu 1. ve 2. setle (88 ralli) kurdu, dondurdu ve 3. ve 4. sette (87 ralli) bir kez denedi.
+Geliştirici 23 ve 24 Aralık 2026'da iki bulucuyu arka çizginin arkasında sabit duran bir kameranın çektiği bir maçta ölçtü. Video archive.org'dan gelir, 115 dakika sürer ve dört seti gösterir. Yapay zekâ 175 rallinin etiketini yazdı ve hiçbir insan onları doğrulamadı. Geliştirici deneysel bulucunun 0.1 sürümünü 1. ve 2. setle (88 ralli) kurdu, dondurdu ve 3. ve 4. sette (87 ralli) bir kez denedi. 28 Aralık 2026'da sürüm 0.2'yi yine 1. ve 2. setle ve o bölümün bozulmuş kopyalarıyla kurdu, dondurdu ve aynı 87 rallide çalıştırdı.
 
 | Bulucu | Girdi | Kapalı setler (87 ralli): bulunan | Öneri | F1 |
 |---|---|---|---|---|
 | `ball-in-the-air` 0.1 (deney) | görüntü ve ses | 76 | 88 | 0,869 |
 | `ball-in-the-air` 0.1 (deney) | yalnız görüntü | 60 | 83 | 0,706 |
 | `ball-in-the-air` 0.1 (deney) | yalnız ses | 48 | 88 | 0,549 |
+| `ball-in-the-air` 0.2 (deney, temiz test değil) | görüntü ve ses | 76 | 87 | 0,874 |
+| `ball-in-the-air` 0.2 (deney, temiz test değil) | yalnız görüntü | 66 | 89 | 0,750 |
+| `ball-in-the-air` 0.2 (deney, temiz test değil) | yalnız ses | 44 | 86 | 0,509 |
 | `motion-baseline` 0.2 (varsayılan) | görüntü | 0 | 0 | yok, bulucu öneri vermedi |
 
 Ölçüm televizyon maçlarındaki kuralı kullanır: Başlangıç ve bitiş ayrı ayrı en çok 1 saniye kayabilir. Bu tablonun sınırları şunlardır:
 
-- **Tek maç:** Salon, kamera, hakem ve takımlar dört sette de aynıdır. Deneysel bulucu geliştirme setlerinde 88 rallinin 86'sını, aynı maçın kapalı setlerinde 87 rallinin 76'sını buldu. Başka bir salonda kayıp daha büyük olabilir.
-- **Kullanılmış test:** 3. ve 4. set artık temiz bir test kümesi olmaz. Bulucuda bundan sonra yapılan her değişikliğin temiz sayısı ikinci bir maç ister.
-- **Bulucuyu bozan koşullar:** Aynı videonun bozulmuş kopyalarında (sallanan kamera, karanlık ve grenli görüntü, titreyen parlaklık, sessiz ses kaydı) bulucu daha az ralli buldu. Sallanan kamerada 87 rallinin 43'ünü, karanlık ve grenli kopyada 48'ini buldu. Sürüm 0.1 bu koşulları fark etmez ve yine `OK` durumuyla biter.
-- **Uygun olmayan video:** Bulucu televizyon maçlarında görüntü ve sesle 141 rallinin 2'sini buldu ve yine `OK` durumuyla bitti.
+- **Tek maç:** Salon, kamera, hakem ve takımlar dört sette de aynıdır. Sürüm 0.1 geliştirme setlerinde 88 rallinin 86'sını, aynı maçın kapalı setlerinde 87 rallinin 76'sını buldu. Başka bir salonda kayıp daha büyük olabilir.
+- **Sürüm 0.2'nin temiz sayısı yok:** Geliştirici sürüm 0.2'yi yazmadan önce sürüm 0.1'in 3. ve 4. setteki yanlışlarını okudu. Sürüm 0.2'nin o setlerdeki sayıları bu yüzden bir test sonucu olmaz. Temiz bir sayı ikinci bir maç ister.
+- **Kötü çekilmiş kopyalar:** Geliştirici aynı maçın görüntüsünü ve sesini bozdu ve iki sürümü bu kopyalarda da çalıştırdı. 3. ve 4. sette görüntü ve sesle bulunan ralli sallanan kamerada 43'ten 79'a, karanlık ve grenli görüntüde 48'den 77'ye, titreyen parlaklıkta 62'den 77'ye, sessiz ses kaydında 55'ten 66'ya çıktı. Değişmeyen kopyada iki sürüm neredeyse aynı sayıda ralli buldu (76 ve 77) ve sürüm 0.2 set aralarında beş fazla öneri verdi.
+- **Uygun olmayan video:** Sürüm 0.1 televizyon maçlarında görüntü ve sesle 141 rallinin 2'sini buldu ve yine `OK` durumuyla bitti. Sürüm 0.2 iki televizyon maçını da `CAMERA_MOVES` durumuyla reddeder. Geliştirici ret sınırlarını bu iki videoya da bakarak seçti, bu yüzden bu ret bir ölçüm sayılmaz.
 - **Ses:** Uygulamanın kendi kamerası bugün ses kaydetmez (ADR-0108). O videolar için yalnız görüntü satırı geçerlidir.
 
-G0–G8 kapıları `NOT_MEASURED` kalır. 0,869 sayısı G2 kapısının 0,90 hedefinin de altındadır. Bulucu tek bir maçta ölçüldü ve kendisine uygun olmayan videoyu fark etmiyor. Bu yüzden `segment` varsayılan komut olarak kalır ve sunucu deneysel bulucuyu kullanmaz.
+G0–G8 kapıları `NOT_MEASURED` kalır. Sürüm 0.1'in temiz sayısı (0,869) G2 kapısının 0,90 hedefinin altındadır. Geliştirici iki sürümü de tek bir maçta ölçtü. Bu yüzden `segment` varsayılan komut olarak kalır ve sunucu deneysel bulucuyu kullanmaz.
 
 Etiketler, videonun adresi, bozulmuş kopyaların tablosu ve aynı sayıları veren komutlar `measurements/fixed_camera_1/README.md` dosyasındadır.
 
 ### Parametreler
 
-Varsayılan bulucunun parametreleri mühendislik tahminidir ve hiçbiri bir maç videosundan gelmez. Yukarıdaki ayar denemesi bu değerleri değiştirmedi. Deneysel bulucunun 80 ayarını geliştirici sabit kameralı maçın 1. ve 2. setine bakarak seçti (`volleystat_ml/fixed_camera/settings.py`).
+Varsayılan bulucunun parametreleri mühendislik tahminidir ve hiçbiri bir maç videosundan gelmez. Yukarıdaki ayar denemesi bu değerleri değiştirmedi. Deneysel bulucunun 95 ayarını geliştirici sabit kameralı maçın 1. ve 2. setine ve o bölümün bozulmuş kopyalarına bakarak seçti (`volleystat_ml/fixed_camera/settings.py`). Ret sınırlarını seçerken iki televizyon maçına da baktı.
 
 İki bulucu da `BASELINE` türünü taşır. `MODEL` türü ölçümü kayıtlı, eğitilmiş bir model ister.
 
@@ -215,18 +219,57 @@ Parametrelerin hepsi `SegmenterParams` veri sınıfında durur ve komut satırı
 python -m volleystat_ml segment-fixed-camera mac.mp4 --video-id V001 --out V001.fixed.json
 ```
 
-Bu komut bir deneydir. Komut arka çizginin arkasında sabit duran, oyuncuların üstünde boş yer gösteren ve kesme içermeyen bir video için yazıldı. Komut uygun olmayan bir videoyu fark etmez ve o videoda da öneri yazabilir. Kullanıcı her öneriyi kendisi denetler.
+Bu komut bir deneydir. Komut arka çizginin arkasında sabit duran, oyuncuların üstünde boş yer gösteren ve kesme içermeyen bir video için yazıldı. Komut uygun olmadığını fark ettiği videoda öneri yazmaz ve nedeni `status` alanında söyler. Kullanıcı her öneriyi kendisi denetler.
 
-Bulucu oyuncuların başının üstünde uçan topu, servisten önce duran ve servisle hareketlenen oyuncuları, hakemin düdüğünü ve vuruş seslerini arar. Bulucu bu işaretlerden en çok puan toplayan ralli dizisini seçer. Bulucu sahayı ve skoru tanımaz, kazanan önermez ve güven değeri üretmez.
+Bulucu oyuncuların başının üstünde uçan topu, servisten önce duran ve servisle hareketlenen oyuncuları, hakemin düdüğünü ve vuruş seslerini arar. Bulucu bu işaretlerden en çok puan toplayan ralli dizisini seçer. İşaretleri aramadan önce kameranın küçük hareketini ve ışığın değişimini görüntüden çıkarır. Topu o kaydın kendi grenine göre, düdüğü de çevresindeki beş dakikanın ses düzeyine göre ayırır. Sesin sustuğu yerde yalnız görüntüyü kullanır. Bulucu sahayı ve skoru tanımaz, kazanan önermez ve güven değeri üretmez.
 
 | Seçenek | Varsayılan | Görev |
 |---|---|---|
 | `--inputs` | `auto` | Komut videodan neyi kullanacağını bu değerden okur. `auto` videoda ne varsa onu kullanır. `both` görüntü ve sesi, `picture` yalnız görüntüyü, `sound` yalnız sesi kullanır. İstenen girdi videoda yoksa komut `2` koduyla çıkar. |
 | `--video-id`, `--out`, `--quiet` | | Bu seçenekler `segment` komutundaki gibi çalışır. |
 
-Komut `segment` çıktısının biçimini yazar, bu yüzden `evaluate`, `check-result` ve `check-scout` komutları iki çıktıyı da okur. Çıktı `energy` alanını taşımaz ve şu alanları ekler: `experiment` (çıktının bir deneyden geldiğini söyleyen cümle), `inputs` (bulucunun kullandığı girdiler) ve `evidence` (görüntünün gren düzeyi, bulunan uçuş ve düdük sayısı). `evidence` sayıları kötü bir sonucun nedenini arayan kişiye yardım eder ve güven puanı olmaz. Örneğin ses kaydı sessizse `whistles` 0 olur. `status` alanı `OK`, `NO_RALLY` (bulucu bütün videoya baktı ve öneri çıkaramadı) ya da `TOO_SHORT` değerini alır.
+Komut `segment` çıktısının biçimini yazar, bu yüzden `evaluate`, `check-result` ve `check-scout` komutları iki çıktıyı da okur. Çıktı `energy` alanını taşımaz ve şu alanları ekler: `experiment` (çıktının bir deneyden geldiğini söyleyen cümle), `inputs` (bulucunun kullandığı girdiler), `reasons` (sonucu zayıflatan durumların kodları) ve `evidence` (aşağıda).
 
-Ayarlar komut satırından değişmez. Bir ayar değişirse sürüm numarası da değişir, çünkü ölçülen tek sürüm 0.1'dir. Ses görüntüden önce başlıyorsa sürüm 0.1 aradaki farkı düzeltmez. Telefonun döndürme bilgisiyle kaydettiği dikey bir videoyu da yanlış orana sıkıştırır.
+`status` alanı şu değerlerden birini alır:
+
+| `status` | Anlam |
+|---|---|
+| `OK` | Bulucu en az bir ralli önerdi. |
+| `NO_RALLY` | Bulucu bütün videoya baktı ve öneri çıkaramadı. |
+| `TOO_SHORT` | Video iki ralliye yetmeyecek kadar kısa. |
+| `CAMERA_MOVES` | Kamera videonun dörtte birinden uzun bir sürede döner ya da yakınlaşır ya da yayın sahneyi keser. |
+| `NO_ROOM_ABOVE_PLAYERS` | Oyuncuların üstünde kalan boş yer karenin dörtte birinden az. |
+| `PICTURE_TOO_GRAINY` | Gren topu örtecek kadar güçlü. |
+
+Son üç durumda komut hiçbir ralli yazmaz, çünkü bulucunun o videodaki önerileri rastlantı olur.
+
+`reasons` listesi uygulamanın cümleye çevirebileceği kodlar taşır ve sorun yoksa boş kalır:
+
+| Kod | Anlam |
+|---|---|
+| `CAMERA_SWAYS` | Kamera kaydın büyük bölümünde sallanır. |
+| `GRAINY_PICTURE` | Görüntü belirgin biçimde grenlidir. |
+| `NO_SOUND` | Videoda ses yok ya da ses kaydı bütünüyle sessiz. Bulucu yalnız görüntüyü kullandı. |
+| `PART_WITHOUT_SOUND` | Kaydın yüzde 5'inden uzun bir bölümünde ses yok. |
+| `NO_WHISTLE` | Ses var, ama kaydın yarısından uzun bir bölümünde hakemin düdüğü duyulmuyor. |
+
+`evidence` alanı kötü bir sonucun nedenini arayan kişiye yardım eder ve güven puanı olmaz:
+
+| Alan | Anlam |
+|---|---|
+| `pictureGrain` | Hareketsiz bir pikselin kareden kareye olağan değişimi, gri düzey olarak |
+| `cameraMovingShare` | Kameranın döndüğü, yakınlaştığı ya da sahnenin kesildiği sürenin payı |
+| `cameraSway` | Görüntünün iki saniye içindeki olağan kayması, kısa kenarın payı olarak |
+| `freeShare` | Karenin oyuncuların üstünde kalan boş payı |
+| `flights` | Bulucunun izlediği uçuşların sayısı |
+| `soundShare` | Kaydın kullanılabilir ses taşıyan payı |
+| `whistles` | Tutulan yüksek seslerin sayısı. Bir bölümü insan sesidir. |
+
+Bulucunun kullanmadığı girdiden gelen alanlar `null` olur.
+
+Aralıklar `segment` komutundaki gibi videonun ilk karesinden sayılır. Ses görüntüden önce başlıyorsa bulucu aradaki sesi atar. Dik tutulan ya da döndürme bilgisi taşıyan bir videoyu oynatıcının gösterdiği biçimde okur. Kimse bulucuyu gerçek bir dikey maç videosunda denemedi.
+
+Ayarlar komut satırından değişmez. Bir ayar değişirse sürüm numarası da değişir, çünkü bu belgedeki sayılar 0.1 ve 0.2 sürümlerinin ayarlarına aittir.
 
 ### evaluate
 

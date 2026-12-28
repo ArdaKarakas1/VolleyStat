@@ -669,6 +669,7 @@ def test_the_help_says_what_the_command_is_for(capsys):
     help_text = " ".join(run(capsys, "segment-fixed-camera", "--help")[1].split())
     assert "EXPERIMENT." in help_text and "camera stands still behind the end line" in help_text
     assert "measured on one match only" in help_text and "'segment' stays the default finder" in help_text
+    assert "refuses a video whose camera pans, zooms or cuts" in help_text
 
 
 def test_the_package_that_gets_installed_holds_the_finder():

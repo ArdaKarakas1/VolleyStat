@@ -142,9 +142,9 @@ def _parser() -> argparse.ArgumentParser:
         help="EXPERIMENT for a camera that stands still behind the end line: propose rally intervals from the ball "
              "above the players and the whistle",
         description="EXPERIMENT. Proposes rally intervals for a video whose camera stands still behind the end line, "
-                    "with free space above the players. It was measured on one match only, and it does not notice a "
-                    "video that does not suit it. 'segment' stays the default finder. The output has the form that "
-                    "'segment' writes.")
+                    "with free space above the players. It was measured on one match only. It refuses a video whose "
+                    "camera pans, zooms or cuts, that is too grainy or that shows no room above the players. "
+                    "'segment' stays the default finder. The output has the form that 'segment' writes.")
     fixed.add_argument("video", type=Path)
     fixed.add_argument("--video-id", help="identifier written to the output (default: the file name without suffix)")
     fixed.add_argument("--out", type=Path, help="write the JSON result here instead of standard output")
