@@ -1,12 +1,15 @@
 """The writer lock and the write transactions of the connector (app/writerlock.py, app/db.py)."""
+import ast
 import asyncio
 import logging
+import re
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from contextlib import closing
+from pathlib import Path
 
 import anyio
 import anyio.to_thread
@@ -682,3 +685,12 @@ def test_the_migrated_storage_opens_through_the_connector(storage):
                        (new_id(), new_id(), "MEMBER", "STARTER", "2026-11-17T12:00:00Z"))
     with connect() as db:
         assert db.execute("SELECT COUNT(*) AS teams FROM teams").fetchone()["teams"] == 0
+
+
+def test_no_statement_numbers_its_placeholders():
+    """Python 3.12.3 takes "?1" for a named placeholder. With a tuple it warns on every use, and says that Python 3.14
+    raises an error. A plain "?" or a name with a dictionary means the same to every Python."""
+    numbered = [f"{file.name}:{node.lineno}" for file in sorted(Path(database.__file__).parent.rglob("*.py"))
+                for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.search(r"\?\d", node.value)]
+    assert numbered == []

@@ -1,5 +1,5 @@
 """Teams: creation, reading, settings, the tag and the creation limits (docs/API_V1.md, section 10, Takımlar;
-design v5.1 sections 3.6, 4.1, 4.4 and 9.3; ADR-0120).
+ADR-0120).
 
 The members a test needs are seeded straight into SQLite (tests.helpers.seed_member). How people join, and what that
 does to a team, stands in test_join_teams.py. Every team name and username below is made up by the tests.
@@ -40,7 +40,7 @@ def captaincies(storage, username=OWNER):
 # --- creating a team --------------------------------------------------------------------------------
 
 def test_any_account_creates_a_team_without_a_code(storage, monkeypatch):
-    # v5 (R6): no captain code and no team setting; an account of every way of opening creates a team.
+    # There is no captain's code and no team setting: an account of every way of opening creates a team.
     monkeypatch.delenv("VOLLEYSTAT_SIGNUP", raising=False)
     monkeypatch.setattr(accounts, "SCRYPT_N", 2 ** 10)
     with serve(storage, None) as client:
@@ -354,7 +354,7 @@ def test_two_creations_at_once_at_the_daily_limit_open_one_team(client, storage,
 
 
 def test_the_daily_count_starts_again_when_the_server_restarts(storage):
-    # The count lives in the memory of the server (design 3.6, C21). The limits that bound what stays on the
+    # The count lives in the memory of the server. The limits that bound what stays on the
     # server (20 memberships and 3 captaincies) are read from the database and hold across a restart.
     with serve(storage, None) as client:
         created = [create_team(client, name=f"Takım {index + 1}") for index in range(3)]
@@ -505,7 +505,7 @@ def test_one_captain_per_team_holds_in_the_schema(client, storage):
     assert rows(storage, "SELECT role FROM memberships WHERE team_id=?", team["id"]) == [{"role": "CAPTAIN"}]
 
 
-# --- the limiter's reservation rule (design 3.6; B6a's signup:src uses it too) -----------------------------
+# --- the limiter's reservation rule --------------------------------------------------------------------------
 
 def test_a_limiter_reservation_counts_places_and_gives_back_a_released_one():
     limiter = accounts.Limiter()

@@ -118,7 +118,7 @@ def test_the_schema_refuses_another_starter_count(client, storage):
     for starters in (6, 13):
         with pytest.raises(sqlite3.IntegrityError):
             insert_pool(storage, "OPEN_MATCH", starters, 2, match_id=match_id)
-    # The counts the design fixes pass: 6 for a team and 12 for an open match.
+    # The one count of each kind passes: 6 for a team and 12 for an open match.
     insert_pool(storage, "TEAM", 6, 2, team_id=insert_team(storage))
     insert_pool(storage, "OPEN_MATCH", 12, 2, match_id=match_id)
 
@@ -132,7 +132,7 @@ def test_the_schema_refuses_a_negative_substitute_count(client, storage):
 
 
 def test_the_schema_takes_a_substitute_count_above_the_route_bound(client, storage):
-    # The bound of 6 lives in the code, so a later owner decision on it needs no rebuild of seat_pools (S9).
+    # The bound of 6 lives in the code, so a later owner decision on it needs no rebuild of seat_pools.
     insert_pool(storage, "TEAM", 6, 7, team_id=insert_team(storage))
     team = create_team(client, name="Kuzey Spor")
     insert(storage, "UPDATE seat_pools SET substitute_seats=12 WHERE id=?", team["poolId"])

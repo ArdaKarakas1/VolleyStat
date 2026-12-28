@@ -79,8 +79,9 @@ class Bench:
     def people(self, *names):
         with self.write() as db:
             db.executemany("INSERT OR IGNORE INTO users(id, username, display_name, password_hash, created_at,"
-                           " password_changed_at, signup_via) VALUES(?1, ?1, ?1, 'x', ?2, ?2, 'OPEN')",
-                           [(name, JOINING) for name in names])
+                           " password_changed_at, signup_via)"
+                           " VALUES(:name, :name, :name, 'x', :at, :at, 'OPEN')",
+                           [{"name": name, "at": JOINING} for name in names])
 
     def team(self, starters=1, substitutes=0, substitute_seats=2, link=True, name="Kuzey Spor", people=()):
         """A team whose captain and next `starters` - 1 members hold starter seats, with `substitutes` more on

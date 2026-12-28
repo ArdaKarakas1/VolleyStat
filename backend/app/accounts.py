@@ -273,7 +273,7 @@ class Limiter:
     WINDOW: 50 failures within an hour lock the key for 15 min.
     Reservations (reserve, release) count actions rather than failures, such as the teams an account
     creates in a day: a key holds at most `limit` places within its window, and an action that ended
-    without its result gives its place back (design 3.6; B6a's open sign-up key uses the same rule).
+    without its result gives its place back, so a request that failed costs the account nothing.
     The limiter holds at most `max_keys` keys. It never forgets a locked key to make room, and it
     forgets the key with the fewest recent failures first, so a flood of new keys can not wash out
     the count of a key under attack. A reservation key counts its places of the window as recent
@@ -457,8 +457,8 @@ def normalize_operator_code(text: str) -> str | None:
 def issue_operator_code(db_path: Path, kind: str) -> str:
     """Store a new one-time code of `kind` and return it as four groups of four (XXXX-XXXX-XXXX-XXXX).
 
-    Only SIGNUP codes exist since v5 of the accounts design. Another kind raises before the database
-    is created or written.
+    Only SIGNUP codes exist: a code opens an account, and every account creates teams without one.
+    Another kind raises before the database is created or written.
     """
     if kind != "SIGNUP":
         raise ValueError(f"Only SIGNUP operator codes exist, not {kind!r}")
@@ -968,13 +968,13 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                 # The pools that show this account: it has a seat there, it tried to get one, or it organises the match.
                 # Read while its rows still say so.
                 shown_in = {row["pool_id"] for row in db.execute(
-                    "SELECT pool_id FROM pool_holders WHERE user_id=?1"
-                    " UNION SELECT pool_id FROM join_attempts WHERE user_id=?1", (user["id"],))}
+                    "SELECT pool_id FROM pool_holders WHERE user_id=:user"
+                    " UNION SELECT pool_id FROM join_attempts WHERE user_id=:user", {"user": user["id"]})}
                 shown_in.update(organised_pools(db, user["id"]))
-                # A captaincy passes on past the captain limit, so no team stays without a captain (design 3.7).
+                # A captaincy passes on past the captain limit, so no team stays without a captain.
                 deleted = deletion.hand_over_or_delete_teams(db, user["id"], iso(now()))
                 removed = [deletion.delete_match_rows(db, files, match_id) for match_id in owned]
-                # No row names the deleted account afterwards (design 3.7, step 5).
+                # No row names the deleted account afterwards.
                 db.execute("UPDATE uploads SET started_by=NULL WHERE started_by=?", (user["id"],))
                 db.execute("DELETE FROM users WHERE id=?", (user["id"],))
                 # After the commit the memory follows in this order. A poll of this account that wakes for the new

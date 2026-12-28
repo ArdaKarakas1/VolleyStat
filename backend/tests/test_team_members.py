@@ -1,6 +1,5 @@
 """Team members: jerseys, leaving, removal and blocks, the new-member badge, the captaincy transfer, team deletion and
-the team step of account deletion (docs/API_V1.md, section 10, Takımlar; design v5.1 sections 3.7, 4.3 and 4.6;
-ADR-0120).
+the team step of account deletion (docs/API_V1.md, section 10, Takımlar; ADR-0120).
 
 The members a test needs are seeded straight into SQLite (tests.helpers.seed_member). What these routes do to the
 people who are joining at the same time stands in test_join_teams.py. Every team name and username below is made up by

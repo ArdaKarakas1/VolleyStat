@@ -389,15 +389,12 @@ def router(connect, current_user: Callable[..., accounts.Caller], limiter: accou
                 snapshot = queue.known(link["pool_id"]) or seats.snapshot(db, link["pool_id"], now)
             return resolve_payload(db, link, user_id, snapshot, payload.knownLogoVersion)
 
-    def pool_of(db, team_id: str):
-        return db.execute("SELECT * FROM seat_pools WHERE team_id=?", (team_id,)).fetchone()
-
     @routes.get("/v1/teams/{team_id}/invite")
     def get_invite(team_id: str, caller: accounts.Caller = Depends(current_user)):
         """The state of the team's newest invite, without its token and its code (captain)."""
         with connect() as db:
             access.require_captain(db, caller, team_id)
-            pool, now = pool_of(db, team_id), clock.time()
+            pool, now = seats.pool_of(db, team_id), clock.time()
             invite = links.invite_payload(db, pool["id"], seats_payload(seats.snapshot(db, pool["id"], now)), now)
         if invite is None:
             fail("INVITE_NOT_FOUND", "The team never had an invite", 404)
@@ -417,7 +414,7 @@ def router(connect, current_user: Callable[..., accounts.Caller], limiter: accou
             with connect(write=True) as db:
                 access.session_user(db, caller)
                 team, _mine = access.require_captain(db, caller, team_id)
-                pool = pool_of(db, team_id)
+                pool = seats.pool_of(db, team_id)
                 if sum(seats.holders_by_type(db, pool["id"]).values()) >= pool["starter_seats"] + pool["substitute_seats"]:
                     fail("SEATS_FULL", "Every seat is taken", 409, kind=links.TEAM_INVITE, teamName=team["name"])
                 # Every invite leaves a tombstone of 30 days, so a client in a loop must not make them without end. Last
@@ -443,7 +440,7 @@ def router(connect, current_user: Callable[..., accounts.Caller], limiter: accou
         with connect(write=True) as db:
             access.session_user(db, caller)
             access.require_captain(db, caller, team_id)
-            pool, moment = pool_of(db, team_id), queue.moment()
+            pool, moment = seats.pool_of(db, team_id), queue.moment()
             ended = end_invite(db, pool["id"], "CLOSED", min(request.scope["state"]["arrival"], moment.now))
             queue.finish(db, pool["id"], moment, ended)
 
@@ -519,7 +516,7 @@ def router(connect, current_user: Callable[..., accounts.Caller], limiter: accou
     def read_live(team_id: str, captain: Viewer) -> Snapshot:
         with connect() as db:
             access.require_captain(db, captain, team_id)
-            return read_pool(db, pool_of(db, team_id)["id"])
+            return read_pool(db, seats.pool_of(db, team_id)["id"])
 
     def limited(answer: dict[str, Any], response: Response) -> dict[str, Any]:
         """The answer of a poll that had to go although nothing changed: the phone asks again a second later."""

@@ -1,5 +1,5 @@
 """Team logos: the strict lossy WebP check, PUT, DELETE and GET of .../logo, and what stays in the files (docs/API_V1.md,
-section 10, Takımlar; design v5.1 sections 4.2, 4.5 and 4.6; ADR-0120).
+section 10, Takımlar; ADR-0120).
 
 The server accepts only a simple lossy WebP: RIFF, WEBP and one VP8 key frame that ends the file, of at most 256 px
 and 36 KiB for the large logo and 128 px and 8 KiB for the small one. It never decodes pixels. Every file here is a
@@ -152,7 +152,7 @@ def test_check_lossy_webp_names_the_rule_each_refusal_breaks(data, limits, reaso
 
 
 def test_a_riff_file_has_an_even_length_so_the_byte_limits_are_tested_two_bytes_over():
-    """36 KiB + 1 (plan P5.3) can not be a well-formed file: the RIFF header, the chunk header and the padded payload
+    """36 KiB + 1 can not be a well-formed file: the RIFF header, the chunk header and the padded payload
     always add up to an even length. An odd length is refused before the limit could matter."""
     for total in (60, 62, 36 * KIB, 36 * KIB + 2):
         assert len(of_length(SOLID_16, total)) == total
@@ -279,7 +279,7 @@ def test_deleting_the_logo_answers_404_on_read_and_moves_the_version(client, sto
     member = as_account(client, storage, "test.uye")
     seed_member(storage, team["id"], "test.uye")
     # Without a logo the answer is 404 whatever the phone holds: no tag, the tag of the current version 0, or *.
-    # The 304 check comes after the logo check, so no tag makes a missing logo look kept (checker P5-C2).
+    # The 304 check comes after the logo check, so no tag makes a missing logo look kept.
     for size in ("large", "small"):
         for held in (None, '"0"', 'W/"0"', "*"):
             headers = {} if held is None else {"If-None-Match": held}
@@ -432,7 +432,7 @@ def test_a_replaced_or_removed_logo_leaves_no_bytes_in_the_database_files(client
 
 def test_a_change_of_one_image_alone_moves_the_version_and_leaves_no_bytes_of_the_old_image(client, storage,
                                                                                          bystander):
-    """The version moves when either image changes, not only when the large one does (checker P5-C1). Otherwise the
+    """The version moves when either image changes, not only when the large one does. Otherwise the
     new image would be dropped without a word, and every phone would keep the old one through 304."""
     team = create_team(client, name="LogoTakimi")
     member = as_account(client, storage, "test.uye")
@@ -481,7 +481,7 @@ def test_a_deleted_team_leaves_no_logo_bytes(client, storage, bystander, how):
     if how == "delete":
         assert client.delete(f"/v1/teams/{team['id']}").status_code == 204
     else:
-        # The captain alone in the team deletes it by leaving (plan U8).
+        # The captain alone in the team deletes it by leaving.
         captain = team["members"][0]["userId"]
         assert client.delete(f"/v1/teams/{team['id']}/members/{captain}").status_code == 204
 

@@ -94,7 +94,7 @@ def delete_team_rows(db, team_id: str) -> str:
     The team row goes; its seat pool, its memberships and the pool's blocks, links and attempts go by cascade, so the
     caller's connection has foreign keys on (db.connector). The logo lives in the team row and goes with it. The caller
     tells the queue that the pool is gone (JoinQueue.gone), so nobody waits for a seat of it, and empties the
-    write-ahead log after its commit. B7 adds the team's match records (steps 1-3) here.
+    write-ahead log after its commit. B7 adds the team's match records here.
     """
     pool_id = db.execute("SELECT id FROM seat_pools WHERE team_id=?", (team_id,)).fetchone()["id"]
     db.execute("DELETE FROM teams WHERE id=?", (team_id,))
@@ -114,10 +114,10 @@ def move_captaincy(db, team_id: str, old_captain: str, new_captain: str, moment:
 
 
 def hand_over_or_delete_teams(db, user_id: str, moment: str) -> list[str]:
-    """The team step of an account deletion, in its write transaction (design 3.7, step 2).
+    """The team step of an account deletion, in its write transaction.
 
     Every team the account captains goes to its earliest-joined other member (joined_at, then the order of the
-    rows), even when that member already captains as many teams as the captain limit allows (design 4.1): a team
+    rows), even when that member already captains as many teams as the captain limit allows: a team
     never stays without a captain. A team without another member is deleted. The account's memberships and blocks
     go by cascade with its user row afterwards. Returns the seat pools of the deleted teams, for the queue
     (delete_team_rows). B7 adds the refusal CAPTAIN_MUST_TRANSFER and the rule for team videos here.

@@ -115,7 +115,7 @@ WALK: dict[tuple[str, str], Any] = {
     ("POST", "/v1/analyses/{job_id}/rally-list/confirm"): Route("job", REVIEW, json={"expectedListVersion": 999},
                                                                 bad=WRONG_SHAPE),
     ("GET", "/v1/teams"): OWN_ACCOUNT,
-    # A new id creates a team; another account's id answers 409 TEAM_ID_TAKEN (design 4.1), not 403.
+    # A new id creates a team; another account's id answers 409 TEAM_ID_TAKEN, not 403.
     ("PUT", "/v1/teams/{team_id}"): Route("team", MEMBER, json=TEAM_BODY, bad=WRONG_SHAPE),
     ("GET", "/v1/teams/{team_id}"): Route("team", MEMBER),
     ("PUT", "/v1/teams/{team_id}/settings"): Route("team", CAPTAIN, json={"name": "Yeni Ad", "schedule": None},

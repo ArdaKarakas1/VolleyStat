@@ -231,23 +231,23 @@ CREATE TABLE IF NOT EXISTS login_devices (
   last_used_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS login_devices_user ON login_devices(user_id);
--- One-time codes the operator prints. A registration removes the SIGNUP code it used. Since v5 only SIGNUP codes exist.
+-- One-time codes the operator prints. A registration removes the SIGNUP code it used. Only SIGNUP codes exist.
 CREATE TABLE IF NOT EXISTS operator_codes (
   -- SHA-256 hex of the code without dashes
   code_hash TEXT PRIMARY KEY,
-  -- SIGNUP opens one registration. B1 reserved CAPTAIN for v4's captain code and v5 removed it.
+  -- SIGNUP opens one registration. Server 0.8 reserved CAPTAIN for a captain's code and server 0.10 removed it.
   kind TEXT NOT NULL,
-  -- Unused since v5. B1 created it for the captain code and older storage folders keep it.
+  -- Unused. Server 0.8 created it for the captain's code and older storage folders keep it.
   signup_used INTEGER NOT NULL DEFAULT 0,
-  -- Unused since v5 (as above)
+  -- Unused (as above)
   used_by_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
-  -- Unused since v5 (as above)
+  -- Unused (as above)
   team_name TEXT,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
 
--- Teams (ADR-0120). Any signed-in account creates one (design 4.1).
+-- Teams (ADR-0120). Any signed-in account creates one.
 CREATE TABLE IF NOT EXISTS teams (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -282,7 +282,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS memberships_one_captain ON memberships(team_id
 CREATE UNIQUE INDEX IF NOT EXISTS memberships_jersey ON memberships(team_id, jersey) WHERE jersey IS NOT NULL;
 CREATE INDEX IF NOT EXISTS memberships_user ON memberships(user_id);
 
--- The unit of the join engine: one per team and one per open match (2.1)
+-- The unit of the join engine: one per team and one per open match
 CREATE TABLE IF NOT EXISTS seat_pools (
   id TEXT PRIMARY KEY,
   -- TEAM or OPEN_MATCH
@@ -291,7 +291,7 @@ CREATE TABLE IF NOT EXISTS seat_pools (
   team_id TEXT UNIQUE REFERENCES teams(id) ON DELETE CASCADE,
   -- The open match record of an OPEN_MATCH pool and NULL otherwise
   match_id TEXT UNIQUE REFERENCES matches(id) ON DELETE CASCADE,
-  -- Seats of each type with the captain or a playing organiser counted (2.3)
+  -- Seats of each type with the captain or a playing organiser counted
   starter_seats INTEGER NOT NULL,
   substitute_seats INTEGER NOT NULL,
   -- The queue number the next claim takes. Only a write transaction moves it.
@@ -301,8 +301,8 @@ CREATE TABLE IF NOT EXISTS seat_pools (
   created_at TEXT NOT NULL,
   CHECK ((kind = 'TEAM' AND team_id IS NOT NULL AND match_id IS NULL)
       OR (kind = 'OPEN_MATCH' AND match_id IS NOT NULL AND team_id IS NULL)),
-  -- v5: six on the court. A team always has 6 starter seats and an open match 12 (R1 and R2).
-  -- The upper bound of the substitute seats lives in the seats engine and the creation routes (2.3).
+  -- Six play on each side of the court. A team always has 6 starter seats and an open match 12.
+  -- The upper bound of the substitute seats lives in the seats engine and the creation routes.
   CHECK ((kind = 'TEAM' AND starter_seats = 6) OR (kind = 'OPEN_MATCH' AND starter_seats = 12)),
   CHECK (substitute_seats >= 0)
 );

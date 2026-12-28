@@ -1,4 +1,4 @@
-"""Storage limits, the free-disk floor and the sweep of idle uploads (docs/API_V1.md, section 10; design 6.5).
+"""Storage limits, the free-disk floor and the sweep of idle uploads (docs/API_V1.md, section 10).
 
 No test writes gigabytes: initiate_upload records the declared size and touches an empty file, and a
 live video is an upload row in the COMPLETED state, because the limits read only the declared sizes.
@@ -1135,7 +1135,7 @@ def test_a_nap_shorter_than_the_longest_pass_gap_counts_as_uptime_where_the_mono
 
 
 def test_short_naps_add_up_and_the_upload_goes_early_by_their_sum(client, storage, computer):
-    """The checker's probe: the computer naps twice for 110 seconds, each time 10 seconds after a pass, and its
+    """The computer naps twice for 110 seconds, each time 10 seconds after a pass, and its
     monotonic clock counts the naps. Each gap is 120 seconds, not longer than MAX_PASS_GAP_SECONDS, so the server
     counts both naps as uptime. The upload goes 220 seconds early, the sum of the two naps, and not earlier."""
     computer.sleep_counts = True
@@ -1153,7 +1153,7 @@ def test_short_naps_add_up_and_the_upload_goes_early_by_their_sum(client, storag
 
 def test_a_slow_pass_that_still_counts_closes_an_upload_up_to_three_minutes_of_uptime_after_its_day(
         client, storage, computer):
-    """The checker's probe: the last pass before an upload's day ends comes 10 seconds of uptime before the end.
+    """The last pass before an upload's day ends comes 10 seconds of uptime before the end.
     The next pass waits for the database and comes 170 seconds later. A gap of at most MAX_PASS_GAP_SECONDS
     counts in full, so that pass counts the 170 seconds and closes the upload 160 seconds of uptime after its
     day: later than the minute of a pass, and never later than three minutes."""
@@ -1291,7 +1291,7 @@ def test_a_wall_clock_wrong_at_the_start_moves_no_upload_and_no_verification(
 @pytest.mark.parametrize("hours", [20, 2])
 @pytest.mark.parametrize("ntp", ["a minute later", "never", "after a restart inside that minute"])
 def test_a_clock_reset_at_every_boot_still_lets_an_abandoned_upload_go(client, storage, computer, hours, ntp):
-    """The checker's probes: the computer runs `hours` hours a day, and a dead clock battery makes its wall clock
+    """The computer runs `hours` hours a day, and a dead clock battery makes its wall clock
     read 2009-01-01 at every power on. NTP puts it right a minute later, or never, or the server process
     restarts 10 seconds after the boot and NTP puts the clock right after that. The phone sends its last chunk
     20 seconds after the first boot, while the clock reads 2009. The upload goes exactly a day of uptime after

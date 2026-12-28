@@ -181,7 +181,7 @@ def test_deleting_a_match_removes_bytes_stored_in_the_layout_of_the_0_2_preview(
         assert media_files(storage) == []
 
 
-# --- account deletion: the account's personal matches go with it (design 3.7, steps 4-6) -----------
+# --- account deletion: the account's personal matches go with it ----------------------------------
 
 PASSWORD = "uzun-ve-tuhaf-bir-sifre"
 DELETED_USER, DELETED_NAME = "silinecek.kisi", "SilinecekKisiQX1"

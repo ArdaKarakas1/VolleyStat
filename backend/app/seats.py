@@ -179,9 +179,10 @@ class _TeamPool(PoolKind):
                              (pool["team_id"],)).fetchone()
         if captain is None:
             return pool["team_id"], None, None
-        new_joins = db.execute("SELECT COUNT(*) FROM memberships WHERE team_id=?1 AND user_id<>?2"
-                               " AND (?3 IS NULL OR joined_at > ?3)",
-                               (pool["team_id"], captain["user_id"], captain["joins_seen_at"])).fetchone()[0]
+        new_joins = db.execute("SELECT COUNT(*) FROM memberships WHERE team_id=:team AND user_id<>:captain"
+                               " AND (:seen IS NULL OR joined_at > :seen)",
+                               {"team": pool["team_id"], "captain": captain["user_id"],
+                                "seen": captain["joins_seen_at"]}).fetchone()[0]
         return pool["team_id"], captain["user_id"], new_joins
 
 
@@ -241,6 +242,11 @@ KINDS: Mapping[str, PoolKind] = {kind.kind: kind for kind in (TEAM, OPEN_MATCH)}
 
 def _pool(db, pool_id: str):
     return db.execute("SELECT * FROM seat_pools WHERE id=?", (pool_id,)).fetchone()
+
+
+def pool_of(db, team_id: str):
+    """The row of a team's pool. Every team has one."""
+    return db.execute("SELECT * FROM seat_pools WHERE team_id=?", (team_id,)).fetchone()
 
 
 def _seats(pool) -> dict[str, int]:
@@ -648,8 +654,9 @@ def due_pools(db, now: float) -> list[str]:
 def flush_heartbeats(db, seen: Mapping[str, float], heartbeat: float) -> None:
     """Store the newest heartbeats of the people who wait: attempt id -> arrival. A person who no longer waits has a
     deadline of another kind, so nothing is written for them."""
-    db.executemany("UPDATE join_attempts SET seen_at = MAX(seen_at, ?1), due_at = MAX(seen_at, ?1) + ?2"
-                   " WHERE id = ?3 AND state = 'WAITING'", [(at, heartbeat, attempt) for attempt, at in seen.items()])
+    db.executemany("UPDATE join_attempts SET seen_at = MAX(seen_at, :at), due_at = MAX(seen_at, :at) + :heartbeat"
+                   " WHERE id = :id AND state = 'WAITING'",
+                   [{"at": at, "heartbeat": heartbeat, "id": attempt} for attempt, at in seen.items()])
 
 
 def recover(db, moment: Moment, renewed: Collection[str] = ()) -> list[str]:
@@ -662,13 +669,15 @@ def recover(db, moment: Moment, renewed: Collection[str] = ()) -> list[str]:
     """
     now, settings = moment.now, moment.settings
     pools = [row["pool_id"] for row in db.execute(f"SELECT DISTINCT pool_id FROM join_attempts WHERE {_IS_OPEN}")]
-    db.execute("UPDATE join_attempts SET seen_at=?1, due_at=?1 + ?2 WHERE state='WAITING'", (now, settings.heartbeat))
+    db.execute("UPDATE join_attempts SET seen_at=:now, due_at=:now + :heartbeat WHERE state='WAITING'",
+               {"now": now, "heartbeat": settings.heartbeat})
     offers = [row["id"] for row in db.execute("SELECT id FROM join_attempts WHERE state='OFFERED'")]
-    db.executemany("UPDATE join_attempts SET offered_at=?1, offer_deadline=?1 + ?2, due_at=?1 + ?2 WHERE id=?3",
-                   [(now, settings.recovery_offer, offer) for offer in offers if offer not in renewed])
-    db.execute("UPDATE join_attempts SET expires_at=MIN(expires_at, ?1 + ?2),"
-               " grace_until=MIN(MAX(grace_until, ?1 + ?3), ?1 + ?2 + ?3) WHERE state='HOLDING'",
-               (now, settings.hold, settings.grace))
+    db.executemany("UPDATE join_attempts SET offered_at=:now, offer_deadline=:now + :offer, due_at=:now + :offer"
+                   " WHERE id=:id",
+                   [{"now": now, "offer": settings.recovery_offer, "id": offer} for offer in offers if offer not in renewed])
+    db.execute("UPDATE join_attempts SET expires_at=MIN(expires_at, :now + :hold),"
+               " grace_until=MIN(MAX(grace_until, :now + :grace), :now + :hold + :grace) WHERE state='HOLDING'",
+               {"now": now, "hold": settings.hold, "grace": settings.grace})
     db.execute("UPDATE join_attempts SET due_at=CASE WHEN timeout_reported AND NOT other_session"
                " THEN MIN(grace_until, expires_at) ELSE grace_until END WHERE state='HOLDING'")
     return pools

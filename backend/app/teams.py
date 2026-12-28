@@ -1,7 +1,7 @@
 """Teams: creation, reading, settings, seats, members, logos and deletion (docs/API_V1.md, section 10, Takımlar;
-design v5.1 sections 3.7, 4.1, 4.2, 4.3, 4.4, 4.6 and 9.3; ADR-0120).
+ADR-0120).
 
-Every signed-in account may create a team (v5, R6). A team always has 6 starter seats and 0 to 6 substitute
+Every signed-in account may create a team. A team always has 6 starter seats and 0 to 6 substitute
 seats, 2 by default, and its captain holds one of them. The server draws the team's tag at random. A person is a
 member of at most 20 teams and the captain of at most 3; both limits are read from the database. An account creates
 at most 3 teams a day; that count lives in the limiter in process memory and starts again when the server restarts.
@@ -12,7 +12,7 @@ transaction, and it wakes the polls (JoinQueue.finish, JoinQueue.gone).
 
 A member sets their own jersey and leaves by themselves; the captain sets anyone's jersey, removes members, which
 blocks the removed account in the team's pool, lifts blocks, moves the new-member mark, hands the captaincy on and
-deletes the team. A captain alone in the team deletes it by leaving (plan U8); a captain with other members hands
+deletes the team. A captain alone in the team deletes it by leaving; a captain with other members hands
 the captaincy on first. A block holds one account. Only a new invite keeps out a person who opens a second account
 through the old one, so a removal can renew the invite as well.
 
@@ -60,7 +60,7 @@ RenewInvite = Annotated[bool, Query(
 # --- what the captain gives --------------------------------------------------------------------------------
 
 def clean_team_name(text: str) -> str | None:
-    """The team name as stored, or None when it breaks the rule (design 3.1; plan U9).
+    """The team name as stored, or None when it breaks the rule.
 
     NFC, no control or format character (Cc or Cf: tabs, line breaks, bidi and zero-width marks), runs of
     whitespace made one space, trimmed, then 2 to 40 characters with at least one letter or digit. Any other
@@ -86,7 +86,7 @@ class Schedule(BaseModel):
 
 
 class TeamInput(BaseModel):
-    # No starter count: a team always has 6 starter seats, so a body with starterSeats is refused (design 2.3).
+    # No starter count: a team always has 6 starter seats, so a body with starterSeats is refused.
     # The substitute count has no bound here; its range answers SEATS_INVALID from the code.
     model_config = ConfigDict(extra="forbid")
 
@@ -155,7 +155,7 @@ class CaptainInput(BaseModel):
 
 
 class LogoInput(BaseModel):
-    """Both images of a logo in base64: at most 256 px for members and at most 128 px for link views (design 4.2)."""
+    """Both images of a logo in base64: at most 256 px for members and at most 128 px for link views."""
     model_config = ConfigDict(extra="forbid")
 
     # Base64 of 36 KiB is 49 152 characters and of 8 KiB 10 924. The bounds leave a little room and keep a body of
@@ -201,7 +201,7 @@ def _random_tag() -> str:
 
 
 def draw_tag(db) -> str:
-    """A random tag no team holds, drawn inside the creating transaction (design 4.4). The team id never enters it."""
+    """A random tag no team holds, drawn inside the creating transaction. The team id never enters it."""
     for _ in range(TAG_DRAWS):
         tag = _random_tag()
         if db.execute("SELECT 1 FROM teams WHERE tag=?", (tag,)).fetchone() is None:
@@ -222,11 +222,6 @@ def member_payload(db, team_id: str, user_id: str) -> dict[str, Any]:
         "SELECT m.user_id, m.role, m.seat, m.jersey, m.joined_at, u.display_name"
         " FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.team_id=? AND m.user_id=?",
         (team_id, user_id)).fetchone())
-
-
-def pool_of(db, team_id: str) -> sqlite3.Row:
-    """The team's seat pool."""
-    return db.execute("SELECT * FROM seat_pools WHERE team_id=?", (team_id,)).fetchone()
 
 
 def _invite(db, pool: Snapshot, now: float, token_and_code: tuple[str, str] | None) -> dict[str, Any] | None:
@@ -257,7 +252,7 @@ def team_payload(db, team_id: str, caller_id: str, token_and_code: tuple[str, st
     # Read from the database and not from the memory of the queue, so the numbers fit the members beside them. No
     # attempt that closed is shown here. A read settles nothing: for a moment a hold whose time is over still counts.
     now = accounts.now().timestamp()
-    pool = seats.snapshot(db, pool_of(db, team_id)["id"], now, keep_closed=0)
+    pool = seats.snapshot(db, seats.pool_of(db, team_id)["id"], now, keep_closed=0)
     return {
         "id": team["id"], "poolId": pool.pool_id, "name": team["name"], "tag": team["tag"],
         "schedule": ({"weekday": team["match_weekday"], "time": team["match_time"]}
@@ -316,7 +311,7 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
     def finish(db, team_id: str, changed: bool) -> None:
         """End a write that can change what the people who join or the captain's live view see: settle the team's pool
         and wake its polls. Without a change nobody wakes, unless somebody's time was over."""
-        queue.finish(db, pool_of(db, team_id)["id"], queue.moment(), changed)
+        queue.finish(db, seats.pool_of(db, team_id)["id"], queue.moment(), changed)
 
     @routes.get("/v1/teams")
     def list_teams(caller: accounts.Caller = Depends(current_user)):
@@ -433,7 +428,7 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
         with connect(write=True) as db:
             access.session_user(db, caller)
             access.require_captain(db, caller, team_id)
-            pool, moment = pool_of(db, team_id), queue.moment()
+            pool, moment = seats.pool_of(db, team_id), queue.moment()
             changed = seats.change_seats(db, pool, payload.substituteSeats, payload.moves, SUBSTITUTES_MAX, moment)
             # A new seat goes to the head of the queue in this transaction.
             queue.finish(db, pool["id"], moment, changed)
@@ -491,7 +486,7 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
                     fail("CAPTAIN_MUST_TRANSFER", "The captain hands the captaincy on before leaving", 409)
                 queue.gone(db, deletion.delete_team_rows(db, team_id))
             else:
-                pool, moment = pool_of(db, team_id), queue.moment()
+                pool, moment = seats.pool_of(db, team_id), queue.moment()
                 token_and_code = None
                 db.execute("DELETE FROM memberships WHERE team_id=? AND user_id=?", (team_id, user_id))
                 if user_id != caller.id:
@@ -526,7 +521,7 @@ def router(connect, db_path: Path, current_user: Callable[..., accounts.Caller],
     def delete_block(team_id: str, user_id: str, caller: accounts.Caller = Depends(current_user)):
         """Lift the block of a removed account (captain). A block that does not exist answers the same.
 
-        The write-ahead log is emptied after the commit, as after every deletion (design 8.1).
+        The write-ahead log is emptied after the commit, as after every deletion: it would keep the deleted row.
         """
         with connect(write=True) as db:
             access.session_user(db, caller)

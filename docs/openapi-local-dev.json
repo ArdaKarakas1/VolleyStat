@@ -2074,7 +2074,7 @@
     "/v1/teams/{team_id}/blocks/{user_id}": {
       "delete": {
         "summary": "Delete Block",
-        "description": "Lift the block of a removed account (captain). A block that does not exist answers the same.\n\nThe write-ahead log is emptied after the commit, as after every deletion (design 8.1).",
+        "description": "Lift the block of a removed account (captain). A block that does not exist answers the same.\n\nThe write-ahead log is emptied after the commit, as after every deletion: it would keep the deleted row.",
         "operationId": "delete_block_v1_teams__team_id__blocks__user_id__delete",
         "security": [
           {
@@ -3165,7 +3165,7 @@
           "small"
         ],
         "title": "LogoInput",
-        "description": "Both images of a logo in base64: at most 256 px for members and at most 128 px for link views (design 4.2)."
+        "description": "Both images of a logo in base64: at most 256 px for members and at most 128 px for link views."
       },
       "MatchInput": {
         "properties": {

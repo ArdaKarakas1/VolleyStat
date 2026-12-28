@@ -316,7 +316,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                 "links": {"publicUrl": False, "codeLength": links.CODE_LENGTH}}
 
     def insert_match(db, match_id: str, payload: MatchInput, caller: accounts.Caller):
-        """A personal match of the caller (design 5.6): only that account sees it."""
+        """A personal match of the caller: only that account sees it."""
         rules = payload.rules.rules() if payload.rules is not None else report.FIVB
         db.execute(
             "INSERT INTO matches(id, home_team, away_team, name, played_on, venue, kind, sets_to_win, set_target,"
@@ -429,7 +429,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     @app.get("/v1/uploads/{upload_id}")
     def get_upload(upload_id: str, caller: accounts.Caller = Depends(current_user)):
         with connect() as db:
-            # The status of an upload belongs to its reviewer (design 6.1).
+            # Only an account that may review the match sends its video, so only that one reads how far the upload is.
             access.require(db, caller, "upload", upload_id, REVIEW)
             record = find_upload(db, upload_id)
         return {"uploadId": record["id"], "nextOffset": record["next_offset"], "sizeBytes": record["expected_size"], "status": record["status"], "videoId": record["video_id"]}
