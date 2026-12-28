@@ -571,6 +571,16 @@ def test_a_claim_is_stored_with_the_time_it_reached_the_server(club):
     assert (stored["arrived_at"], stored["hold_started_at"]) == (came, came + 3)
 
 
+def test_a_claim_is_never_stored_with_a_time_that_did_not_come_yet(club):
+    """The computer's clock is set back while a claim is on its way through the server."""
+    late = SlowRequest(club.client, "/v1/join-attempts", {"link": {"token": club.token}}, club.person("test.bir").headers)
+    club.clock.set_back(60)
+    now = club.clock.time()
+    assert late.finish()[0] == 201
+    [stored] = join_rows(club.storage, club.pool_id)
+    assert (stored["arrived_at"], stored["hold_started_at"]) == (now, now)
+
+
 def test_an_invite_that_could_not_be_stored_takes_no_place_of_the_limit(club, monkeypatch):
     def broken(*_arguments, **_options):
         raise RuntimeError("the disk is full")
@@ -994,6 +1004,18 @@ def test_five_requests_a_second(club):
     assert claim(club.person("test.iki"), club.token).status_code == 201
     club.clock.advance(1)
     assert holder.decide("ACCEPT").json()["state"] == "JOINED"
+
+
+def test_the_claims_of_all_phones_of_a_person_count_together(club):
+    """A second session of the account gets no five claims of its own."""
+    first, second = club.person("test.bir"), another_phone(club, "test.bir")
+    answers = [claim(phone, club.token) for phone in (first, second, first, second, second)]
+    assert [answer.status_code for answer in answers] == [201] + [200] * 4
+    for phone in (first, second):
+        assert refusal(claim(phone, club.token)) == (
+            429, "TOO_MANY_ATTEMPTS", {"retryAfterSeconds": 1, "scope": "RATE"})
+    club.clock.advance(1)
+    assert claim(second, club.token).status_code == 200
 
 
 def test_a_decision_whose_body_never_comes_is_let_go(storage, fake_clock):

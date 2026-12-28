@@ -64,9 +64,13 @@ def _home() -> Path:
 
 def key_path() -> Path:
     """Where the link key lies: VOLLEYSTAT_LINK_KEY_FILE, or the operator's configuration folder. Raises
-    LinkKeyRefused when neither is known."""
+    LinkKeyRefused when neither is known, and when the variable holds no full path."""
     named = os.environ.get(KEY_VARIABLE)
     if named:
+        # A relative path would mean another file for every folder the server starts in, and the first of them is
+        # the work tree of a public repository. A ~ that no shell expanded is a relative path too.
+        if not os.path.isabs(named):
+            raise LinkKeyRefused(f"{KEY_VARIABLE} needs the full path of the link key, and {named!r} is not one.")
         return Path(named)
     if sys.platform == "darwin":
         return _home() / "Library" / "Application Support" / "VolleyStat" / "link.key"

@@ -181,6 +181,18 @@ def test_a_link_key_without_a_folder_ends_the_start(monkeypatch, started, capsys
     assert str(key) in refused_start(started, capsys)
 
 
+@pytest.mark.parametrize("named", ["link.key", "~/keys/link.key"])
+def test_a_link_key_without_a_full_path_ends_the_start(monkeypatch, started, capsys, tmp_path, named):
+    # The folder in which the server starts, and the home folder of the operator.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv(links.KEY_VARIABLE, named)
+    said = refused_start(started, capsys)
+    assert links.KEY_VARIABLE in said and named in said
+    # No key was made anywhere, and no storage folder either.
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_a_link_key_of_the_wrong_length_ends_the_command_with_one_line(tmp_path):
     key = tmp_path / "link.key"
     key.write_bytes(b"k" * 31)

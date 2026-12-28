@@ -694,6 +694,16 @@ def test_the_key_stands_in_the_operators_configuration_folder(monkeypatch, tmp_p
     assert links.key_path() == tmp_path / expected
 
 
+@pytest.mark.parametrize("named", ["link.key", "keys/link.key", "../link.key", "~/keys/link.key"])
+def test_the_variable_takes_a_full_path_only(monkeypatch, named):
+    """A relative path would lie in the folder the server happened to start in, which is a work tree of this public
+    repository when the README is followed. No shell expands the ~ of a line in an env file."""
+    monkeypatch.setenv(links.KEY_VARIABLE, named)
+    with pytest.raises(links.LinkKeyRefused, match="VOLLEYSTAT_LINK_KEY_FILE.*full path") as refused:
+        links.key_path()
+    assert f"{named!r}" in str(refused.value) and "\n" not in str(refused.value)
+
+
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_a_process_without_a_home_folder_is_told_to_name_the_key_file(monkeypatch, platform):
     """A container runs the server under a bare user number: no HOME, and no entry in the list of users."""
