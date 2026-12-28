@@ -21,6 +21,8 @@ data class StoredState(
     val matches: List<MatchRecord> = emptyList(),
     val teams: List<Team> = emptyList(),
     val draft: Draft = Draft(),
+    /** Whether the review also asks for the type of a point and its player. Null until this account was asked. */
+    val detailQuestions: Boolean? = null,
 )
 
 /**
@@ -93,6 +95,8 @@ class LocalStore(private val file: File) {
                 .put("rules", encodeRules(match.rules))
                 .apply { if (match.noAccess) put("noAccess", true) }
         }))
+        // No key until the account answered: a file without it, as every older one is, leaves the question to be asked.
+        .putOpt("detailQuestions", state.detailQuestions)
 
     private fun encodeRules(rules: MatchRules) = JSONObject()
         .put("setsToWin", rules.setsToWin).put("setTarget", rules.setTarget).put("decidingSetTarget", rules.decidingSetTarget)
@@ -176,6 +180,8 @@ class LocalStore(private val file: File) {
                     noAccess = match.optBoolean("noAccess", false),
                 )
             },
+            // Anything but a plain yes or no is no answer, and costs no match of the file.
+            detailQuestions = json.opt("detailQuestions") as? Boolean,
         )
     }
 

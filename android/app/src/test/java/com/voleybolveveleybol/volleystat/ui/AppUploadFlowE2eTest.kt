@@ -113,6 +113,9 @@ class AppUploadFlowE2eTest {
         assertEquals(job.id, match.analysis!!.jobId)
 
         app.onNodeWithText(text(R.string.action_start_review)).performClick()
+        // The first review of this account asks what to ask, once.
+        app.waitUntil(30_000) { app.onAllNodesWithText(text(R.string.review_ask_title)).fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithText(text(R.string.review_ask_winner)).performClick()
         app.waitUntil(30_000) { app.onAllNodesWithText(app.activity.getString(R.string.review_position, 1, job.rallies)).fetchSemanticsNodes().isNotEmpty() }
     }
 }

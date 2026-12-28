@@ -188,6 +188,98 @@ class AppViewModelTest {
         assertEquals(listOf("B1"), vm.analysis.value.deck!!.cards.map { it.id })
     }
 
+    private fun detailCard(id: String, rally: String, sequence: Int, type: String, answer: String? = null) = card(id, sequence, answer).put("rallyId", "rally-$rally")
+        .put("questionType", type).put("scope", "DETAIL").put("options", JSONArray(if (type == "SCORER") listOf("JERSEY:7", "UNKNOWN_PLAYER") else listOf("ATTACK", "UNSURE")))
+
+    @Test fun theAnswerAboutTheDetailQuestionsIsKeptForTheAccountAndAsksTheServerForTheirCards() {
+        val scopes = CopyOnWriteArrayList<String?>()
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { request ->
+            val scope = request.requestUrl!!.queryParameter("scope").also { scopes += it }
+            ok(if (scope == "ALL") deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)) else deck(card("A1", 1, "HOME"), card("A2", 2)))
+        }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        assertNull("nobody asked this account yet", vm.state.value.detailQuestions)
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        assertEquals("A2", vm.analysis.value.card!!.id)
+
+        vm.setDetailQuestions(true)
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 3 }
+        assertEquals("the person stays on the card the question stood in front of", "A2", vm.analysis.value.card!!.id)
+        assertEquals(listOf("SCORE", "ALL"), scopes.toList())
+
+        // The next start of the app reads the answer and asks for the details from the first card on.
+        val next = AppViewModel(context).also { it.baseUrlOverride = server.url("/v1").toString() }
+        assertEquals(true, next.state.value.detailQuestions)
+        next.watchAnalysis("A", startIfMissing = false)
+        await("the job again") { next.analysis.value.job != null }
+        next.loadReview()
+        await("the cards again") { next.analysis.value.deck != null }
+        assertEquals("A1t", next.analysis.value.card!!.id)
+        assertEquals("ALL", scopes.last())
+    }
+
+    @Test fun withoutCardsTheSwitchAsksTheServerForNothing() {
+        // The report carries the switch too, and there the review may never open.
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        requests.clear()
+        vm.setDetailQuestions(true)
+        settle()
+        assertEquals(true, vm.state.value.detailQuestions)
+        assertFalse(requests.any { it.endsWith("/review-cards") })
+    }
+
+    @Test fun cardsAskedForBeforeTheSwitchDoNotReplaceTheCardsAskedForAfterIt() {
+        val slow = CountDownLatch(1)
+        var reads = 0
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { request ->
+            // The second read asks for the winners alone and answers last.
+            if (++reads == 2) slow.await(8, TimeUnit.SECONDS)
+            ok(if (request.requestUrl!!.queryParameter("scope") == "ALL") deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION")) else deck(card("A1", 1, "HOME")))
+        }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        vm.loadReview(keepCursor = true)
+        await("the slow read") { reads == 2 }
+        vm.setDetailQuestions(true)
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 2 }
+        slow.countDown()
+        settle()
+        assertEquals(listOf("A1", "A1t"), vm.analysis.value.deck!!.cards.map { it.id })
+    }
+
+    @Test fun theReviewOpensOnTheRallyThatStopsTheScoreWhetherItWasSkippedOrLeftUnsure() {
+        var cards = deck(card("A1", 1, "NOT_A_RALLY"), card("A2", 2, "UNSURE"), card("A3", 3))
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { ok(cards) }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+
+        // Without the stop the first open card comes up, which is rally 3. The score stops one rally earlier.
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        assertEquals("A3", vm.analysis.value.card!!.id)
+        vm.loadReview(atScoreStop = true)
+        await("the rally that stops the score") { vm.analysis.value.card?.id == "A2" }
+
+        // Somebody answered it on another phone meanwhile. Nothing stops the score but rally 3 now.
+        cards = deck(card("A1", 1, "NOT_A_RALLY"), card("A2", 2, "HOME"), card("A3", 3))
+        vm.loadReview(atScoreStop = true)
+        await("the rally that stops it now") { vm.analysis.value.card?.id == "A3" }
+        cards = deck(card("A1", 1, "NOT_A_RALLY"), card("A2", 2, "HOME"), card("A3", 3, "AWAY"))
+        vm.loadReview(atScoreStop = true)
+        await("the end of the cards") { vm.analysis.value.card == null }
+        assertEquals(3, vm.analysis.value.cursor)
+    }
+
     @Test fun aStoredDecisionWhoseCardReloadFailedIsNotReportedAsUnsavedAndTheSameTapReusesItsKey() {
         val keys = CopyOnWriteArrayList<String>()
         var cardLoads = 0

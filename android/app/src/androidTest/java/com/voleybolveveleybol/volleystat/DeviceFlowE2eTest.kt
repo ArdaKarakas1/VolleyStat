@@ -202,6 +202,9 @@ class DeviceFlowE2eTest {
         val job = server.latestAnalysis(match.check!!.videoId)!!
         assertEquals(AnalysisSummary.NEEDS_REVIEW, job.state)
         app.onNodeWithText(text(R.string.action_start_review)).performClick()
+        // The first review of this account asks what to ask, once.
+        waitForText(text(R.string.review_ask_title))
+        app.onNodeWithText(text(R.string.review_ask_winner)).performClick()
 
         // 08: the clip of the first rally must play from the server before any answer is given.
         waitForText(text(R.string.review_position, 1, job.rallies))

@@ -53,13 +53,16 @@ import com.voleybolveveleybol.volleystat.ReviewProblem
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.ReviewCard
+import com.voleybolveveleybol.volleystat.model.ReviewTally
 import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.tally
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
 import com.voleybolveveleybol.volleystat.ui.components.EmptyState
 import com.voleybolveveleybol.volleystat.ui.components.Notice
 import com.voleybolveveleybol.volleystat.ui.components.PointTypesDialog
 import com.voleybolveveleybol.volleystat.ui.components.PrimaryButton
 import com.voleybolveveleybol.volleystat.ui.components.SecondaryButton
+import com.voleybolveveleybol.volleystat.ui.components.SectionTitle
 import com.voleybolveveleybol.volleystat.ui.components.TeamBadge
 import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.components.VsCard
@@ -138,6 +141,75 @@ private fun AnswerPair(pair: List<String>, match: MatchRecord, answer: String?, 
     }
 }
 
+/** The switch for the questions about the type of a point and its player. It says what it does, wherever it stands. */
+@Composable
+internal fun DetailQuestionsSwitch(asked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = Dimens.touchTarget).toggleable(value = asked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.review_details_switch), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.review_details_helper), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = asked, onCheckedChange = null, enabled = enabled)
+    }
+}
+
+/** One of the two answers to "what shall the app ask": a name, and what the report shows for it. Neither is the usual one. */
+@Composable
+private fun AskChoice(title: String, body: String, onClick: () -> Unit) = VsCard(onClick = onClick) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * Before the first card: whether the app also asks for the type of each point and its player. A person who finds the switch
+ * only at the end of a match watches every clip a second time.
+ */
+@Composable
+private fun DetailQuestionsChoice(onChoose: (Boolean) -> Unit) {
+    SectionTitle(stringResource(R.string.review_ask_title))
+    Text(stringResource(R.string.review_ask_body), style = MaterialTheme.typography.bodyMedium)
+    AskChoice(stringResource(R.string.review_ask_winner), stringResource(R.string.review_ask_winner_body)) { onChoose(false) }
+    AskChoice(stringResource(R.string.review_ask_details), stringResource(R.string.review_ask_details_body)) { onChoose(true) }
+    Text(
+        stringResource(R.string.review_ask_note, stringResource(R.string.review_details_switch)), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** What one kind of undecided card means for the report: how many there are, and what the report does with their rallies. */
+@Composable
+private fun EndRow(title: String, body: String) = VsCard {
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/**
+ * Past the last card. The report treats an open winner, a "not sure", an open detail question and an unsure type each in its
+ * own way, so each has its own count and its own sentence. Only a review without any of them says that everything is decided.
+ */
+@Composable
+private fun ReviewEnd(tally: ReviewTally) {
+    val decided = tally.stop == null && tally.openDetails == 0
+    if (decided) {
+        EmptyState(R.drawable.ic_task_alt, stringResource(R.string.review_empty_title), stringResource(R.string.review_empty_body))
+    } else {
+        SectionTitle(stringResource(R.string.review_end_title))
+    }
+    if (tally.stop != null) Notice(stringResource(R.string.review_end_stop, tally.stop.rallySequence), Tone.CAUTION)
+    if (tally.openWinners > 0) EndRow(stringResource(R.string.review_end_open_winners, tally.openWinners), stringResource(R.string.review_end_open_winners_body))
+    if (tally.unsureWinners > 0) EndRow(stringResource(R.string.review_end_unsure_winners, tally.unsureWinners), stringResource(R.string.review_end_unsure_winners_body))
+    if (tally.openDetails > 0) EndRow(stringResource(R.string.review_end_open_details, tally.openDetails), stringResource(R.string.review_end_open_details_body))
+    if (tally.unsureTypes > 0) EndRow(stringResource(R.string.review_end_unsure_types, tally.unsureTypes), stringResource(R.string.review_end_unsure_types_body))
+}
+
 /**
  * 08: a short clip and one question. One tap answers, saves and moves on. The server's
  * suggestion, when there is one, is shown as a hint and is never selected for the user.
@@ -147,6 +219,8 @@ private fun AnswerPair(pair: List<String>, match: MatchRecord, answer: String?, 
 fun ReviewScreen(
     match: MatchRecord,
     analysis: AnalysisUi,
+    /** Whether the app also asks for the type of a point and its player. Null while the person has not decided: then the screen asks that first. */
+    detail: Boolean?,
     /** Roster of the side that won the rally of the current card, for the "who scored" question. */
     scorerRoster: List<Player>,
     onAnswer: (String) -> Unit,
@@ -167,14 +241,22 @@ fun ReviewScreen(
     val loadFailed = analysis.reviewProblem == ReviewProblem.LOAD_FAILED
     // Cards the user skipped stay open. Past the last card the screen must not say that everything is decided.
     val firstOpen = deck?.cards?.indexOfFirst { it.open } ?: -1
-    val openCards = deck?.cards?.count { it.open } ?: 0
+    val tally = remember(deck) { deck?.tally() }
+    // A card is what the answer is about. Without one, at the end or before the cards came, there is nothing to ask yet.
+    val asksForDetails = detail == null && card != null
     FlowScaffold(
         title = stringResource(R.string.review_title), onBack = onBack,
         actions = if (deck == null) {
             if (loadFailed || jobProblem == JobLoad.UNREACHABLE) ({ PrimaryButton(stringResource(R.string.action_retry), onRetry) }) else null
-        } else ({
+        } else if (asksForDetails) null else ({
             if (card == null) {
-                if (firstOpen >= 0) {
+                // The rally the set score stops at comes first: everything the report counts after it waits for this one answer.
+                val stop = deck.cards.indexOfFirst { it.id == tally?.stop?.id }
+                if (stop >= 0) {
+                    PrimaryButton(stringResource(R.string.action_go_to_rally, deck.cards[stop].rallySequence), onClick = { onMove(stop - analysis.cursor) }, icon = R.drawable.ic_fact_check)
+                    if (firstOpen >= 0 && firstOpen != stop) SecondaryButton(stringResource(R.string.review_go_open), onClick = { onMove(firstOpen - analysis.cursor) })
+                    SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
+                } else if (firstOpen >= 0) {
                     PrimaryButton(stringResource(R.string.review_go_open), onClick = { onMove(firstOpen - analysis.cursor) }, icon = R.drawable.ic_fact_check)
                     SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
                 } else {
@@ -200,8 +282,11 @@ fun ReviewScreen(
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Text(stringResource(R.string.review_loading), style = MaterialTheme.typography.bodyMedium)
             }
-            card == null && openCards > 0 -> EmptyState(R.drawable.ic_fact_check, stringResource(R.string.review_skipped_title, openCards), stringResource(R.string.review_skipped_body))
-            card == null -> EmptyState(R.drawable.ic_task_alt, stringResource(R.string.review_empty_title), stringResource(R.string.review_empty_body))
+            card == null -> {
+                ReviewEnd(tally ?: deck.tally())
+                VsCard { DetailQuestionsSwitch(detail == true, onDetail) }
+            }
+            asksForDetails -> DetailQuestionsChoice(onDetail)
             else -> {
                 val answered = deck.cards.count { !it.open }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -287,18 +372,8 @@ fun ReviewScreen(
                     }
                 }
 
-                VsCard {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = Dimens.touchTarget).toggleable(value = analysis.detail, role = Role.Switch, onValueChange = onDetail),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.review_details_switch), style = MaterialTheme.typography.titleSmall)
-                            Text(stringResource(R.string.review_details_helper), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(checked = analysis.detail, onCheckedChange = null)
-                    }
-                }
+                // Not while an answer is on its way: its cards were asked for with the switch as it stands.
+                VsCard { DetailQuestionsSwitch(detail == true, onDetail, enabled = enabled) }
             }
         }
     }

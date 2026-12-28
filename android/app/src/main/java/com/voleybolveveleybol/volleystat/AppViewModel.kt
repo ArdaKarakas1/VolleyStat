@@ -66,6 +66,7 @@ import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.uploadFormat
+import com.voleybolveveleybol.volleystat.model.tally
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -366,6 +367,11 @@ data class AppUiState(
     val matches: List<MatchRecord> = emptyList(),
     val teams: List<Team> = emptyList(),
     val draft: Draft = Draft(),
+    /**
+     * Whether the review also asks for the type of a point and its player (the detail questions). The person decides once
+     * per account, before the first card, and can change it later. Null until then: the review asks before it shows a card.
+     */
+    val detailQuestions: Boolean? = null,
     val settings: Settings = Settings(),
     val upload: UploadProgress? = null,
     /** False in builds without a server address (release): upload is unavailable there. */
@@ -443,8 +449,6 @@ data class AnalysisUi(
     val deck: ReviewDeck? = null,
     /** Index of the card on screen. Equal to the deck size when the user has gone past the last card. */
     val cursor: Int = 0,
-    /** Ask the optional detail questions (how the point was scored, by whom) as well. */
-    val detail: Boolean = false,
     val saving: Boolean = false,
     val reviewProblem: ReviewProblem? = null,
     val reportLoad: ReportLoad = ReportLoad.LOADING,
@@ -564,7 +568,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state = MutableStateFlow(
             AppUiState(
-                matches = stored.matches, teams = stored.teams, draft = stored.draft, settings = settings,
+                matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, settings = settings,
                 serverConfigured = baseUrl(settings.serverTarget).isNotBlank(), recordings = listRecordings(),
                 account = AccountUi(
                     user = saved?.let { AccountUser(it.userId, it.username, it.displayName, it.passwordTemporary) }, legacy = legacy?.let(::question),
@@ -614,7 +618,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun serverBaseUrl(): String = baseUrl(_state.value.settings.serverTarget)
 
     /**
-     * Every change to matches, teams or the draft goes through here so it reaches the signed-in
+     * Every change to matches, teams, the draft or the detail questions goes through here so it reaches the signed-in
      * account's folder. Without a session nothing reaches the disk.
      */
     private fun change(transform: (AppUiState) -> AppUiState) {
@@ -625,7 +629,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val saved = synchronized(storeLock) {
             val current = _state.value
             // A full disk must not take the app down in the middle of a keystroke or an upload.
-            space?.let { runCatching { it.store.save(StoredState(current.matches, current.teams, current.draft)) }.isSuccess } ?: true
+            space?.let { runCatching { it.store.save(StoredState(current.matches, current.teams, current.draft, current.detailQuestions)) }.isSuccess } ?: true
         }
         if (_state.value.saveFailed == saved) _state.update { it.copy(saveFailed = !saved) }
     }
@@ -1135,9 +1139,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         watchJob?.cancel()
     }
 
-    fun setReviewDetail(detail: Boolean) {
-        _analysis.update { it.copy(detail = detail) }
-        loadReview(keepCursor = true)
+    /** The cards the review asks the server for: the winner questions alone, or the detail questions with them. */
+    private val cardScope get() = if (_state.value.detailQuestions == true) "ALL" else "SCORE"
+
+    /**
+     * Whether the review also asks for the type of a point and its player. The account keeps the answer. Cards that are
+     * already there are read again for it; without cards the review reads them when it opens.
+     */
+    fun setDetailQuestions(asked: Boolean) {
+        change { it.copy(detailQuestions = asked) }
+        if (_analysis.value.deck != null) loadReview(keepCursor = true)
     }
 
     /**
@@ -1145,23 +1156,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * [keepCursor] the card on screen stays on screen, wherever the new cards put it; when it is
      * gone, the winner question of its rally takes its place, and when the rally is gone too, the
      * first card that needs an answer. With [atRally] the winner question of that rally comes
-     * up, answered or not.
+     * up, answered or not. With [atScoreStop] the winner question of the rally comes up that the set
+     * score stops at now; when nothing stops it any more, the first card that needs an answer.
      */
-    fun loadReview(keepCursor: Boolean = false, atRally: String? = null) {
+    fun loadReview(keepCursor: Boolean = false, atRally: String? = null, atScoreStop: Boolean = false) {
         val ui = _analysis.value
         val matchId = ui.matchId ?: return
         val jobId = ui.job?.id ?: return
+        val scope = cardScope
         viewModelScope.launch {
-            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, if (ui.detail) "ALL" else "SCORE") }.getOrNull() }
+            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope) }.getOrNull() }
             _analysis.update { current ->
                 // The cards belong to the match and the job they were asked for. By the time a slow
                 // answer arrives another match may be open, and its screen must never get these cards.
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
+                // The person switched the detail questions while these cards were on their way. The read that followed the
+                // switch brings the right ones, and these must not take their place when they arrive after them.
+                if (scope != cardScope) return@update current
                 if (deck == null) return@update current.copy(reviewProblem = ReviewProblem.LOAD_FAILED)
                 fun indexOf(found: (ReviewCard) -> Boolean) = deck.cards.indexOfFirst(found).takeIf { it >= 0 }
                 val shown = current.card
                 val cursor = when {
                     atRally != null -> indexOf { it.rallyId == atRally && it.questionType == ReviewCard.RALLY_WINNER }
+                    atScoreStop -> deck.tally().stop?.let { stop -> indexOf { it.id == stop.id } }
                     !keepCursor || current.deck == null -> null
                     // Past the last card stays past the last card.
                     shown == null -> deck.cards.size
@@ -1176,13 +1193,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Asks again for what the review screen is missing: the job first, then its cards. */
-    fun retryReview(matchId: String, atRally: String? = null) {
+    fun retryReview(matchId: String, atRally: String? = null, atScoreStop: Boolean = false) {
         val ui = _analysis.value
         if (ui.matchId != matchId || ui.job == null) {
             watchAnalysis(matchId, startIfMissing = false)
         } else {
             _analysis.update { it.copy(reviewProblem = null) }
-            loadReview(keepCursor = ui.deck != null, atRally = atRally)
+            loadReview(keepCursor = ui.deck != null, atRally = atRally, atScoreStop = atScoreStop)
         }
     }
 
@@ -1224,13 +1241,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             // The decision is stored from here on, whatever happens to the reload of the cards.
             publish(matchId, job)
-            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, if (ui.detail) "ALL" else "SCORE") }.getOrNull() }
+            val scope = cardScope
+            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope) }.getOrNull() }
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
                 // The screen still shows the card as it was. The key stays, so the same tap again is
                 // answered from the server's record.
                 if (deck == null) return@update current.copy(saving = false, reviewProblem = ReviewProblem.LOAD_FAILED)
                 pendingDecision = null
+                // As in loadReview: the read that followed the switch brings the cards of now.
+                if (scope != cardScope) return@update current.copy(saving = false)
                 // The answer may have created follow-up cards right after this one; otherwise move on.
                 val here = deck.cards.indexOfFirst { it.id == card.id }
                 val next = deck.cards.withIndex().firstOrNull { (index, candidate) -> index > here && candidate.open }?.index ?: deck.cards.size
@@ -1398,7 +1418,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val blocker = (error as? ApiException)?.takeIf { problem == CorrectionProblem.OVERLAP }?.details?.optString("rallyId")
             val affected = sent.getOrNull()?.affected?.map { it.id } ?: onList.orEmpty()
             val job = sent.getOrNull()?.job
-            val deck = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, if (ui.detail) "ALL" else "SCORE", wait) }.getOrNull() } else null
+            val deck = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, cardScope, wait) }.getOrNull() } else null
             var shown = false
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
@@ -2553,7 +2573,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val stored = nextSpace?.let { runCatching { it.store.load() }.getOrNull() } ?: StoredState()
             _state.update {
                 it.copy(
-                    matches = stored.matches, teams = stored.teams, draft = stored.draft, upload = null, readingVideo = false,
+                    matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, upload = null, readingVideo = false,
                     captureEnded = false, videoRead = false, sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
                     serverTeams = TeamsUi(),
                 )

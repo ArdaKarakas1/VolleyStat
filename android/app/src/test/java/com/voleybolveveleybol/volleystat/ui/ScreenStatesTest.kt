@@ -155,18 +155,86 @@ class ScreenStatesTest {
         listOf("HOME", "AWAY", "NOT_A_RALLY", "UNSURE"), if (answer == null) "OPEN" else "ANSWERED", answer, 1,
     )
 
-    private fun review(analysis: AnalysisUi, onMove: (Int) -> Unit = {}, onRetry: () -> Unit = {}) =
-        show { ReviewScreen(match, analysis, emptyList(), {}, onMove, {}, {}, {}, onRetry) { ClipPlaceholder() } }
+    private fun review(analysis: AnalysisUi, onMove: (Int) -> Unit = {}, onRetry: () -> Unit = {}, detail: Boolean? = false, onDetail: (Boolean) -> Unit = {}) =
+        show { ReviewScreen(match, analysis, detail, emptyList(), {}, onMove, onDetail, {}, {}, onRetry) { ClipPlaceholder() } }
 
     @Test fun pastTheLastCardTheReviewNamesTheCardsThatWereSkipped() {
         val moves = mutableListOf<Int>()
         val deck = ReviewDeck(listOf(card(1, null), card(2, "HOME"), card(3, "AWAY")), 2, 3)
         review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 3), onMove = { moves += it })
 
-        compose.onNodeWithText(text(R.string.review_skipped_title, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
         assertEquals(false, shown(text(R.string.review_empty_title)))
-        compose.onNodeWithText(text(R.string.review_go_open)).performClick()
+        // The skipped rally is the one the score stops at, so one button leads there and no second one to the same card.
+        assertEquals(false, shown(text(R.string.review_go_open)))
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 1)).performClick()
         assertEquals("back to the first open card", listOf(-3), moves)
+    }
+
+    private fun typeCard(sequence: Int, answer: String?) = card(sequence, answer).copy(id = "t$sequence", questionType = ReviewCard.TERMINAL_ACTION, scope = "DETAIL")
+    private fun atTheEnd(vararg cards: ReviewCard) = AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(cards.toList(), cards.count { !it.open }, cards.size), cursor = cards.size)
+
+    @Test fun aRallyThePersonIsNotSureOfIsNoDecidedRallyAndTheEndLeadsToIt() {
+        val moves = mutableListOf<Int>()
+        review(atTheEnd(card(1, "HOME"), card(2, ReviewCard.UNSURE), card(3, null), card(4, "AWAY")), onMove = { moves += it })
+
+        assertEquals("the server stops the score there, so nothing is said to be complete", false, shown(text(R.string.review_empty_body)))
+        compose.onNodeWithText(text(R.string.review_end_stop, 2)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_winners, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_winners_body)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_winners_body)).assertIsDisplayed()
+        // The rally that stops the score is not the skipped one, so each has its button.
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 2)).performClick()
+        compose.onNodeWithText(text(R.string.review_go_open)).performClick()
+        assertEquals(listOf(-3, -2), moves)
+    }
+
+    @Test fun anOpenDetailQuestionIsNotSaidToCostTheReportItsRally() {
+        val moves = mutableListOf<Int>()
+        review(atTheEnd(card(1, "HOME"), typeCard(1, null), card(2, "AWAY"), typeCard(2, ReviewCard.UNSURE)), onMove = { moves += it }, detail = true)
+
+        compose.onNodeWithText(text(R.string.review_end_open_details, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_details_body)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_types, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_types_body)).assertIsDisplayed()
+        // Both rallies have their winner. Nothing stops the score, and no sentence says that the report leaves a rally out.
+        listOf(R.string.review_end_open_winners_body, R.string.review_end_unsure_winners_body).forEach { assertEquals(false, shown(text(it))) }
+        assertEquals(false, shown("Set skor"))
+        compose.onNodeWithText(text(R.string.review_go_open)).performClick()
+        assertEquals("to the open question about the type of rally 1", listOf(-3), moves)
+    }
+
+    @Test fun theSwitchForTheDetailQuestionsAlsoStandsAtTheEndOfTheReview() {
+        val chosen = mutableListOf<Boolean>()
+        review(atTheEnd(card(1, "HOME")), onDetail = { chosen += it })
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_details_switch)).assertIsDisplayed().performClick()
+        assertEquals(listOf(true), chosen)
+    }
+
+    @Test fun beforeTheFirstCardTheReviewAsksOnceWhatToAskAndShowsNoClip() {
+        val chosen = mutableListOf<Boolean>()
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1)), detail = null, onDetail = { chosen += it })
+
+        compose.onNodeWithText(text(R.string.review_ask_title)).assertIsDisplayed()
+        // The clip would load behind the question, and a skip would leave a card nobody saw.
+        assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.review_clip_description)).fetchSemanticsNodes().size)
+        assertEquals(false, shown(text(R.string.review_skip)))
+        compose.onNodeWithText(text(R.string.review_ask_winner)).performClick()
+        compose.onNodeWithText(text(R.string.review_ask_details)).performClick()
+        assertEquals(listOf(false, true), chosen)
+    }
+
+    @Test fun aReviewWithNoCardToShowDoesNotAskWhatToAsk() {
+        review(atTheEnd(card(1, "HOME")), detail = null)
+        assertEquals(false, shown(text(R.string.review_ask_title)))
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+    }
+
+    @Test fun theSwitchWaitsWhileAnAnswerIsOnItsWay() {
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1), saving = true))
+        compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun pastTheLastCardTheReviewSaysEverythingIsDecidedOnlyWhenItIs() {
@@ -197,7 +265,7 @@ class ScreenStatesTest {
     private val definitions = listOf(R.string.define_attack, R.string.define_block, R.string.define_ace, R.string.define_error)
 
     @Test fun theQuestionAboutThePointTypeOpensTheDefinitionsOfTheFourTypes() {
-        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(actionCard), 0, 1), detail = true))
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(actionCard), 0, 1)), detail = true)
         assertEquals(false, shown(text(R.string.define_ace)))
         compose.onNodeWithContentDescription(text(R.string.definitions_open)).performClick()
         definitions.forEach { compose.onNodeWithText(text(it)).assertIsDisplayed() }
@@ -424,6 +492,57 @@ class ScreenStatesTest {
         assertTrue(text(R.string.report_may_miss).contains(text(R.string.report_points)))
     }
 
+    /** 30 of 40 rallies have a winner. 12 points have a type, 4 of them errors of the opponent, and 5 have a player. */
+    private val withoutDetails = report("PARTIAL").copy(
+        coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 12), Coverage("SCORER", 36, 5)),
+    )
+
+    @Test fun theReportSaysWhichDetailsNobodyChoseAndCarriesTheSwitchThatAsksForThem() {
+        var asked by mutableStateOf(false)
+        var reviews = 0
+        show { ReportScreen(match, ReportLoad.READY, withoutDetails, { reviews++ }, {}, {}, {}, {}, detail = asked, onDetail = { asked = it }) }
+        compose.onNodeWithText(text(R.string.report_details_missing, 18, 21)).performScrollTo().assertIsDisplayed()
+        assertEquals("the way to the questions waits for the switch", false, shown(text(R.string.action_go_review)))
+        compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
+        assertTrue(asked)
+        compose.onNodeWithText(text(R.string.action_go_review)).performScrollTo().performClick()
+        assertEquals(1, reviews)
+    }
+
+    @Test fun aReportWithEveryTypeButNotEveryPlayerNamesOnlyThePlayers() {
+        val report = withoutDetails.copy(coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 30), Coverage("SCORER", 36, 5)))
+        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        compose.onNodeWithText(text(R.string.report_players_missing, 21)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun aReportThatMissesNoDetailHasNoSwitchForThem() {
+        val report = withoutDetails.copy(coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 30), Coverage("SCORER", 36, 26)))
+        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        assertEquals(false, shown(text(R.string.review_details_switch)))
+    }
+
+    @Test fun theNoticeThatTheScoreStopsLeadsToTheRallyItNames() {
+        var stops = 0
+        show { ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(scoreStoppedAtRally = 14), {}, {}, {}, {}, {}, onOpenStop = { stops++ }) }
+        compose.onNodeWithText(text(R.string.report_score_stopped, 14)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 14)).performClick()
+        assertEquals(1, stops)
+    }
+
+    @Test fun whenOnlyTheConfirmationIsMissingTheListStandsNextToTheSentenceThatAsksForIt() {
+        var lists = 0
+        var shownReport by mutableStateOf(report("PARTIAL").copy(ralliesOpen = 0))
+        show { ReportScreen(match, ReportLoad.READY, shownReport, {}, {}, {}, {}, {}, onOpenRallies = { lists++ }) }
+        compose.onNodeWithText(text(R.string.report_open_rallies)).assertIsDisplayed().performClick()
+        assertEquals(1, lists)
+        // The list refuses its confirmation while a rally has no winner, and always for the invented rallies of a demo.
+        listOf(shownReport.copy(ralliesOpen = 1), shownReport.copy(ralliesUnresolved = 1), shownReport.copy(mock = true), shownReport.copy(ralliesMayBeMissing = false, listConfirmed = true)).forEach {
+            shownReport = it
+            compose.waitForIdle()
+            assertEquals(false, shown(text(R.string.report_open_rallies)))
+        }
+    }
+
     @Test fun theReportNamesTheUsersCorrectionsAsASourceOfItsIntervalsOnlyWhenThereAreSome() {
         var corrections by mutableStateOf(0)
         show { ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(corrections = corrections, ralliesUserCreated = corrections), {}, {}, {}, {}, {}) }
@@ -454,7 +573,7 @@ class ScreenStatesTest {
         val deck = ReviewDeck(listOf(card(1, null)), 0, 1)
         var correcting by mutableStateOf(true)
         show {
-            ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, correcting = correcting), emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
+            ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, correcting = correcting), false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
         }
         compose.onNodeWithText(text(R.string.review_fix_rally)).assertIsNotEnabled()
         correcting = false
@@ -476,7 +595,7 @@ class ScreenStatesTest {
         val deck = ReviewDeck(listOf(card(1, "HOME"), card(2, "AWAY")), 2, 2)
         show {
             ReviewScreen(
-                match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.COMPLETE), deck, cursor = cursor), emptyList(), {}, {}, {}, {}, {},
+                match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.COMPLETE), deck, cursor = cursor), false, emptyList(), {}, {}, {}, {}, {},
                 onFixRally = { fixed += it.rallyId }, onOpenRallies = { lists++ },
             ) { ClipPlaceholder() }
         }
@@ -1690,7 +1809,7 @@ class ScreenStatesTest {
             when (which) {
                 0 -> RalliesScreen(match, analysis, {}, {}, {}, {}, {}, {})
                 1 -> RallyEditorWaiting("Ralli", analysis, {}, {})
-                else -> ReviewScreen(match, analysis, emptyList(), {}, {}, {}, {}, {}, {}) { ClipPlaceholder() }
+                else -> ReviewScreen(match, analysis, false, emptyList(), {}, {}, {}, {}, {}, {}) { ClipPlaceholder() }
             }
         }
         for (screen in 0..2) {

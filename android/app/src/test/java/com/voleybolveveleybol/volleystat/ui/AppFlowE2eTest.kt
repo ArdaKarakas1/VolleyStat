@@ -129,6 +129,9 @@ class AppFlowE2eTest {
         app.onNodeWithText(text(R.string.demo_title)).assertIsDisplayed()
         app.onNodeWithText(text(R.string.report_open_review, rallies)).performClick()
 
+        // The first review of this account asks what to ask, once.
+        waitFor(text(R.string.review_ask_title))
+        app.onNodeWithText(text(R.string.review_ask_winner)).performClick()
         // 08: one tap per rally. Every rally goes to the home team.
         for (position in 1..rallies) {
             waitFor(text(R.string.review_position, position, rallies))

@@ -123,10 +123,13 @@ class ReportReturnTest {
         app.onNodeWithText("0+ - 0+").assertIsDisplayed()
         app.onNodeWithText(text(R.string.report_review_video)).performScrollTo().performClick()
 
+        // The first review of this account asks what to ask, once.
+        waitFor(text(R.string.review_ask_title))
+        app.onNodeWithText(text(R.string.review_ask_winner)).performClick()
         // The open card comes up. Skipping it must not end in "everything is decided".
         waitFor(text(R.string.review_skip))
         app.onNodeWithText(text(R.string.review_skip)).performClick()
-        app.onNodeWithText(text(R.string.review_skipped_title, 1)).assertIsDisplayed()
+        app.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
         app.onNodeWithText(text(R.string.action_open_report)).performClick()
 
         waitFor(text(R.string.report_review_video))

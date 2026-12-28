@@ -46,6 +46,7 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ReportLoad
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchReport
+import com.voleybolveveleybol.volleystat.model.MissingDetails
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.StatValue
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
@@ -67,6 +68,8 @@ import com.voleybolveveleybol.volleystat.ui.theme.Dimens
 import androidx.compose.material3.FilterChip
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.ReviewCard
+import com.voleybolveveleybol.volleystat.model.missingDetails
+import com.voleybolveveleybol.volleystat.ui.components.SecondaryButton
 import androidx.compose.foundation.selection.selectableGroup
 
 /**
@@ -251,6 +254,23 @@ private fun SectionHeader(text: String, demo: Boolean = false) {
     }
 }
 
+/**
+ * Under the dashed boxes: how many points have no type or no player, and the switch that makes the review ask for them. With
+ * the switch on, the way to the questions stands next to it.
+ */
+@Composable
+private fun MissingDetailsPart(missing: MissingDetails, asked: Boolean, onChange: (Boolean) -> Unit, onOpenReview: () -> Unit) {
+    RowDivider()
+    Column(Modifier.padding(horizontal = Dimens.cardPadding, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            if (missing.types > 0) stringResource(R.string.report_details_missing, missing.types, missing.players) else stringResource(R.string.report_players_missing, missing.players),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        DetailQuestionsSwitch(asked, onChange)
+        if (asked) SecondaryButton(stringResource(R.string.action_go_review), onOpenReview, icon = R.drawable.ic_fact_check)
+    }
+}
+
 @Composable
 private fun ReportLoading() = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -269,6 +289,11 @@ fun ReportScreen(
     onRetry: () -> Unit,
     onBack: () -> Unit,
     onOpenRallies: () -> Unit = {},
+    /** Opens the review on the rally the set score stops at. */
+    onOpenStop: () -> Unit = {},
+    /** Whether the review also asks for the type of a point and its player, and what the switch for it does. */
+    detail: Boolean? = null,
+    onDetail: (Boolean) -> Unit = {},
 ) {
     var pointTypesOpen by rememberSaveable { mutableStateOf(false) }
     // 0 is the whole video; i is part i of the report. A report that lost parts falls back to the video.
@@ -312,6 +337,7 @@ fun ReportScreen(
                 // stops the set scores there. The screen says so instead of showing a short score silently.
                 if (report.scoreStoppedAtRally != null) {
                     Notice(stringResource(R.string.report_score_stopped, report.scoreStoppedAtRally), Tone.CAUTION)
+                    SecondaryButton(stringResource(R.string.action_go_to_rally, report.scoreStoppedAtRally), onOpenStop, icon = R.drawable.ic_fact_check)
                 }
                 // Answering every card does not make the score complete: a rally the analyzer never
                 // proposed has no card. The report says so until the user has confirmed the list, and
@@ -319,6 +345,10 @@ fun ReportScreen(
                 when {
                     report.ralliesMayBeMissing -> Notice(stringResource(if (report.mock) R.string.report_may_miss_demo else R.string.report_may_miss), Tone.NEUTRAL)
                     report.listConfirmed -> Notice(stringResource(R.string.report_list_confirmed), Tone.POSITIVE)
+                }
+                // Every winner is chosen, so the confirmation the paragraph above asks for is the one step left. It is made on the list.
+                if (report.ralliesMayBeMissing && !report.mock && report.ralliesOpen == 0 && report.ralliesUnresolved == 0) {
+                    SecondaryButton(stringResource(R.string.report_open_rallies), onOpenRallies, icon = R.drawable.ic_sports_volleyball)
                 }
                 if (report.ralliesOpen > 0) {
                     PrimaryButton(stringResource(R.string.report_open_review, report.ralliesOpen), onOpenReview, icon = R.drawable.ic_fact_check)
@@ -341,6 +371,7 @@ fun ReportScreen(
                         Text(stringResource(R.string.value_partial_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(stringResource(R.string.value_missing_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    report.missingDetails()?.let { missing -> MissingDetailsPart(missing, detail == true, onDetail, onOpenReview) }
                 }
 
                 VsCard(padding = PaddingValues(0.dp)) {

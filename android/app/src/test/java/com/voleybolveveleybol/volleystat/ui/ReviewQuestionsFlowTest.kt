@@ -1,0 +1,240 @@
+package com.voleybolveveleybol.volleystat.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ApplicationProvider
+import com.voleybolveveleybol.volleystat.AppViewModel
+import com.voleybolveveleybol.volleystat.R
+import com.voleybolveveleybol.volleystat.TestAccounts
+import com.voleybolveveleybol.volleystat.VolleyStatApp
+import com.voleybolveveleybol.volleystat.data.StoredState
+import com.voleybolveveleybol.volleystat.model.AnalysisSummary
+import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.SetScore
+import com.voleybolveveleybol.volleystat.model.UploadSession
+import com.voleybolveveleybol.volleystat.model.VideoCheck
+import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.partJson
+import com.voleybolveveleybol.volleystat.ui.screens.ClipPlaceholder
+import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+private const val HOME_TEAM = "Soru Ev"
+private const val AWAY_TEAM = "Soru Misafir"
+private const val RALLIES = 3
+
+/**
+ * The review from its first question to the report, on a phone that was asked nothing yet and holds no roster, against a
+ * stand-in server. It makes the follow-up cards the way the real one does: a type for a rally with a winner, a scorer for an
+ * attack, a block or an ace. Every answer here is invented.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
+class ReviewQuestionsFlowTest {
+    private val server = MockWebServer()
+    /** What the server holds: the answer of each card. w is the winner question of a rally, t the type and s the scorer. */
+    private val answers = ConcurrentHashMap<String, String>()
+    private val decisions = CopyOnWriteArrayList<Pair<String, String>>()
+    private val scopes = CopyOnWriteArrayList<String?>()
+
+    private fun winner(rally: Int) = answers["w$rally"]
+    private fun won(rally: Int) = winner(rally).let { it == "HOME" || it == "AWAY" }
+    private fun ok(json: JSONObject) = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(json.toString())
+
+    private fun card(id: String, rally: Int, type: String, scope: String, options: List<String>) = JSONObject().put("id", id).put("rallyId", "r$rally").put("rallySequence", rally)
+        .put("questionType", type).put("scope", scope).put("clipStartMs", rally * 10_000).put("clipEndMs", rally * 10_000 + 6_000).put("options", JSONArray(options))
+        .put("status", if (answers[id] == null) "OPEN" else "ANSWERED").put("answer", answers[id] ?: JSONObject.NULL).put("version", 1)
+
+    private fun cards(scope: String?): JSONObject {
+        val all = (1..RALLIES).flatMap { rally ->
+            listOfNotNull(
+                card("w$rally", rally, "RALLY_WINNER", "SCORE", listOf("HOME", "AWAY", "NOT_A_RALLY", "UNSURE")),
+                card("t$rally", rally, "TERMINAL_ACTION", "DETAIL", listOf("ATTACK", "BLOCK", "ACE", "OPPONENT_ERROR", "UNSURE")).takeIf { won(rally) },
+                card("s$rally", rally, "SCORER", "DETAIL", (1..99).map { "JERSEY:$it" } + "UNKNOWN_PLAYER").takeIf { answers["t$rally"] in setOf("ATTACK", "BLOCK", "ACE") },
+            )
+        }.filter { scope == "ALL" || it.getString("scope") == "SCORE" }
+        return JSONObject().put("cards", JSONArray(all)).put("position", JSONObject().put("answered", all.count { it.getString("status") != "OPEN" }).put("total", all.size))
+    }
+
+    private fun job(): JSONObject {
+        val open = (1..RALLIES).count { winner(it) == null }
+        return JSONObject().put("id", "j1").put("videoId", "video-1").put("state", if (open == 0) "COMPLETE" else "NEEDS_REVIEW")
+            .put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE")).put("mock", false)
+            .put("counts", JSONObject().put("rallies", RALLIES).put("reviewOpen", open).put("reviewTotal", RALLIES))
+    }
+
+    private fun value(number: Int?) = JSONObject().put("value", number ?: JSONObject.NULL).put("status", if (number == null) "UNKNOWN" else "PARTIAL")
+
+    private fun report(): JSONObject {
+        val rallies = 1..RALLIES
+        val typed = rallies.count { answers["t$it"] != null && answers["t$it"] != "UNSURE" }
+        val scored = rallies.count { answers["s$it"]?.startsWith("JERSEY:") == true }
+        fun team(side: String) = JSONObject().put("points", value(rallies.count { winner(it) == side }))
+            .put("attackPoints", value(rallies.count { winner(it) == side && answers["t$it"] == "ATTACK" }.takeIf { typed > 0 }))
+            .put("blockPoints", value(null)).put("aces", value(null)).put("opponentErrors", value(null))
+        fun coverage(metric: String, verified: Int) = JSONObject().put("metricId", metric).put("eligibleN", RALLIES).put("observedN", verified).put("verifiedN", verified).put("status", "PARTIAL")
+        val stop = rallies.firstOrNull { !won(it) }
+        return JSONObject().put("jobId", "j1").put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE")).put("mock", false)
+            .put("verificationStatus", "PARTIALLY_VERIFIED").put("ralliesMayBeMissing", true)
+            .put("rallies", JSONObject().put("proposed", RALLIES).put("verified", rallies.count(::won)).put("rejected", 0)
+                .put("unresolved", rallies.count { winner(it) == "UNSURE" }).put("open", rallies.count { winner(it) == null }))
+            .put("score", JSONObject().put("status", "PARTIAL").put("stoppedAtRally", stop ?: JSONObject.NULL).put("unplacedRallies", if (stop == null) 0 else RALLIES - stop + 1)
+                .put("matches", JSONArray(listOf(partJson(listOf(SetScore(1, 1, 0, false)))))))
+            .put("teams", JSONObject().put("home", team("HOME")).put("away", team("AWAY")))
+            .put("players", JSONArray()).put("unattributed", JSONObject().put("home", 1).put("away", 0))
+            .put("coverage", JSONArray(listOf(coverage("RALLY_WINNER", rallies.count(::won)), coverage("TERMINAL_ACTION", typed), coverage("SCORER", scored))))
+    }
+
+    @get:Rule(order = 0) val seeded = object : ExternalResource() {
+        override fun before() {
+            // See JourneyTest: the static factory would hand the view model another test's Application.
+            val factory = ViewModelProvider.AndroidViewModelFactory::class.java
+            factory.declaredFields.single { it.type == factory }.apply { isAccessible = true }.set(null, null)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl!!.encodedPath.removePrefix("/v1")
+                    return when {
+                        path == "/matches/server-1/report" -> ok(report())
+                        path == "/videos/video-1/analyses/latest" -> ok(job())
+                        path == "/analyses/j1/review-cards" -> request.requestUrl!!.queryParameter("scope").let { scopes += it; ok(cards(it)) }
+                        path.startsWith("/review-cards/") -> {
+                            val id = path.removePrefix("/review-cards/").removeSuffix("/decisions")
+                            val selection = JSONObject(request.body.readUtf8()).getString("selection")
+                            decisions += id to selection
+                            answers[id] = selection
+                            ok(JSONObject().put("job", job()).put("reportRevision", 2))
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start()
+            TestAccounts.seed(
+                ApplicationProvider.getApplicationContext(),
+                StoredState(
+                    matches = listOf(
+                        MatchRecord(
+                            "m1", HOME_TEAM, AWAY_TEAM, 1L, LocalVideo("/none/m1.mp4", VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),
+                            session = UploadSession("sha", "server-1", "upload-1", 10),
+                            check = VideoCheck("video-1", VideoCheck.READY, null, null, null, null, null, null, emptyList()),
+                            analysis = AnalysisSummary("j1", AnalysisSummary.NEEDS_REVIEW, mock = false, reviewOpen = RALLIES, reviewTotal = RALLIES),
+                        )
+                    ),
+                )
+            )
+        }
+
+        override fun after() = server.shutdown()
+    }
+    @get:Rule(order = 1) val app = createAndroidComposeRule<ComponentActivity>()
+
+    private fun text(id: Int, vararg arguments: Any) = app.activity.getString(id, *arguments)
+    private fun waitFor(text: String) = app.waitUntil(20_000) { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    private fun shown(text: String) = app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    private fun tap(text: String) = app.onNodeWithText(text).performClick()
+    private fun back() {
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+    }
+
+    private fun openTheReport() {
+        ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = server.url("/v1").toString()
+        app.setContent { VolleyStatTheme { VolleyStatApp(clipPlayer = { _, _, _, _ -> ClipPlaceholder() }) } }
+        app.onAllNodesWithText("$HOME_TEAM - $AWAY_TEAM", substring = true).onFirst().performClick()
+        waitFor(text(R.string.report_open_review, RALLIES))
+    }
+
+    private fun openTheReview() {
+        openTheReport()
+        tap(text(R.string.report_open_review, RALLIES))
+        waitFor(text(R.string.review_ask_title))
+    }
+
+    @Test fun theReviewAsksOnceWhatToAskAndKeepsTheAnswerForTheNextMatch() {
+        openTheReview()
+        // Going back without an answer decides nothing: the next time the question is there again.
+        back()
+        waitFor(text(R.string.report_open_review, RALLIES))
+        tap(text(R.string.report_open_review, RALLIES))
+        waitFor(text(R.string.review_ask_title))
+        tap(text(R.string.review_ask_winner))
+        waitFor(text(R.string.review_question_winner))
+        tap(HOME_TEAM)
+        waitFor(text(R.string.review_position, 2, RALLIES))
+        assertTrue("no detail was asked for", scopes.all { it == "SCORE" })
+
+        back()
+        waitFor(text(R.string.report_open_review, RALLIES - 1))
+        tap(text(R.string.report_open_review, RALLIES - 1))
+        waitFor(text(R.string.review_position, 2, RALLIES))
+        assertEquals("the question came once", false, shown(text(R.string.review_ask_title)))
+    }
+
+    @Test fun theNoticeOfTheReportOpensExactlyTheRallyTheScoreStopsAt() {
+        openTheReview()
+        tap(text(R.string.review_ask_winner))
+        waitFor(text(R.string.review_position, 1, RALLIES))
+        tap(HOME_TEAM)
+        waitFor(text(R.string.review_position, 2, RALLIES))
+        tap(text(R.string.review_unsure))
+        waitFor(text(R.string.review_position, 3, RALLIES))
+        tap(text(R.string.review_skip))
+
+        // Rally 3 is the open card. The score already stops at rally 2, which has the answer "not sure".
+        waitFor(text(R.string.review_end_stop, 2))
+        app.onNodeWithText(text(R.string.review_end_unsure_winners, 1)).assertIsDisplayed()
+        app.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
+        tap(text(R.string.action_open_report))
+
+        waitFor(text(R.string.report_score_stopped, 2))
+        tap(text(R.string.action_go_to_rally, 2))
+        waitFor(text(R.string.review_position, 2, RALLIES))
+        app.onNodeWithText(text(R.string.review_your_answer)).assertIsDisplayed()
+        tap(AWAY_TEAM)
+        waitFor(text(R.string.review_position, 3, RALLIES))
+        back()
+        // The report below was read again, and now it names the next rally.
+        waitFor(text(R.string.report_score_stopped, 3))
+    }
+
+    @Test fun theSwitchOnTheReportBringsTheDetailQuestionsOfPointsThatAreDecided() {
+        (1..RALLIES).forEach { answers["w$it"] = "HOME" }
+        ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = server.url("/v1").toString()
+        app.setContent { VolleyStatTheme { VolleyStatApp(clipPlayer = { _, _, _, _ -> ClipPlaceholder() }) } }
+        app.onAllNodesWithText("$HOME_TEAM - $AWAY_TEAM", substring = true).onFirst().performClick()
+        waitFor(text(R.string.report_details_missing, RALLIES, RALLIES))
+        app.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
+        app.onNodeWithText(text(R.string.action_go_review)).performScrollTo().performClick()
+
+        // The switch was the answer, so the review asks no second time. The first open card is the type of the first point.
+        waitFor(text(R.string.review_question_action))
+        app.onNodeWithText(text(R.string.review_position, 2, 2 * RALLIES)).assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.review_ask_title)))
+        assertEquals("ALL", scopes.last())
+    }
+}

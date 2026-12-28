@@ -556,7 +556,7 @@ class SmallScreenTest {
         val away = "Karşıyaka Gençlik B"
         val card = ReviewCard("c1", "r1", 1, ReviewCard.RALLY_WINNER, "SCORE", 2_000, 9_000, null, listOf(ReviewCard.HOME, ReviewCard.AWAY, ReviewCard.NOT_A_RALLY, ReviewCard.UNSURE), "OPEN", null, 1)
         listOf(smallest, large, largest, narrowLargest, usual.copy(scale = 2f)).forEach { phone ->
-            on(phone, content = { ReviewScreen(match(home, away), AnalysisUi("m1", JobLoad.READY, job, ReviewDeck(listOf(card), 0, 1)), emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }) {
+            on(phone, content = { ReviewScreen(match(home, away), AnalysisUi("m1", JobLoad.READY, job, ReviewDeck(listOf(card), 0, 1)), false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }) {
                 listOf(home, away, text(R.string.review_not_a_rally), text(R.string.review_unsure)).forEach { assertWhole("'$it' on $phone", word(it)) }
             }
         }

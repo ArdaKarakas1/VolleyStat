@@ -50,6 +50,7 @@ import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.gapTarget
 import com.voleybolveveleybol.volleystat.model.rallyTarget
 import com.voleybolveveleybol.volleystat.model.status
+import com.voleybolveveleybol.volleystat.model.winnerOf
 import com.voleybolveveleybol.volleystat.ui.screens.ClipPlayer
 import com.voleybolveveleybol.volleystat.ui.screens.DeleteAccountScreen
 import com.voleybolveveleybol.volleystat.ui.screens.EditorVideo
@@ -133,6 +134,8 @@ private object Routes {
     const val REVIEW = "review/{id}"
     /** The review, opened on the winner question of one rally. */
     const val REVIEW_AT = "review/{id}/at/{rally}"
+    /** The review, opened on the winner question of the rally the set score stops at. */
+    const val REVIEW_STOP = "review/{id}/stop"
     const val REPORT = "report/{id}"
     const val PLAYERS = "players/{id}"
     const val RALLIES = "rallies/{id}"
@@ -151,6 +154,9 @@ private object Routes {
     fun status(id: String) = "status/$id"
     fun review(id: String) = "review/$id"
     fun reviewAt(id: String, rallyId: String) = "review/$id/at/$rallyId"
+    fun reviewStop(id: String) = "review/$id/stop"
+    /** Every route the review opens on. */
+    val REVIEWS = setOf(REVIEW, REVIEW_AT, REVIEW_STOP)
     fun report(id: String) = "report/$id"
     fun players(id: String) = "players/$id"
     fun rallies(id: String) = "rallies/$id"
@@ -298,7 +304,7 @@ fun VolleyStatApp(
     }
 
     @Composable
-    fun ReviewRoute(match: MatchRecord?, route: String, atRally: String?) {
+    fun ReviewRoute(match: MatchRecord?, route: String, atRally: String? = null, atScoreStop: Boolean = false) {
         val videoId = match?.check?.videoId
         if (match == null || videoId == null) {
             LaunchedEffect(Unit) { leave(route) }
@@ -321,17 +327,17 @@ fun VolleyStatApp(
         var opened by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(shown.job?.id) {
             if (shown.job != null) {
-                if (opened) viewModel.loadReview(keepCursor = true) else viewModel.loadReview(atRally = atRally)
+                if (opened) viewModel.loadReview(keepCursor = true) else viewModel.loadReview(atRally = atRally, atScoreStop = atScoreStop)
             }
         }
         LaunchedEffect(shown.deck != null) { if (shown.deck != null) opened = true }
         // The scorer belongs to the side that won the rally, as answered on that rally's winner card.
-        val winner = shown.deck?.cards?.firstOrNull { it.rallyId == shown.card?.rallyId && it.questionType == ReviewCard.RALLY_WINNER }?.answer
+        val winner = shown.card?.let { shown.deck?.winnerOf(it) }
         val url = remember(videoId, state.settings.serverTarget) { viewModel.api().videoContentUrl(videoId) }
         ReviewScreen(
-            match, shown,
+            match, shown, state.detailQuestions,
             scorerRoster = roster(if (winner == ReviewCard.AWAY) match.awayTeamId else match.homeTeamId),
-            onAnswer = viewModel::answerReview, onMove = viewModel::moveReview, onDetail = viewModel::setReviewDetail,
+            onAnswer = viewModel::answerReview, onMove = viewModel::moveReview, onDetail = viewModel::setDetailQuestions,
             onOpenReport = {
                 // The report may already be below: going back to it shows the one report there is, and it reloads.
                 if (!nav.popBackStack(Routes.report(match.localId), inclusive = false)) {
@@ -341,7 +347,7 @@ fun VolleyStatApp(
             onBack = { nav.popBackStack() },
             // The session goes with every request of the player, in a header (design 10.5).
             clip = { card -> clipPlayer(url, card.clipStartMs, card.clipEndMs, viewModel.playbackHeaders()) },
-            onRetry = { viewModel.retryReview(match.localId, atRally.takeIf { !opened }) },
+            onRetry = { viewModel.retryReview(match.localId, atRally.takeIf { !opened }, atScoreStop && !opened) },
             onFixRally = { card -> go(Routes.rally(match.localId, card.rallyId)) },
             // The list may already be below, when this review was opened from it. Going back to it keeps the
             // way back short: review and list would otherwise pile up, two screens for every round.
@@ -378,7 +384,7 @@ fun VolleyStatApp(
                 val startMs = remember { rally?.startMs ?: target.windowStartMs }
                 // Opened from a review card, the question is the screen below. Opened from the list, it takes the editor's place.
                 val below = remember { nav.previousBackStackEntry?.destination?.route }
-                val fromReview = below == Routes.REVIEW || below == Routes.REVIEW_AT
+                val fromReview = below in Routes.REVIEWS
                 RallyEditorScreen(
                     target, shown, editorVideo(url, startMs, viewModel.playbackHeaders()),
                     onMove = { start, end -> if (rally != null) viewModel.moveRally(rally.id, start, end, entry.id) },
@@ -782,10 +788,11 @@ fun VolleyStatApp(
                     )
                 }
             }
-            composable(Routes.REVIEW) { entry -> ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW, atRally = null) }
+            composable(Routes.REVIEW) { entry -> ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW) }
             composable(Routes.REVIEW_AT) { entry ->
                 ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW_AT, atRally = entry.arguments?.getString("rally"))
             }
+            composable(Routes.REVIEW_STOP) { entry -> ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW_STOP, atScoreStop = true) }
             composable(Routes.REPORT) { entry ->
                 val match = match(entry.arguments?.getString("id"))
                 if (match == null) {
@@ -798,6 +805,7 @@ fun VolleyStatApp(
                         onOpenReview = { go(Routes.review(match.localId)) }, onOpenPlayers = { go(Routes.players(match.localId)) },
                         onOpenStatus = { go(Routes.status(match.localId)) }, onRetry = { viewModel.loadReport(match.localId) },
                         onBack = { nav.popBackStack() }, onOpenRallies = { go(Routes.rallies(match.localId)) },
+                        onOpenStop = { go(Routes.reviewStop(match.localId)) }, detail = state.detailQuestions, onDetail = viewModel::setDetailQuestions,
                     )
                 }
             }

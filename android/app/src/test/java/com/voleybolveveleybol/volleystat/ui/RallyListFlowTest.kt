@@ -233,6 +233,8 @@ class RallyListFlowTest {
             TestAccounts.seed(
                 ApplicationProvider.getApplicationContext(),
                 StoredState(
+                    // This phone was asked before which questions the review shall ask, so each review opens on its card.
+                    detailQuestions = false,
                     matches = listOf(
                         MatchRecord(
                             "m1", HOME_TEAM, AWAY_TEAM, 1L, LocalVideo("/none/m1.mp4", VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),

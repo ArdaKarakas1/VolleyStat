@@ -66,6 +66,8 @@ class AccountFiles(private val filesDir: File) {
                 matches = own.matches + old.matches.filter { match -> own.matches.none { it.localId == match.localId } }.map(::relocate),
                 teams = own.teams + old.teams.filter { team -> own.teams.none { it.id == team.id } },
                 draft = if (own.draft.started) own.draft else draft,
+                // The old files are from before the review asked this, so only the account can have an answer.
+                detailQuestions = own.detailQuestions,
             )
         )
         legacyStore.delete()

@@ -68,6 +68,20 @@ class LocalStoreTest {
         assertFalse("a match the server never refused carries no mark", loaded.matches[0].noAccess)
     }
 
+    @Test fun theAnswerAboutTheDetailQuestionsIsKeptAndAFileWithoutOneLeavesItOpen() {
+        val file = File(folder.root, "state.json")
+        listOf(null, true, false).forEach { answer ->
+            LocalStore(file).save(StoredState(teams = listOf(Team("t1", "A Takımı")), detailQuestions = answer))
+            assertEquals(answer, LocalStore(file).load().detailQuestions)
+            // A file of an earlier version has no such key.
+            assertEquals(answer != null, "detailQuestions" in file.readText())
+        }
+        // An answer this version can not read is no answer. The matches and rosters of the file stay.
+        file.writeText(file.readText().replace("\"detailQuestions\":false", "\"detailQuestions\":\"SOMETIMES\""))
+        assertNull(LocalStore(file).load().detailQuestions)
+        assertEquals("A Takımı", LocalStore(file).load().teams.single().name)
+    }
+
     @Test fun theEndOfARecordingIsKeptAndAnOldFileSaysNothingAboutIt() {
         val file = File(folder.root, "state.json")
         EarlyEnd.entries.forEach { reason ->
