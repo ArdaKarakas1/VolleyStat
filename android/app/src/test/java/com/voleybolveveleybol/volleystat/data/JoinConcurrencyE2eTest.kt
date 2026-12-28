@@ -169,7 +169,9 @@ class JoinConcurrencyE2eTest {
         val head = queue.first()
         val offer = head.offered.soon("an offer to the head of the queue")
         assertEquals(Seat.STARTER, offer.seat)
-        assertTrue("${offer.offerRemainingMs}", offer.offerRemainingMs!! in 1..8_000)
+        // An offer lasts eight seconds. Without the change that wakes the poll the phone would read it only when the server
+        // answers every poll after three quiet seconds.
+        assertTrue("${offer.offerRemainingMs} ms of the offer are left", offer.offerRemainingMs!! in 6_000..8_000)
         val held = head.kept.soon("the seat that the head acknowledged")
         assertEquals(listOf(AttemptState.HOLDING, Seat.STARTER), listOf(held.state, held.seat))
         assertEquals(AttemptState.JOINED, head.api.decide(held.id, Decision.ACCEPT).state)

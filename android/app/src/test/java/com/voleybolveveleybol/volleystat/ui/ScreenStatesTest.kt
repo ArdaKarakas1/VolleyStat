@@ -755,7 +755,7 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.action_create_account)).performClick()
         compose.onNodeWithText(text(R.string.action_login)).performClick()
         assertEquals(1 to 1, created to login)
-        // Kod Gir comes with the invite links (slice B6).
+        // Kod Gir comes with the join screens (slice B6).
         assertFalse(shown("Kod Gir"))
     }
 

@@ -324,7 +324,10 @@ class ApiClient(
     private inline fun <reified T : Enum<T>> JSONObject.enumOf(name: String): T =
         enumValues<T>().firstOrNull { it.name == getString(name) } ?: throw org.json.JSONException("$name: ${getString(name)}")
 
-    private fun parseSchedule(team: JSONObject) = team.optJSONObject("schedule")?.let { Schedule(it.getInt("weekday"), it.getString("time")) }
+    /** A text that has to be there. getString() would read a JSON null as the four letters "null". */
+    private fun JSONObject.text(name: String): String = get(name) as? String ?: throw org.json.JSONException("$name: ${get(name)}")
+
+    private fun parseSchedule(team: JSONObject) = team.optJSONObject("schedule")?.let { Schedule(it.getInt("weekday"), it.text("time")) }
 
     private fun parseSeatCount(json: JSONObject) = SeatCount(json.getInt("seats"), json.getInt("taken"), json.getInt("left"), json.getInt("deciding"))
 
@@ -388,19 +391,19 @@ class ApiClient(
         is LinkRef.Code -> JSONObject().put("code", link.code)
     }
 
-    /** Reads the number that the state of the attempt promises, and none that belongs to another state. */
+    /** Reads the seat and the number that the state of the attempt promises, and no number that belongs to another state. */
     private fun parseAttempt(json: JSONObject): JoinAttempt {
         val state = json.enumOf<AttemptState>("state")
         val seats = json.getJSONObject("seats")
         return JoinAttempt(
-            id = json.getString("id"), state = state, reason = json.optStringOrNull("reason"),
-            seat = if (json.isNull("seat")) null else json.enumOf<Seat>("seat"), target = parseTarget(json.getJSONObject("target")),
+            id = json.text("id"), state = state, reason = json.optStringOrNull("reason"),
+            seat = if (json.isNull("seat") && !state.hasSeat) null else json.enumOf<Seat>("seat"), target = parseTarget(json.getJSONObject("target")),
             seats = SeatCounts(parseSeatCount(seats.getJSONObject("starter")), parseSeatCount(seats.getJSONObject("substitute"))),
             ahead = if (state == AttemptState.WAITING) json.getJSONObject("queue").getInt("ahead") else null,
             offerRemainingMs = if (state == AttemptState.OFFERED) json.getJSONObject("offer").getLong("remainingMs") else null,
             decisionRemainingMs = if (state == AttemptState.HOLDING) json.getJSONObject("decision").getLong("remainingMs") else null,
             outcome = if (state.open) null else parseOutcome(json.getJSONObject("outcome")),
-            linkLive = json.getJSONObject("link").getBoolean("live"), view = json.getString("view"),
+            linkLive = json.getJSONObject("link").getBoolean("live"), view = json.text("view"),
             waitedMs = json.getLong("waitedMs"), serverTime = json.getLong("serverTime"), pollLimited = json.optBoolean("pollLimited", false),
         )
     }
@@ -408,11 +411,12 @@ class ApiClient(
     /** The invites this app knows lead to a team, so an attempt at anything else has no team to read. */
     private fun parseTarget(json: JSONObject): JoinTarget {
         val team = json.getJSONObject("team")
-        return JoinTarget(json.getString("poolId"), team.getString("id"), team.getString("name"), team.getString("tag"), team.intOrNull("logoVersion"), parseSchedule(team))
+        return JoinTarget(json.text("poolId"), team.text("id"), team.text("name"), team.text("tag"), team.intOrNull("logoVersion"), parseSchedule(team))
     }
 
     private fun parseOutcome(json: JSONObject) = AttemptOutcome(
-        if (json.isNull("decidedHere")) null else json.getBoolean("decidedHere"), json.getBoolean("lateAccept"), json.getBoolean("acceptArrivedInTime"),
+        // Null says that nobody decided. An answer without the field says nothing.
+        if (json.get("decidedHere") == JSONObject.NULL) null else json.getBoolean("decidedHere"), json.getBoolean("lateAccept"), json.getBoolean("acceptArrivedInTime"),
         json.intOrNull("offerWindowS"),
     )
 

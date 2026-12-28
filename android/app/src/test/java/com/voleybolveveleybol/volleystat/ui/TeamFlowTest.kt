@@ -269,7 +269,7 @@ class TeamFlowTest {
         held.countDown()
         until { !viewModel.state.value.serverTeams.busy }
         waitFor(text(R.string.seats_below_substitute, 1, 0))
-        assertTrue("the hint of S8 follows the refusal", shown(text(R.string.seats_raise_or_swap_hint)))
+        assertTrue("the hint about raising or swapping follows the refusal", shown(text(R.string.seats_raise_or_swap_hint)))
         compose.onNodeWithTag(seatToggleTag("u-2", Seat.SUBSTITUTE)).assertIsSelected()
         assertTrue(shown(text(R.string.team_seats_body)))
         // With the answer in, the system back leaves, and the refusal goes with the screen.

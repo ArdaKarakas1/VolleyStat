@@ -174,22 +174,43 @@ class JoinApiTest {
     /** An answer that this app can not read is a failed call, never a crash and never an attempt with a made-up part. */
     @Test fun anAttemptWithoutWhatItsStatePromisesIsUnreadable() {
         fun without(answer: JSONObject, name: String) = answer.apply { remove(name) }
-        listOf(
+        /** A waiting attempt whose target, or the team in it, names nothing under [name]. */
+        fun nameless(name: String, part: (JSONObject) -> JSONObject = { it.getJSONObject("team") }) =
+            attempt().also { part(it.getJSONObject("target")).put(name, JSONObject.NULL) }
+        val offer = "offer" to JSONObject().put("remainingMs", 7_900)
+        val time = "decision" to JSONObject().put("remainingMs", 9_993)
+        val accepted = listOf(
             "a state this app does not know" to attempt("PAUSED"),
             "a seat type this app does not know" to holding("LIBERO"),
             "a place in something other than a team" to attempt("WAITING", "target" to JSONObject().put("kind", "OPEN_MATCH").put("poolId", "pool-1").put("openMatch", JSONObject().put("id", "m-1"))),
             "nobody in front of a person who waits" to attempt("WAITING", "queue" to null),
             "an offer without its time" to attempt("OFFERED", "seat" to "STARTER"),
             "a hold without its time" to attempt("HOLDING", "seat" to "STARTER"),
+            "an offer without its seat" to attempt("OFFERED", offer),
+            "a hold without its seat" to attempt("HOLDING", time),
+            "a hold that names no seat at all" to without(attempt("HOLDING", time), "seat"),
+            "a person who joined without a seat" to attempt("JOINED", "outcome" to outcome(decidedHere = true)),
+            "a person who gave no seat back" to attempt("REJECTED", "outcome" to outcome(decidedHere = true)),
+            "a time that ended for no seat" to attempt("EXPIRED", "reason" to "NO_DECISION", "outcome" to outcome()),
+            "an offer of no seat that nobody took" to attempt("SKIPPED", "outcome" to outcome().put("offerWindowS", 8)),
             "an end without its outcome" to attempt("LEFT"),
+            "an end that does not say who decided" to attempt("JOINED", "seat" to "STARTER", "outcome" to without(outcome(), "decidedHere")),
+            "an attempt without an id" to attempt("WAITING", "id" to null),
+            "a view that is null" to attempt("WAITING", "view" to null),
+            "a team without a pool" to nameless("poolId") { it },
+            "a team without an id" to nameless("id"),
+            "a team without a name" to nameless("name"),
+            "a team without a tag" to nameless("tag"),
+            "a match day without its time" to nameless("time") { it.getJSONObject("team").getJSONObject("schedule") },
             "no view to poll with" to without(attempt(), "view"),
             "no state" to without(attempt(), "state"),
             "no seats" to without(attempt(), "seats"),
             "no link" to without(attempt(), "link"),
-        ).forEach { (what, answer) ->
-            val failure = failureOf { read(answer) }
-            assertEquals(what, "UNEXPECTED_ANSWER", (failure as? ApiException)?.code ?: failure.toString())
+        ).mapNotNull { (what, answer) ->
+            val failure = runCatching { read(answer) }.exceptionOrNull()
+            "$what: ${failure ?: "read"}".takeIf { (failure as? ApiException)?.code != "UNEXPECTED_ANSWER" }
         }
+        assertEquals(emptyList<String>(), accepted)
     }
 
     // ----- the calls -----
@@ -264,6 +285,25 @@ class JoinApiTest {
         // Only the route's own 204 says that the person left.
         server.enqueue(json(200, JSONObject()))
         assertEquals("UNEXPECTED_ANSWER", (failureOf { client.leaveAttempt("a-1") } as ApiException).code)
+    }
+
+    /** The seat of a person who decides lives for seconds, so no lost answer may cost the minute that an upload waits. */
+    @Test fun everyCallThatWritesGivesALostAnswerUpAfterTheShortWait() {
+        val hurried = ApiClient(server.url("/v1").toString(), correctionTimeoutMs = 300, token = "session-1")
+        mapOf<String, () -> Unit>(
+            "POST /v1/join-attempts" to { hurried.claim(LinkRef.Code("26KKGTC6")) },
+            "POST /v1/join-attempts/a-1/ack" to { hurried.acknowledge("a-1") },
+            "POST /v1/join-attempts/a-1/decision" to { hurried.decide("a-1", Decision.ACCEPT) },
+            "DELETE /v1/join-attempts/a-1" to { hurried.leaveAttempt("a-1") },
+        ).forEach { (call, send) ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val started = System.nanoTime()
+            val lost = failureOf(send)
+            val waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            assertTrue("$call: $lost", lost is SocketTimeoutException)
+            assertTrue("$call gave up after $waited ms", waited in 200..10_000)
+            assertEquals(call, line(server.takeRequest()))
+        }
     }
 
     @Test fun aRefusalKeepsItsCodeAndItsDetails() {

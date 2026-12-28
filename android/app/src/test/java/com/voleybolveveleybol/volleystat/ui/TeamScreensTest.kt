@@ -464,7 +464,7 @@ class TeamScreensTest {
         assertEquals(4 to mapOf("u-2" to Seat.SUBSTITUTE), saved.last())
     }
 
-    @Test fun noTeamScreenOffersAnInviteOrACodeBeforeInvitesExist() {
+    @Test fun noTeamScreenOffersAnInviteOrACodeBeforeAScreenShowsAnInvite() {
         val screens: List<@Composable () -> Unit> = listOf(
             { TeamsScreen(TeamsUi(teams = listOf(team(members = squad, newJoins = 1))), {}, {}, {}) },
             { TeamsScreen(TeamsUi(teams = emptyList()), {}, {}, {}) },
@@ -481,7 +481,7 @@ class TeamScreensTest {
             assertTrue("the screen shows something", all.isNotEmpty())
             all.forEach { shown ->
                 listOf("Kod Gir", "davet", "bağlantı", "Paylaş", "kod").forEach { word ->
-                    assertFalse("'$shown' names $word before invites exist", shown.contains(word, ignoreCase = true))
+                    assertFalse("'$shown' names $word before a screen shows an invite", shown.contains(word, ignoreCase = true))
                 }
             }
         }
@@ -497,7 +497,7 @@ class TeamScreensTest {
 
     private fun button(label: String) = compose.onNode(hasClickAction() and hasText(label))
 
-    @Test fun theRemovalDialogNamesTheBlockAndOffersNoLinkSwitchBeforeInvitesExist() {
+    @Test fun theRemovalDialogNamesTheBlockAndOffersNoLinkSwitchBeforeAScreenShowsAnInvite() {
         val removed = mutableListOf<String>()
         teamScreen(team(members = squad), TeamActions(onRemove = { id, done -> removed += id; done() }))
         // The captain's own row has no menu; another member's row has one.
@@ -506,7 +506,7 @@ class TeamScreensTest {
         compose.onNodeWithText(text(R.string.action_remove_member)).performClick()
         assertTrue(shown(text(R.string.member_remove_title, "Ece")))
         assertTrue(shown(text(R.string.member_remove_body_no_invite)))
-        // No Bağlantıyı da Yenile before invites exist: no switch and no word of a link.
+        // No Bağlantıyı da Yenile before a screen shows an invite: no switch and no word of a link.
         assertTrue(compose.onAllNodes(androidx.compose.ui.test.isToggleable()).fetchSemanticsNodes().isEmpty())
         everything().forEach { shown -> listOf("bağlantı", "Yenile", "davet").forEach { assertFalse("'$shown' names $it", shown.contains(it, ignoreCase = true)) } }
         // Vazgeç sends nothing; Takımdan Çıkar sends the member.

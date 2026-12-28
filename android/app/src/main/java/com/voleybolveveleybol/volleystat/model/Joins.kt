@@ -34,22 +34,26 @@ data class InviteInfo(val state: InviteState, val closedReason: String?, val exp
         "token=${if (token == null) "none" else "<hidden>"}, code=${if (code == null) "none" else "<hidden>"})"
 }
 
-/** Where an attempt to join stands. An attempt that is no longer [open] never opens again. */
-enum class AttemptState(val open: Boolean = false) {
+/**
+ * Where an attempt to join stands. An attempt that is no longer [open] never opens again. A person reaches a state that
+ * [hasSeat] only with a seat, so the server always names its type there. After the other ends an attempt can have one too:
+ * its invite closed while the person decided.
+ */
+enum class AttemptState(val open: Boolean = false, val hasSeat: Boolean = false) {
     /** In the queue. The person keeps the place as long as the phone polls. */
     WAITING(open = true),
     /** A seat came free and the server offers it to this person. The phone acknowledges to start the time to decide. */
-    OFFERED(open = true),
+    OFFERED(open = true, hasSeat = true),
     /** The server keeps a seat for this person, who decides now. */
-    HOLDING(open = true),
+    HOLDING(open = true, hasSeat = true),
     /** The person took the seat and is a member. */
-    JOINED,
+    JOINED(hasSeat = true),
     /** The person gave the seat back. */
-    REJECTED,
+    REJECTED(hasSeat = true),
     /** No decision reached the server in time. */
-    EXPIRED,
+    EXPIRED(hasSeat = true),
     /** The phone never acknowledged the offer. */
-    SKIPPED,
+    SKIPPED(hasSeat = true),
     /** The server heard nothing from the waiting phone for too long. */
     DROPPED,
     /** The person left the queue. */

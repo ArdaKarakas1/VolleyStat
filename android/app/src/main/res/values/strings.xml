@@ -754,7 +754,7 @@
     <string name="username_invalid">Kullanıcı adı 3 ile 30 karakter arasında olmalı, bir harfle başlamalı ve yalnız a-z harfleri, rakam, nokta ve alt çizgi taşımalı.</string>
     <!-- The server's whole rule (API_V1 section 10): ".." meets length and characters and is refused for want of a letter or digit. -->
     <string name="display_name_invalid">Görünen ad 2 ile 40 karakter arasında olmalı ve en az bir harf ya da rakam içermeli. Görünen ad harf ve rakamın yanında yalnız boşluk, nokta, kesme işareti ve kısa çizgi taşıyabilir.</string>
-    <!-- 403 SIGNUP_CLOSED. Invite links come with a later slice, so this app can open an account with a code only. -->
+    <!-- 403 SIGNUP_CLOSED. No screen takes an invite yet, so a person opens an account here with a code only. -->
     <string name="register_gate">Sunucu şimdilik yalnızca kayıt koduyla hesap açar. Kayıt kodunu Voleybol Ve Veleybol verir. Kodu kayıt kodu alanına yazıp yeniden deneyebilirsin.</string>
     <string name="register_code_invalid">Sunucu bu kayıt kodunu kabul etmedi. Kodu kontrol edebilir ya da Voleybol Ve Veleybol\'dan yeni bir kod isteyebilirsin.</string>
     <!-- 403 SIGNUP_CODE_INVALID after health said OPEN (slice B4): a registration without a code opens an account there. -->

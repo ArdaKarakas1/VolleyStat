@@ -777,7 +777,7 @@ class AppViewModelTeamsTest {
         await("the mark and the list after it") {
             marks().size == 1 && seen.indexOfLast { it.key == "GET /teams" } > seen.indexOf(marks().single()) && !vm.state.value.serverTeams.loading
         }
-        assertEquals("the screen counts the member the app marks seen (P6-C3)", 1, vm.state.value.serverTeams.opened?.recentJoins)
+        assertEquals("the screen counts the member the app marks seen", 1, vm.state.value.serverTeams.opened?.recentJoins)
         assertEquals("2026-11-21T12:00:00Z", JSONObject(marks().single().body).getString("upTo"))
         assertEquals(0, vm.state.value.serverTeams.badge)
 
