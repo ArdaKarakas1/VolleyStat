@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ReportLoad
 import com.voleybolveveleybol.volleystat.model.MatchRecord
@@ -293,7 +296,11 @@ fun ReportScreen(
             else -> {
                 if (report.mock) DemoBanner()
                 ScoreHeader(match, report)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                // Large text on a small phone leaves the second chip no room next to the first, so it goes under it.
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     when (report.verificationStatus) {
                         "VERIFIED" -> StatusChip(stringResource(R.string.report_verification_done), Tone.POSITIVE)
                         "PARTIALLY_VERIFIED" -> StatusChip(stringResource(R.string.report_verification_partial), Tone.CAUTION)
@@ -461,10 +468,12 @@ fun PlayersScreen(
                             Text(stringResource(R.string.players_col_number), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = number)
                             Text(stringResource(R.string.players_col_player), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                         }
+                        // A name that is wider than its column gets smaller letters: five columns share the width of a small phone.
+                        val header = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                         columns.forEach {
-                            Text(
-                                stringResource(it), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center, maxLines = 1, softWrap = false, modifier = if (stacked) Modifier.weight(1f) else cell,
+                            BasicText(
+                                stringResource(it), style = header, maxLines = 1, softWrap = false, modifier = if (stacked) Modifier.weight(1f).padding(horizontal = 2.dp) else cell,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = header.fontSize),
                             )
                         }
                     }

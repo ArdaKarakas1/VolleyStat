@@ -158,7 +158,7 @@
     <!-- Slice B4, plan P7: the team settings and the logo, member management and Çıkarılanlar (design 2.12 E and F, 4.2, 4.3, 10.1).
          Verbatim from the design: transfer_captain_limit, blocked_title, action_unblock, jersey_title, jersey_taken, action_not_now (2.12 E's
          button), action_leave_team, action_transfer_captain. Shortened from the design (plan §11.2, each a subset of its sentences, word for
-         word): member_remove_body_no_invite (sentences 1 and 4 of member_remove_body: no invite exists before slice B5, U4) and
+         word): member_remove_body_no_invite (sentences 1 and 4 of member_remove_body: this app version shows no invite) and
          team_jersey_body (sentence 1 of jersey_body: match rosters come with B8, U6). The others are new proposals of the plan (U7). -->
     <string name="action_team_settings">Takım Ayarları</string>
     <string name="field_logo">Logo</string>

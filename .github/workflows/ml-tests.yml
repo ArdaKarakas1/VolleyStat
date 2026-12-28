@@ -4,11 +4,13 @@ on:
     branches: [main]
     # base.py and __init__.py are the interface and the registry the adapter test imports;
     # only this workflow runs that test, because backend-tests does not install volleystat_ml.
+    # report.py holds the set and match rules that tests/test_official.py compares with official.py.
     paths:
       - "ml/**"
       - "backend/app/analyzers/motion_baseline.py"
       - "backend/app/analyzers/base.py"
       - "backend/app/analyzers/__init__.py"
+      - "backend/app/report.py"
       - ".github/workflows/ml-tests.yml"
   pull_request:
     paths:
@@ -16,6 +18,7 @@ on:
       - "backend/app/analyzers/motion_baseline.py"
       - "backend/app/analyzers/base.py"
       - "backend/app/analyzers/__init__.py"
+      - "backend/app/report.py"
       - ".github/workflows/ml-tests.yml"
 permissions:
   contents: read

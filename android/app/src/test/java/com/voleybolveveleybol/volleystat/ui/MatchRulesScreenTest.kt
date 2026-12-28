@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -25,8 +26,11 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -34,6 +38,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -321,10 +326,20 @@ class MatchRulesScreenTest {
             compose.waitForIdle()
             val screen = compose.onRoot().getUnclippedBoundsInRoot()
             val button = compose.onNodeWithText(save).assertIsEnabled().getUnclippedBoundsInRoot()
-            val line = compose.onNodeWithText(notice).assertIsDisplayed().getUnclippedBoundsInRoot()
+            // The notice scrolls in a part of its own, so what counts is the part of it that shows, and that it starts there.
+            val line = compose.onNodeWithText(notice).assertIsDisplayed().getBoundsInRoot()
+            val title = compose.onNodeWithText(text(R.string.rule_title)).getUnclippedBoundsInRoot()
             assertTrue("at ${size}x the whole Save button is on the screen", button.top >= line.bottom && button.bottom <= screen.bottom)
-            assertTrue("at ${size}x the notice starts under the title", line.top >= compose.onNodeWithText(text(R.string.rule_title)).getUnclippedBoundsInRoot().bottom)
-            println("STALE_NOTICE scale=$size notice=${line.bottom - line.top} above=${line.top - compose.onNodeWithText(text(R.string.rule_title)).getUnclippedBoundsInRoot().bottom}")
+            assertEquals("at ${size}x the notice shows from its first line", compose.onNodeWithText(notice).getUnclippedBoundsInRoot().top.value, line.top.value, 0.5f)
+            // Two rows of the smallest height, with the text that belongs to them.
+            assertTrue("at ${size}x the questions keep ${line.top - title.bottom}", line.top - title.bottom >= 120.dp)
+            // What does not show of it is one move of the finger away, and Save stays where it is.
+            val around = compose.onNode(hasAnyDescendant(hasText(notice)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange), useUnmergedTree = true)
+            around.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 9_999f) }
+            compose.waitForIdle()
+            assertEquals("at ${size}x the notice can be read to its end", compose.onNodeWithText(notice).getUnclippedBoundsInRoot().bottom.value, compose.onNodeWithText(notice).getBoundsInRoot().bottom.value, 0.5f)
+            assertEquals(button.top.value, compose.onNodeWithText(save).getUnclippedBoundsInRoot().top.value, 0.5f)
+            around.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -9_999f) }
             // The questions scroll in what is left, and a row comes within reach of a finger.
             val other = if (size == 1.5f) threeSets else twoSets
             tap(other)

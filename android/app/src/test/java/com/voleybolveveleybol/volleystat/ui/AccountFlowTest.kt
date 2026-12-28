@@ -340,7 +340,7 @@ class AccountFlowTest {
         val before = launch()
         logIn("ali", "yanlış bir şifre")
         compose.waitUntil(10_000) { standIn.requests.any { it.first == "POST /auth/login" } }
-        // A dark theme switch, a language change or a larger font recreates the screen while the answer is on its way.
+        // A language change or a larger font recreates the screen while the answer is on its way.
         scenario!!.recreate()
         lateinit var after: AppViewModel
         scenario!!.onActivity { after = ViewModelProvider(it)[AppViewModel::class.java] }
@@ -410,7 +410,7 @@ class AccountFlowTest {
         field(R.string.field_new_password).performTextInput("yeni ve uzun şifre 77")
         button(R.string.action_change_password).performClick()
         compose.waitUntil(10_000) { standIn.requests.any { it.first == "PUT /me/password" } }
-        // A dark theme switch rebuilds the screen while the change is on its way; the call goes on (F8).
+        // A new text size rebuilds the screen while the change is on its way; the call goes on (F8).
         scenario!!.recreate()
         held.countDown()
         waitFor(text(R.string.password_changed))
