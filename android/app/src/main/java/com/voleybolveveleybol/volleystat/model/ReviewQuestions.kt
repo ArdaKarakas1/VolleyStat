@@ -3,6 +3,24 @@ package com.voleybolveveleybol.volleystat.model
 /** The answer to the winner question of the rally [card] belongs to: the side whose player a "who scored" card asks for. */
 fun ReviewDeck.winnerOf(card: ReviewCard): String? = cards.firstOrNull { it.rallyId == card.rallyId && it.questionType == ReviewCard.RALLY_WINNER }?.answer
 
+/** A jersey as a person typed it: at most two digits, without a leading zero (1 to 99, or empty). The server refuses JERSEY:07 and JERSEY:0. */
+fun typedJersey(typed: String) = typed.filter(Char::isDigit).take(2).trimStart('0')
+
+/** One number the "who scored" question offers. [name] is the roster's, null when the roster has none for this number. */
+data class ScorerChoice(val jersey: Int, val name: String? = null)
+
+/**
+ * The numbers to offer for a point of [side]: the roster's, and the ones a person already chose for this team in this
+ * match. The second kind is read from the answers of the cards and kept nowhere else, so it survives a restart of the
+ * app, and a number that was typed wrong and corrected is not offered again. One number is one entry: the roster names it.
+ */
+fun scorerChoices(roster: List<Player>, deck: ReviewDeck, side: String?): List<ScorerChoice> {
+    val won = deck.cards.filter { it.questionType == ReviewCard.RALLY_WINNER && side != null && it.answer == side }.map { it.rallyId }.toSet()
+    val chosen = deck.cards.filter { it.questionType == ReviewCard.SCORER && it.rallyId in won }.mapNotNull { ReviewCard.jerseyOf(it.answer) }
+    val named = roster.mapNotNull { player -> player.jersey?.let { ScorerChoice(it, player.name.ifBlank { null }) } }
+    return (named + chosen.map { ScorerChoice(it) }).distinctBy { it.jersey }.sortedBy { it.jersey }
+}
+
 /**
  * What the cards leave undecided, by what the report does with it. A rally without a winner is in no number of the
  * report ([openWinners], [unsureWinners]). A rally with a winner counts for its team whether or not the questions about

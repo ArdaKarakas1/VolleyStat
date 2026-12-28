@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** What the review and the report read out of the cards: what is still open, and where the score stops. */
+/** What the review and the report read out of the cards: the jerseys to offer, what is still open, and where the score stops. */
 class ReviewQuestionsTest {
     private val none = StatValue(null, StatValue.UNKNOWN)
     private val noTeam = TeamStats(none, none, none, none, none)
@@ -18,6 +18,44 @@ class ReviewQuestionsTest {
     private fun winner(rally: Int, answer: String?) = card(rally, ReviewCard.RALLY_WINNER, answer)
     private fun type(rally: Int, answer: String?) = card(rally, ReviewCard.TERMINAL_ACTION, answer)
     private fun scorer(rally: Int, answer: String?) = card(rally, ReviewCard.SCORER, answer)
+
+    // ----- Who scored -----
+
+    @Test fun aNumberTypedInThisMatchIsOfferedAgainForTheSameTeamOnly() {
+        val deck = deck(
+            winner(1, ReviewCard.AWAY), scorer(1, "JERSEY:14"),
+            winner(2, ReviewCard.HOME), scorer(2, "JERSEY:9"),
+            winner(3, ReviewCard.AWAY), scorer(3, "JERSEY:3"),
+            winner(4, ReviewCard.AWAY), scorer(4, "JERSEY:14"),
+            winner(5, ReviewCard.AWAY), scorer(5, ReviewCard.UNKNOWN_PLAYER),
+            winner(6, ReviewCard.AWAY), scorer(6, null),
+        )
+        assertEquals(listOf(ScorerChoice(3), ScorerChoice(14)), scorerChoices(emptyList(), deck, ReviewCard.AWAY))
+        assertEquals(listOf(ScorerChoice(9)), scorerChoices(emptyList(), deck, ReviewCard.HOME))
+        assertEquals("a match without an answer offers no number", emptyList<ScorerChoice>(), scorerChoices(emptyList(), deck(winner(1, ReviewCard.HOME), scorer(1, null)), ReviewCard.HOME))
+    }
+
+    @Test fun aTypedNumberOfARosterPlayerIsThatPlayerAndNoSecondEntry() {
+        val roster = listOf(Player("p1", "Deniz", 7), Player("p2", "Ece", 12), Player("p3", "Numarasız", null), Player("p4", "", 4))
+        val deck = deck(winner(1, ReviewCard.HOME), scorer(1, "JERSEY:7"), winner(2, ReviewCard.HOME), scorer(2, "JERSEY:9"))
+        assertEquals(
+            "in the order of the numbers, the player without one left out",
+            listOf(ScorerChoice(4), ScorerChoice(7, "Deniz"), ScorerChoice(9), ScorerChoice(12, "Ece")), scorerChoices(roster, deck, ReviewCard.HOME),
+        )
+    }
+
+    @Test fun onlyTheAnswerOfTheCardMakesANumberOneOfThisMatch() {
+        // The person corrected 41 to 14. Nothing else remembers a number, so the typing error is gone from the offers.
+        val deck = deck(winner(1, ReviewCard.HOME), scorer(1, "JERSEY:14"))
+        assertEquals(listOf(ScorerChoice(14)), scorerChoices(emptyList(), deck, ReviewCard.HOME))
+        // An answer this app can not read as a jersey is no offer.
+        assertEquals(emptyList<ScorerChoice>(), scorerChoices(emptyList(), deck(winner(1, ReviewCard.HOME), scorer(1, "JERSEY:100")), ReviewCard.HOME))
+    }
+
+    @Test fun aTypedJerseyIsANumberFrom1To99WithoutALeadingZero() {
+        assertEquals(listOf("7", "7", "12", "99", "", "", "10"), listOf("7", "07", "12", "991", "0", "x", "10").map(::typedJersey))
+        assertEquals("JERSEY:7", ReviewCard.jersey(typedJersey("07").toInt()))
+    }
 
     // ----- The end of the review -----
 

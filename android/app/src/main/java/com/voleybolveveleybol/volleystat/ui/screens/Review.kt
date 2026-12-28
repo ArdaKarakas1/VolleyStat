@@ -1,23 +1,28 @@
 package com.voleybolveveleybol.volleystat.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,11 +35,13 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,9 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.voleybolveveleybol.volleystat.AnalysisUi
 import com.voleybolveveleybol.volleystat.JobLoad
@@ -54,8 +65,12 @@ import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewTally
+import com.voleybolveveleybol.volleystat.model.ScorerChoice
 import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.scorerChoices
 import com.voleybolveveleybol.volleystat.model.tally
+import com.voleybolveveleybol.volleystat.model.typedJersey
+import com.voleybolveveleybol.volleystat.model.winnerOf
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
 import com.voleybolveveleybol.volleystat.ui.components.EmptyState
 import com.voleybolveveleybol.volleystat.ui.components.Notice
@@ -66,6 +81,7 @@ import com.voleybolveveleybol.volleystat.ui.components.SectionTitle
 import com.voleybolveveleybol.volleystat.ui.components.TeamBadge
 import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.components.VsCard
+import com.voleybolveveleybol.volleystat.ui.components.showWhole
 import com.voleybolveveleybol.volleystat.ui.formatClock
 import com.voleybolveveleybol.volleystat.ui.theme.Dimens
 import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
@@ -138,6 +154,83 @@ private fun AnswerPair(pair: List<String>, match: MatchRecord, answer: String?, 
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) { answers(Modifier.weight(1f).fillMaxHeight()) }
     } else {
         answers(Modifier.fillMaxWidth())
+    }
+}
+
+/** The answers of a question two in a row where each shows whole in its half, and else one in a row. The last of an odd number keeps its half. */
+@Composable
+private fun AnswerGrid(labels: List<String>, answer: @Composable (Int, Modifier, Boolean) -> Unit) {
+    if (labels.isEmpty()) return
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val two = showWhole(labels, MaterialTheme.typography.titleSmall, (maxWidth - 8.dp) / 2 - 32.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (two) {
+                labels.indices.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { answer(it, Modifier.weight(1f).fillMaxHeight(), false) }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            } else {
+                labels.indices.forEach { answer(it, Modifier.fillMaxWidth(), true) }
+            }
+        }
+    }
+}
+
+/**
+ * The answers to "who scored". A person types any number from 1 to 99, or taps one that is there: the roster's, and the ones
+ * chosen for this team earlier in this match. The two answers that need no number come first, so a full roster moves neither
+ * of them away. The app offers numbers and picks none.
+ */
+@Composable
+private fun ScorerAnswers(card: ReviewCard, choices: List<ScorerChoice>, enabled: Boolean, onAnswer: (String) -> Unit) {
+    // Both belong to the card: the next one starts with an empty field that is closed.
+    var typing by rememberSaveable(card.id) { mutableStateOf(false) }
+    var typed by rememberSaveable(card.id) { mutableStateOf("") }
+    val unknown = stringResource(R.string.review_unknown_player)
+    val unknownAnswer: @Composable (Modifier, Boolean) -> Unit = { modifier, tick ->
+        AnswerRow(unknown, card.answer == ReviewCard.UNKNOWN_PLAYER, enabled, onClick = { onAnswer(ReviewCard.UNKNOWN_PLAYER) }, modifier = modifier, tick = tick)
+    }
+    if (typing) {
+        JerseyField(typed, choices, enabled, onTyped = { typed = it }, onDone = { onAnswer(ReviewCard.jersey(it)) })
+        unknownAnswer(Modifier.fillMaxWidth(), true)
+    } else {
+        val type = stringResource(R.string.review_type_jersey)
+        AnswerGrid(listOf(type, unknown)) { index, modifier, tick ->
+            if (index == 0) SecondaryButton(type, onClick = { typing = true }, modifier = modifier, enabled = enabled) else unknownAnswer(modifier, tick)
+        }
+    }
+    if (choices.isEmpty()) Text(stringResource(R.string.review_type_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val labels = choices.map { scorerLabel(it) }
+    AnswerGrid(labels) { index, modifier, tick ->
+        val value = ReviewCard.jersey(choices[index].jersey)
+        AnswerRow(labels[index], chosen = card.answer == value, enabled = enabled, onClick = { onAnswer(value) }, modifier = modifier, tick = tick)
+    }
+}
+
+@Composable
+private fun scorerLabel(choice: ScorerChoice): String =
+    if (choice.name == null) stringResource(R.string.review_jersey, choice.jersey) else stringResource(R.string.review_jersey_named, choice.jersey, choice.name)
+
+/** The field for a jersey number. It takes the keyboard at once, and says whose number it is when the roster knows it. */
+@Composable
+private fun JerseyField(typed: String, choices: List<ScorerChoice>, enabled: Boolean, onTyped: (String) -> Unit, onDone: (Int) -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val number = typed.toIntOrNull()
+    val known = choices.firstOrNull { it.jersey == number && it.name != null }
+    val done = { if (enabled && number != null) onDone(number) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = typed, onValueChange = { onTyped(typedJersey(it)) }, enabled = enabled, singleLine = true, label = { Text(stringResource(R.string.review_jersey_field)) },
+            supportingText = known?.let { { Text(scorerLabel(it)) } }, modifier = Modifier.weight(1f).focusRequester(focus),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { done() }),
+        )
+        // As high as the field, which leaves its label the first few points of its height.
+        Button(onClick = done, enabled = enabled && number != null, shape = MaterialTheme.shapes.medium, modifier = Modifier.padding(top = 8.dp).heightIn(min = 56.dp)) {
+            Text(stringResource(R.string.action_save), style = MaterialTheme.typography.labelLarge)
+        }
     }
 }
 
@@ -214,7 +307,6 @@ private fun ReviewEnd(tally: ReviewTally) {
  * 08: a short clip and one question. One tap answers, saves and moves on. The server's
  * suggestion, when there is one, is shown as a hint and is never selected for the user.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewScreen(
     match: MatchRecord,
@@ -244,11 +336,27 @@ fun ReviewScreen(
     val tally = remember(deck) { deck?.tally() }
     // A card is what the answer is about. Without one, at the end or before the cards came, there is nothing to ask yet.
     val asksForDetails = detail == null && card != null
+    val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     FlowScaffold(
         title = stringResource(R.string.review_title), onBack = onBack,
+        // Every card starts at its question, also after an answer from the end of a long roster.
+        formScroll = rememberSaveable(card?.id, saver = ScrollState.Saver) { ScrollState(0) },
+        // The clip is what the person answers from, so it stays in sight however many answers there are below it.
+        pinned = if (deck == null || card == null || asksForDetails) null else ({
+            val answered = deck.cards.count { !it.open }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LinearProgressIndicator(progress = { if (deck.cards.isEmpty()) 0f else answered / deck.cards.size.toFloat() }, modifier = Modifier.weight(1f), drawStopIndicator = {})
+                Text(stringResource(R.string.review_position, analysis.cursor + 1, deck.cards.size), style = MaterialTheme.typography.labelMedium)
+            }
+            // The clip keeps its shape. Where the room is too low for the whole width it is narrower and stands in the middle.
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.scrim)) { clip(card) }
+            }
+        }),
         actions = if (deck == null) {
             if (loadFailed || jobProblem == JobLoad.UNREACHABLE) ({ PrimaryButton(stringResource(R.string.action_retry), onRetry) }) else null
-        } else if (asksForDetails) null else ({
+        // A person who types a number needs the room for the clip, the field and the way out. The buttons are back with the keyboard gone.
+        } else if (asksForDetails || (card != null && keyboardUp)) null else ({
             if (card == null) {
                 // The rally the set score stops at comes first: everything the report counts after it waits for this one answer.
                 val stop = deck.cards.indexOfFirst { it.id == tally?.stop?.id }
@@ -288,12 +396,6 @@ fun ReviewScreen(
             }
             asksForDetails -> DetailQuestionsChoice(onDetail)
             else -> {
-                val answered = deck.cards.count { !it.open }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LinearProgressIndicator(progress = { if (deck.cards.isEmpty()) 0f else answered / deck.cards.size.toFloat() }, modifier = Modifier.weight(1f), drawStopIndicator = {})
-                    Text(stringResource(R.string.review_position, analysis.cursor + 1, deck.cards.size), style = MaterialTheme.typography.labelMedium)
-                }
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.scrim)) { clip(card) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         stringResource(R.string.review_rally, card.rallySequence, formatClock(card.clipStartMs)), style = MaterialTheme.typography.bodySmall,
@@ -315,15 +417,25 @@ fun ReviewScreen(
                 }
 
                 var pointTypesOpen by rememberSaveable { mutableStateOf(false) }
+                val side = deck.winnerOf(card)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(when (card.questionType) {
-                            ReviewCard.TERMINAL_ACTION -> R.string.review_question_action
-                            ReviewCard.SCORER -> R.string.review_question_scorer
-                            else -> R.string.review_question_winner
-                        }),
-                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
-                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            stringResource(when (card.questionType) {
+                                ReviewCard.TERMINAL_ACTION -> R.string.review_question_action
+                                ReviewCard.SCORER -> R.string.review_question_scorer
+                                else -> R.string.review_question_winner
+                            }),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        // Which team's player the number belongs to: both teams are in the clip, and both can have a number 7.
+                        if (card.questionType == ReviewCard.SCORER && (side == ReviewCard.HOME || side == ReviewCard.AWAY)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TeamBadge(home = side == ReviewCard.HOME, size = 24.dp)
+                                Text(optionLabel(side, match), style = MaterialTheme.typography.titleSmall)
+                            }
+                        }
+                    }
                     // The four answers are terms of the sport. Their definitions are one tap away, off the card.
                     if (card.questionType == ReviewCard.TERMINAL_ACTION) {
                         IconButton(onClick = { pointTypesOpen = true }) {
@@ -340,19 +452,7 @@ fun ReviewScreen(
                 val enabled = !analysis.saving
                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (card.questionType == ReviewCard.SCORER) {
-                        if (scorerRoster.none { it.jersey != null }) Notice(stringResource(R.string.review_no_roster), Tone.NEUTRAL)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            scorerRoster.filter { it.jersey != null }.sortedBy { it.jersey }.forEach { player ->
-                                val value = ReviewCard.jersey(player.jersey!!)
-                                Box(Modifier.widthIn(min = 148.dp)) {
-                                    AnswerRow(
-                                        if (player.name.isBlank()) stringResource(R.string.review_jersey, player.jersey) else stringResource(R.string.review_jersey_named, player.jersey, player.name),
-                                        chosen = card.answer == value, enabled = enabled, onClick = { onAnswer(value) },
-                                    )
-                                }
-                            }
-                        }
-                        AnswerRow(stringResource(R.string.review_unknown_player), card.answer == ReviewCard.UNKNOWN_PLAYER, enabled, onClick = { onAnswer(ReviewCard.UNKNOWN_PLAYER) })
+                        ScorerAnswers(card, scorerChoices(scorerRoster, deck, side), enabled, onAnswer)
                     } else if (card.questionType == ReviewCard.RALLY_WINNER) {
                         // Home is on the left, or on top, as on every other screen, and the order never changes.
                         val teams = listOf(ReviewCard.HOME, ReviewCard.AWAY).filter { it in card.options }

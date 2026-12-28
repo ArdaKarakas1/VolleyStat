@@ -559,6 +559,25 @@ class ScreenshotTest {
         shot("08_dogrulama_oyuncu", content = screen(card(ReviewCard.SCORER, listOf("UNKNOWN_PLAYER")), detail = true))
     }
 
+    /** Who scored: with a roster, without one, and with numbers typed earlier in the match. The open field is in SmallScreenTest. */
+    @Test fun s08_review_who_scored() {
+        val jerseys = (1..99).map { ReviewCard.jersey(it) } + ReviewCard.UNKNOWN_PLAYER
+        fun screen(roster: List<Player>, earlier: List<Int>, answer: String? = null): @Composable () -> Unit = {
+            val before = earlier.flatMapIndexed { index, number -> listOf(card(ReviewCard.RALLY_WINNER, winnerOptions, "AWAY", index + 1), card(ReviewCard.SCORER, jerseys, ReviewCard.jersey(number), index + 1)) }
+            val cards = before + card(ReviewCard.RALLY_WINNER, winnerOptions, "AWAY") + card(ReviewCard.SCORER, jerseys, answer) + List(6) { card(ReviewCard.RALLY_WINNER, winnerOptions, null, it + 9) }
+            val deck = ReviewDeck(cards, cards.count { !it.open }, cards.size)
+            ReviewScreen(reviewing, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW, mock = false), deck, cursor = before.size + 1), true, roster, {}, {}, {}, {}, {}) { ClipPlaceholder() }
+        }
+        val full = players + listOf(Player("n1", "Zeynep Naz", 1), Player("n2", "", 5), Player("n3", "Ayşe Karamanoğlu", 11), Player("n4", "Ece", 18), Player("n5", "Selin", 21))
+        listOf(false to "", true to "_koyu").forEach { (dark, ending) ->
+            shot("08_dogrulama_oyuncu_kadrosuz$ending", dark = dark, content = screen(emptyList(), emptyList()))
+            shot("08_dogrulama_oyuncu_yazilan_numaralar$ending", dark = dark, content = screen(emptyList(), listOf(14, 3, 8, 14, 10), answer = ReviewCard.jersey(8)))
+            shot("08_dogrulama_oyuncu_kadro$ending", dark = dark, content = screen(full, listOf(14, 7)))
+            shotOn("kucuk_buyuk_yazi_08_dogrulama_oyuncu$ending", "+w320dp-h568dp-port", fontScale = 1.5f, dark = dark, content = screen(full, listOf(14)))
+        }
+        shotOn("yatay_08_dogrulama_oyuncu", "+w891dp-h411dp-land", content = screen(full, listOf(14)))
+    }
+
     /** The question before the first card, and the end of the review in each of its states. */
     @Test fun s08_review_first_question_and_end() {
         fun winner(sequence: Int, answer: String?) = card(ReviewCard.RALLY_WINNER, winnerOptions, answer, sequence)

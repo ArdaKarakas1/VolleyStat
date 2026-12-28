@@ -2,12 +2,17 @@ package com.voleybolveveleybol.volleystat.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.AppViewModel
@@ -193,6 +198,39 @@ class ReviewQuestionsFlowTest {
         tap(text(R.string.report_open_review, RALLIES - 1))
         waitFor(text(R.string.review_position, 2, RALLIES))
         assertEquals("the question came once", false, shown(text(R.string.review_ask_title)))
+    }
+
+    /** Answers the winner and the type of the card's rally, and waits for the question who scored. */
+    private fun attackBy(team: String) {
+        waitFor(text(R.string.review_question_winner))
+        tap(team)
+        waitFor(text(R.string.review_question_action))
+        tap(text(R.string.review_action_attack))
+        waitFor(text(R.string.review_question_scorer))
+    }
+
+    @Test fun aNumberWithoutARosterIsTypedOnceAndIsOneTapForTheNextPointOfThisTeam() {
+        openTheReview()
+        tap(text(R.string.review_ask_details))
+        attackBy(AWAY_TEAM)
+        app.onNodeWithText(text(R.string.review_type_note)).assertExists()
+        tap(text(R.string.review_type_jersey))
+        app.onNode(hasSetTextAction()).performTextInput("014")
+        app.onNode(hasSetTextAction()).assertTextContains("1")
+        app.onNode(hasSetTextAction()).performTextReplacement("14")
+        app.onNode(hasSetTextAction()).performImeAction()
+
+        // The next point of the same team offers the number. One tap answers.
+        attackBy(AWAY_TEAM)
+        assertEquals("the field belongs to the card before", 0, app.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
+        app.onNodeWithText(text(R.string.review_jersey, 14)).performScrollTo().performClick()
+
+        // Number 14 of one team is not number 14 of the other, so a point of the home team offers nothing yet.
+        attackBy(HOME_TEAM)
+        assertEquals(false, shown(text(R.string.review_jersey, 14)))
+        tap(text(R.string.review_unknown_player))
+        waitFor(text(R.string.review_empty_title))
+        assertEquals(listOf("s1" to "JERSEY:14", "s2" to "JERSEY:14", "s3" to "UNKNOWN_PLAYER"), decisions.filter { it.first.startsWith("s") })
     }
 
     @Test fun theNoticeOfTheReportOpensExactlyTheRallyTheScoreStopsAt() {

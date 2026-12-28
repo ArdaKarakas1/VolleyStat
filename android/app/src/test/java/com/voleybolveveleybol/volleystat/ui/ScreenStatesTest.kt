@@ -13,6 +13,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isDialog
@@ -22,6 +24,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -83,6 +86,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import com.voleybolveveleybol.volleystat.part
+import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.PlayerLine
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import androidx.compose.ui.test.hasClickAction
@@ -579,6 +583,82 @@ class ScreenStatesTest {
         correcting = false
         compose.waitForIdle()
         compose.onNodeWithText(text(R.string.review_fix_rally)).assertIsEnabled()
+    }
+
+    // ----- Who scored -----
+
+    private fun scorer(sequence: Int, answer: String?) = card(sequence, answer).copy(
+        id = "s$sequence", questionType = ReviewCard.SCORER, scope = "DETAIL", options = (1..99).map { ReviewCard.jersey(it) } + ReviewCard.UNKNOWN_PLAYER,
+    )
+
+    /** The question who scored rally 2, which the away team won, after an answer for rally 1. */
+    private fun whoScored(roster: List<Player>, earlier: String? = null, answer: String? = null, onAnswer: (String) -> Unit = {}) {
+        val deck = ReviewDeck(listOf(card(1, "AWAY"), scorer(1, earlier), card(2, "AWAY"), scorer(2, answer)), 3, 4)
+        show { ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 3), true, roster, onAnswer, {}, {}, {}, {}) { ClipPlaceholder() } }
+    }
+
+    @Test fun aTypedNumberIsSentOnlyWhenAPersonSavesIt() {
+        val answers = mutableListOf<String>()
+        whoScored(emptyList()) { answers += it }
+        compose.onNodeWithText(match.awayTeam).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_type_jersey)).performClick()
+        compose.onNodeWithText(text(R.string.action_save)).assertIsNotEnabled()
+        // The keyboard's own button answers nothing either while no number is there.
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.onNode(hasSetTextAction()).performTextInput("0")
+        compose.onNodeWithText(text(R.string.action_save)).assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("31")
+        assertEquals("a number alone is no answer", emptyList<String>(), answers)
+        // The person who does not know the player after all needs no way back.
+        compose.onNodeWithText(text(R.string.review_unknown_player)).assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(text(R.string.action_save)).performClick()
+        assertEquals(listOf("JERSEY:31"), answers)
+    }
+
+    @Test fun aTypedNumberOfTheRosterNamesThePlayerBeforeItIsSaved() {
+        val answers = mutableListOf<String>()
+        whoScored(listOf(Player("p1", "Deniz", 7), Player("p2", "", 9)), earlier = "JERSEY:7") { answers += it }
+        val named = text(R.string.review_jersey_named, 7, "Deniz")
+        assertEquals("the number typed for rally 1 is the player of the roster", 1, compose.onAllNodesWithText(named).fetchSemanticsNodes().size)
+        assertEquals(false, shown(text(R.string.review_jersey, 7)))
+        assertEquals("with numbers on offer the note has nothing to explain", false, shown(text(R.string.review_type_note)))
+        compose.onNodeWithText(text(R.string.review_type_jersey)).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("7")
+        assertEquals("the answer below and the line under the field", 2, compose.onAllNodesWithText(named, substring = true).fetchSemanticsNodes().size)
+        compose.onNodeWithText(text(R.string.action_save)).performClick()
+        assertEquals(listOf("JERSEY:7"), answers)
+    }
+
+    @Test fun theAnswerWithoutAPlayerIsOneTapInFrontOfALongRoster() {
+        val answers = mutableListOf<String>()
+        whoScored(List(14) { Player("p$it", "Oyuncu $it", it + 1) }) { answers += it }
+        compose.onNodeWithText(text(R.string.review_unknown_player)).assertIsDisplayed().performClick()
+        assertEquals(listOf("UNKNOWN_PLAYER"), answers)
+        // Two numbers stand in one row, and an answer further down leaves the clip where it is.
+        val left = compose.onNodeWithText(text(R.string.review_jersey_named, 1, "Oyuncu 0")).fetchSemanticsNode().positionInRoot
+        val right = compose.onNodeWithText(text(R.string.review_jersey_named, 2, "Oyuncu 1")).fetchSemanticsNode().positionInRoot
+        assertEquals(left.y, right.y, 0.5f)
+        assertTrue(left.x < right.x)
+        compose.onNodeWithText(text(R.string.review_jersey_named, 14, "Oyuncu 13")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.review_clip_description)).assertIsDisplayed()
+    }
+
+    @Test fun aCardStartsAtItsQuestionAfterAnAnswerFromTheEndOfALongRoster() {
+        val roster = List(14) { Player("p$it", "Oyuncu $it", it + 1) }
+        val deck = ReviewDeck(listOf(card(1, "AWAY"), scorer(1, null), card(2, "AWAY"), scorer(2, null)), 2, 4)
+        var cursor by mutableStateOf(1)
+        show { ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = cursor), true, roster, {}, {}, {}, {}, {}) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_jersey_named, 14, "Oyuncu 13")).performScrollTo()
+        compose.onNodeWithText(text(R.string.review_question_scorer)).assertIsNotDisplayed()
+        cursor = 3
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.review_question_scorer)).assertIsDisplayed()
+    }
+
+    @Test fun aNumberThatWasChosenIsMarkedWithoutARoster() {
+        whoScored(emptyList(), answer = "JERSEY:44")
+        compose.onNodeWithText(text(R.string.review_jersey, 44)).performScrollTo().assertIsSelected()
+        compose.onNodeWithText(text(R.string.review_unknown_player)).assertIsNotSelected()
     }
 
     @Test fun theReportLeadsToTheRallyList() {

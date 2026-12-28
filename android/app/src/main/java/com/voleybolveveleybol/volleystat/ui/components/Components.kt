@@ -37,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -138,6 +142,22 @@ fun ChoiceCard(
                 }
                 if (!stacked) label()
             }
+        }
+    }
+}
+
+/**
+ * True when every one of [texts] shows whole in [width]: in at most [lines] lines, and no line ends inside a word. Two names
+ * that differ in their last letter must not lose it, and a name broken in the middle of a word is hard to read from a bench.
+ */
+@Composable
+fun showWhole(texts: List<String>, style: TextStyle, width: Dp, lines: Int = 2): Boolean {
+    val measurer = rememberTextMeasurer()
+    val room = with(LocalDensity.current) { width.roundToPx() }
+    return remember(measurer, texts, style, room, lines) {
+        room > 0 && texts.all { text ->
+            text.split(' ').all { word -> measurer.measure(word, style, softWrap = false).size.width <= room } &&
+                measurer.measure(text, style, constraints = Constraints(maxWidth = room)).lineCount <= lines
         }
     }
 }

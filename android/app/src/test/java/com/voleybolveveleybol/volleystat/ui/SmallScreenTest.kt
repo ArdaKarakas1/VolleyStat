@@ -1,5 +1,9 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -61,6 +65,8 @@ import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.Player
+import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.voleybolveveleybol.volleystat.model.PlayerLine
 import com.voleybolveveleybol.volleystat.model.Rally
 import com.voleybolveveleybol.volleystat.model.RecordingRoom
@@ -135,7 +141,7 @@ class SmallScreenTest {
      * [content] on [phone]. A [keyboard] of 250 dp is one the test reports to the screen; no real one opens here. With a [bar] the system
      * takes its part of the screen, and without one the content has all of it.
      */
-    private fun on(phone: Phone, keyboard: Boolean = false, bar: Bar? = null, content: @Composable () -> Unit, check: () -> Unit) {
+    private fun on(phone: Phone, keyboard: Boolean = false, bar: Bar? = null, dark: Boolean = false, content: @Composable () -> Unit, check: () -> Unit) {
         val side = if (phone.width > phone.height) "land" else "port"
         RuntimeEnvironment.setQualifiers("+w${phone.width}dp-h${phone.height}dp-$side-xhdpi")
         RuntimeEnvironment.setFontScale(phone.scale)
@@ -143,7 +149,7 @@ class SmallScreenTest {
             scenario.onActivity { activity ->
                 activity.setContent {
                     val insets = if (keyboard) keyboardInsets() else bar?.let(::systemBars)
-                    VolleyStatTheme(dark = false) {
+                    VolleyStatTheme(dark = dark) {
                         if (insets != null) DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) { content() } else content()
                     }
                 }
@@ -558,6 +564,68 @@ class SmallScreenTest {
         listOf(smallest, large, largest, narrowLargest, usual.copy(scale = 2f)).forEach { phone ->
             on(phone, content = { ReviewScreen(match(home, away), AnalysisUi("m1", JobLoad.READY, job, ReviewDeck(listOf(card), 0, 1)), false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }) {
                 listOf(home, away, text(R.string.review_not_a_rally), text(R.string.review_unsure)).forEach { assertWhole("'$it' on $phone", word(it)) }
+            }
+        }
+    }
+
+    // ----- 08: who scored -----
+
+    private val jerseys = listOf(4 to "Ece", 7 to "Deniz", 9 to "Zeynep Naz", 12 to "", 18 to "Ayşe Karamanoğlu").map { (jersey, name) -> Player("p$jersey", name, jersey) }
+
+    private fun whoScored(roster: List<Player>, onAnswer: (String) -> Unit = {}): @Composable () -> Unit = {
+        fun card(type: String, answer: String?) = ReviewCard(type, "r1", 1, type, if (type == ReviewCard.RALLY_WINNER) "SCORE" else "DETAIL", 2_000, 9_000, null, listOf(ReviewCard.UNKNOWN_PLAYER), if (answer == null) "OPEN" else "ANSWERED", answer, 1)
+        val deck = ReviewDeck(listOf(card(ReviewCard.RALLY_WINNER, ReviewCard.HOME), card(ReviewCard.SCORER, null)), 1, 2)
+        ReviewScreen(match(), AnalysisUi("m1", JobLoad.READY, job, deck, cursor = 1), true, roster, onAnswer, {}, {}, {}, {}) { ClipPlaceholder() }
+    }
+
+    @Test fun theClipStaysInSightWhileAPersonLooksForThePlayer() {
+        listOf(smallest, large, largest, usual, Phone(640, 360, 1f)).forEach { phone ->
+            on(phone, content = whoScored(jerseys)) {
+                val clip = compose.onNodeWithContentDescription(text(R.string.review_clip_description))
+                jerseys.map { if (it.name.isBlank()) text(R.string.review_jersey, it.jersey!!) else text(R.string.review_jersey_named, it.jersey!!, it.name) }.forEach { player ->
+                    reach("'$player' on $phone", button(player))
+                    assertWhole("'$player' on $phone", word(player))
+                }
+                reach("the way out on $phone", button(text(R.string.review_unknown_player)))
+                clip.assertIsDisplayed()
+            }
+        }
+    }
+
+    @Test fun aNumberIsTypedAboveTheKeyboardWithTheClipInSight() {
+        listOf(smallest, large, largest, usual).forEach { phone ->
+            var saved: String? = null
+            var keyboard by mutableStateOf(false)
+            val screen = whoScored(emptyList()) { saved = it }
+            on(phone, content = { DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(if (keyboard) keyboardInsets() else WindowInsetsCompat.CONSUMED)) { screen() } }) {
+                // The keyboard comes up after the field, and takes the room the field stands in.
+                button(text(R.string.review_type_jersey)).performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitForIdle()
+                keyboard = true
+                compose.waitForIdle()
+                val field = compose.onNode(hasSetTextAction())
+                // Nobody scrolls here: the field comes into sight by itself when it opens.
+                field.fetchSemanticsNode().let { assertTrue("the field shows ${it.boundsInRoot.height / density} dp of ${it.size.height / density} on $phone", it.boundsInRoot.height >= it.size.height - 1) }
+                assertTrue("the field ends above the keyboard on $phone", field.fetchSemanticsNode().boundsInRoot.bottom <= px(phone.height - 250) + 1)
+                field.performTextInput("23")
+                compose.onNodeWithContentDescription(text(R.string.review_clip_description)).assertIsDisplayed()
+                reach("the save button on $phone", button(text(R.string.action_save)))
+                compose.onNodeWithText(text(R.string.action_save)).performClick()
+                assertEquals("JERSEY:23", saved)
+            }
+        }
+    }
+
+    /** The open field in pictures, with a number the roster knows and with one it does not. ScreenshotTest has no keyboard and no taps. */
+    @Test fun theFieldForANumberInPictures() {
+        listOf(Triple(usual, false, "7") to "08_dogrulama_oyuncu_numara_yaziliyor", Triple(usual, true, "7") to "08_dogrulama_oyuncu_numara_yaziliyor_koyu", Triple(smallest, false, "31") to "kucuk_08_dogrulama_oyuncu_numara_yaziliyor", Triple(smallest, true, "31") to "kucuk_08_dogrulama_oyuncu_numara_yaziliyor_koyu").forEach { (state, name) ->
+            val (phone, dark, typed) = state
+            on(phone, keyboard = true, dark = dark, content = whoScored(jerseys)) {
+                button(text(R.string.review_type_jersey)).performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitForIdle()
+                compose.onNode(hasSetTextAction()).performTextInput(typed)
+                compose.waitForIdle()
+                captureScreenRoboImage("build/outputs/roborazzi/$name.png")
             }
         }
     }

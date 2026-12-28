@@ -100,6 +100,8 @@ data class ReviewCard(
         const val UNSURE = "UNSURE"
         const val UNKNOWN_PLAYER = "UNKNOWN_PLAYER"
         fun jersey(number: Int) = "JERSEY:$number"
+        /** The number in a [jersey] answer. Null for every other answer. */
+        fun jerseyOf(answer: String?): Int? = answer?.takeIf { it.startsWith("JERSEY:") }?.removePrefix("JERSEY:")?.toIntOrNull()?.takeIf { it in 1..99 }
     }
 }
 

@@ -452,7 +452,10 @@
     <string name="review_unknown_player">Oyuncuyu bilmiyorum</string>
     <string name="review_jersey">%1$d numara</string>
     <string name="review_jersey_named">%1$d · %2$s</string>
-    <string name="review_no_roster">Bu takımın kadrosu boş. Kadro ekleyince oyuncu seçebilirsin.</string>
+    <!-- The button that opens the field for a number, the field, and what stands there while no number is on offer. -->
+    <string name="review_type_jersey">Forma numarası yaz</string>
+    <string name="review_jersey_field">Numara</string>
+    <string name="review_type_note">Yazdığın numarayı bu takımın sonraki sayılarında tek dokunuşla seçebilirsin.</string>
     <string name="review_previous">Önceki</string>
     <string name="review_next">Sonraki</string>
     <string name="review_skip">Atla</string>
