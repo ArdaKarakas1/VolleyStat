@@ -1476,6 +1476,32 @@ class AppViewModelTest {
         assertFalse(vm.analysis.value.readingCards)
     }
 
+    @Test fun theCardsOfACorrectionMadeWithTheOldChoiceLeaveTheScreenToTheReadAfterTheSwitch() {
+        val vm = withRallyList { rallies(3, rally("rally-c1", 1, 2_000, 9_000), rally("rally-c2", 2, 15_000, 24_000)) }
+        val afterTheCorrection = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("GET /analyses/J/review-cards") {
+            when (reads.incrementAndGet()) {
+                1 -> ok(deck(card("c1", 1, "HOME"), card("c2", 2)))
+                2 -> { afterTheCorrection.await(8, TimeUnit.SECONDS); ok(deck(card("c1", 1, "HOME"), card("c2", 2))) }
+                else -> ok(deck(card("c1", 1, "HOME"), detailCard("c1t", "c1", 1, "TERMINAL_ACTION"), card("c2", 2)))
+            }
+        }
+        on("POST /rallies/rally-c2/split") { ok(corrected(job("J", "video-A", "NEEDS_REVIEW"), rally("rally-c2", 2, 15_000, 20_000))) }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        var done = false
+        vm.splitRally("rally-c2", 20_000) { done = true }
+        await("the read after the correction") { reads.get() == 2 }
+        vm.setDetailQuestions(true)
+        await("the detail questions") { vm.analysis.value.deck!!.cards.size == 3 }
+        afterTheCorrection.countDown()
+        await("the correction") { done }
+        assertEquals(listOf("c1", "c1t", "c2"), vm.analysis.value.deck!!.cards.map { it.id })
+        assertEquals("c2", vm.analysis.value.card!!.id)
+        assertFalse(vm.analysis.value.readingCards)
+    }
+
     @Test fun theGoalOfAReviewThatWasLeftBeforeItsCardsCameDoesNotMoveTheReviewBelowIt() {
         var down = false
         val vm = reviewing { _, _ -> if (down) refuse(503, "INTERNAL") else ok(deck(card("A1", 1, "HOME"), card("A2", 2, "UNSURE"), card("A3", 3))) }
