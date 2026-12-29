@@ -335,6 +335,16 @@ def test_a_damaged_database_makes_no_copy_and_costs_none(storage, folder, copies
     assert names(folder) == [first.name]
 
 
+def damage(storage) -> None:
+    """The page of a table is not what SQLite wrote there."""
+    with closing(sqlite3.connect(storage / backup.DATABASE)) as db:
+        page = db.execute("SELECT rootpage FROM sqlite_master WHERE name='matches'").fetchone()[0]
+        size = db.execute("PRAGMA page_size").fetchone()[0]
+    with (storage / backup.DATABASE).open("r+b") as file:
+        file.seek((page - 1) * size)
+        file.write(b"\xff" * size)
+
+
 CRASHES = {
     # Where the process dies, and what the folder holds then: finished copies, unfinished files.
     "while it copies": ("real = backup.Backups._copy\n"
@@ -431,7 +441,8 @@ def test_a_disk_that_is_pulled_out_during_a_copy_is_cleaned_when_it_is_back(stor
 @pytest.mark.parametrize("by", ["busy", "hand"])
 def test_a_first_copy_that_failed_does_not_close_the_folder(storage, folder, copies, fake_clock, monkeypatch, caplog, by):
     """The unfinished file went and its row did not: the database was busy at that moment, or somebody tidied up. This
-    is the folder of the setting, and nothing says that its disk is away."""
+    is the folder of the setting, and nothing says that its disk is away. Another stick of the same make would look like
+    this too, so the row stays until the operator says that the file is gone."""
     def busy(*_args):
         raise sqlite3.OperationalError("database is locked")
 
@@ -445,16 +456,57 @@ def test_a_first_copy_that_failed_does_not_close_the_folder(storage, folder, cop
             copies.keep(folder, at_once=True)
     for name in names(folder):
         (folder / name).unlink()
-    assert [copy.whole for copy in copies.known()[1]] == [False] * len(copies.known()[1]) != []
-    assert copies.obstacle(folder) is None
+    lost = [copy.name for copy in copies.known()[1]]
+    assert lost and not [copy for copy in copies.known()[1] if copy.whole]
+    assert copies.obstacle(folder).code == "OTHER_DISK"
     with monkeypatch.context() as patch:
         # The folder went while the server looked, so nobody knows where it lay.
         patch.setattr(backup, "_place", lambda _path: None)
         assert copies.obstacle(folder).code == "NOT_THE_FOLDER"
     looking = keeper(storage, folder, fake_clock)
     looking.run_once()
-    assert names(folder) == [copy.name for copy in copies.known()[1]] and len(names(folder)) == 1
-    assert not [line for line in said(caplog) if "shows none" in line]
+    assert len(names(folder)) == 1 and sorted(copy.name for copy in copies.known()[1]) == sorted([*names(folder), *lost])
+    assert len(said(caplog)) == 1 + 1 and "invites" in said(caplog)[0] and "another disk" in said(caplog)[1]
+    copies.forget(folder)
+    assert [copy.name for copy in copies.known()[1]] == names(folder) and copies.obstacle(folder) is None
+
+
+@pytest.mark.parametrize("by_setting", [True, False])
+def test_a_first_copy_that_died_on_one_of_two_like_sticks_is_remembered(storage, folder, copies, fake_clock, caplog,
+                                                                        monkeypatch, by_setting):
+    """Two new sticks from one factory: the folder lies at the same place on both. The first copy dies on one of them,
+    and the other one stands at the path when the server looks."""
+    real = backup._place
+    monkeypatch.setattr(backup, "_place", lambda path: ("1:1:", real(path)[1]))
+    session_for(storage, "test.giden")
+    session_for(storage, "test.kalan")
+    first, second = folder.with_name("birinci"), folder.with_name("ikinci")
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.Backups, "_rebuild", lambda *_: (_ for _ in ()).throw(sqlite3.OperationalError("killed")))
+        patch.setattr(backup.Backups, "_give_up", lambda *_: None)
+        with pytest.raises(backup.Refused):
+            copies.keep(folder, at_once=True)
+    left = names(folder)
+    assert len(left) == 1 and b"test.giden" in all_bytes(folder)
+    folder.rename(first)
+    folder.mkdir()
+    looking = keeper(storage, folder if by_setting else None, fake_clock)
+    looking.run_once()
+    # The stick that is there gets its copy, and the server goes on asking for the other one.
+    assert len(names(folder)) == by_setting and left[0] in [copy.name for copy in copies.known()[1]]
+    delete_user(storage, "test.giden")
+    fake_clock.advance(60)
+    looking.run_once()
+    assert len(names(folder)) == by_setting and b"test.giden" not in all_bytes(folder)
+    assert "another disk" in said(caplog)[-1] and "before a deletion: 1." in said(caplog)[-1]
+    folder.rename(second)
+    first.rename(folder)
+    fake_clock.advance(60)
+    for _pass in range(2):
+        looking.run_once()
+        fake_clock.advance(backup.RETRY_SECONDS)
+    assert b"test.giden" not in all_bytes(folder) and not [name for name in names(folder) if name.startswith(".")]
+    assert left[0] not in [copy.name for copy in copies.known()[1]]
 
 
 def test_the_server_answers_while_the_disk_of_a_failed_copy_does_not(storage, folder, copies, monkeypatch):
@@ -1032,6 +1084,49 @@ def test_the_daily_copies_go_on_when_the_disk_is_full(storage, folder, copies, f
     # What stays are the newest days.
     assert kept[0][11:19] == f"202611{17 + 13 - len(kept)}" and len(kept) < backup.KEEP_DAYS
     assert not [line for line in said(caplog) if "bytes free" in line]
+
+
+def test_no_copy_goes_for_room_when_the_database_is_damaged(storage, folder, copies, fake_clock, small_disk, monkeypatch, caplog):
+    """The copies are what is left of the database then. The server checks it before the first one goes, and only then:
+    a disk with room costs no second check."""
+    session_for(storage, "test.kisi")
+    small_disk.size = 10 ** 9
+    looking = keeper(storage, folder, fake_clock)
+    for _day in range(3):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    kept = names(folder)
+    checked, real = [], backup._damage
+    monkeypatch.setattr(backup, "_damage", lambda db: (checked.append(db.execute("PRAGMA database_list").fetchone()[2]), real(db))[1])
+    small_disk.size = sum(path.stat().st_size for path in folder.iterdir()) + copies._room(folder)[0] - 1
+    damage(storage)
+    caplog.clear()
+    looking.run_once()
+    assert names(folder) == kept and Path(checked[0]) == storage / backup.DATABASE and len(checked) == 1
+    assert "failed" in said(caplog)[-1] and "did not touch the newest copy" in said(caplog)[-1]
+    with pytest.raises(backup.Refused) as refused:
+        copies.keep(folder, at_once=True)
+    assert refused.value.code == "DAMAGED" and names(folder) == kept
+    # With room for all of them the check of the new file is enough.
+    small_disk.size += 10 ** 6
+    del checked[:]
+    with pytest.raises(backup.Refused):
+        copies.keep(folder, at_once=True)
+    assert names(folder) == kept and Path(checked[0]).parent == folder
+
+
+def test_a_stop_ends_the_check_before_a_copy_goes(storage, folder, copies, small_disk, fake_clock, monkeypatch):
+    small_disk.size = 10 ** 9
+    for _day in range(2):
+        copies.keep(folder, at_once=True)
+        fake_clock.advance(DAY)
+    kept = names(folder)
+    small_disk.size = sum(path.stat().st_size for path in folder.iterdir()) + copies._room(folder)[0] - 1
+    monkeypatch.setattr(backup, "STEP_INSTRUCTIONS", 1)
+    copies._stopping.set()
+    with pytest.raises(backup.Stopped):
+        copies.keep(folder, at_once=True)
+    assert names(folder) == kept
 
 
 def test_an_old_copy_goes_before_a_current_one_whatever_its_date(storage, folder, copies, small_disk):

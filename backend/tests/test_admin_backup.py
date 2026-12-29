@@ -84,6 +84,21 @@ NO_SETTING = "Bu terminalde VOLLEYSTAT_BACKUP_DIR değişkeni boş. Sunucu bu de
 REPLACES = "Sunucu çalışırken bu klasörlere ulaşınca yeni bir kopya alır ve eski kopyaları siler."
 
 
+def also_in(folder) -> str:
+    """The line of `restore` about a folder that the copy knows and the setting does not name."""
+    return (f"Bu veritabanının {folder} klasöründe de kopyaları olabilir. Sunucu ancak VOLLEYSTAT_BACKUP_DIR değişkeniyle"
+            " açılırsa bu klasöre bakar ve oradaki eski kopyaları siler. Klasör kaybolduysa şu komutu çalıştır: python -m"
+            f' app.admin backup --forget "{folder}"')
+
+
+def not_looked_into(folder) -> list[str]:
+    """The lines of `status` about a folder that the copy knew and no server has seen since."""
+    return [f"Sunucu geri yüklemeden beri {folder} klasörüne bakmadı. O klasördeki kopyalar silinen bilgileri tutuyor"
+            " olabilir.",
+            f'  Klasör yerindeyse şu komutu çalıştır: python -m app.admin backup --to "{folder}"',
+            f'  Klasör kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget "{folder}"']
+
+
 # --- backup -------------------------------------------------------------------------------------------------
 
 def test_a_copy_by_hand(storage, folder, command):
@@ -173,9 +188,9 @@ def test_an_old_copy_on_another_disk_is_said(storage, folder, command):
     (folder / old.name.replace("-2", "-1", 1)).write_bytes(b"")
     code, out, err = command("backup", "--to", folder)
     assert code == 1 and "Komut silinen bilgileri hâlâ tutan 1 eski kopyayı sildi." in out and err == [
-        f"Komut {folder} klasöründe bu sunucunun kopyalarını buldu, ama kayıtlı 1 eski dosya orada yok. Bu dosyalar o"
-        " klasörün yerinde daha önce duran başka bir diskte olabilir. O diski takınca sunucu onları siler. Disk kaybolduysa"
-        f' şu komutu çalıştır: python -m app.admin backup --forget "{folder}"']
+        f"Sunucunun {folder} klasörüne yazdığı 1 eski dosya orada yok. Bu dosyalar o klasörün yerinde daha önce duran başka"
+        " bir diskte olabilir. Sen o diski takınca sunucu onları siler. Disk kaybolduysa şu komutu çalıştır: python -m"
+        f' app.admin backup --forget "{folder}"']
 
 
 @pytest.mark.parametrize("words, slow", [
@@ -308,7 +323,8 @@ def test_a_restore_says_what_is_missing(storage, folder, tmp_path, command):
         " veritabanında duruyor.",
         "media klasöründe kopyanın tanımadığı 1 dosya var. Komut bu dosyalara dokunmadı.",
         "Herkes yeniden giriş yapar. Kopyadan sonra şifresini değiştiren kişi eski şifresiyle girer.",
-        "Kaptanlar davetlerini yeniler. Kullanılmamış kayıt kodları artık geçmez."]
+        "Kaptanlar davetlerini yeniler. Kullanılmamış kayıt kodları artık geçmez.",
+        also_in(folder)]
     # No line about a rehearsal: the folder holds a video, so it is the storage of a server, and it must not go.
     assert rows(after, "SELECT username FROM users") == [{"username": "test.kisi"}]
     assert command("restore", "--from", copy, on=after) == (1, [], [
@@ -333,13 +349,15 @@ def test_a_restore_of_an_older_copy_names_the_newer_one(storage, folder, tmp_pat
     (folder / newer.name.replace(newer.name[11:15], "2090", 1)).write_bytes(newer.read_bytes())
     after = tmp_path / "yeni"
     out = command("restore", "--from", older, on=after)[1]
-    assert out[-2:] == [
+    assert out[-3:] == [
         f"Daha yeni tarihli bir kopya var: {newer}. O kopyayı istiyorsan sunucuyu başlatmadan"
         f" {after / 'volleystat.sqlite3'} dosyasını sil ve bu komutu o kopyayla yeniden çalıştır. Kopya sunucunun kopya"
-        " klasöründeyse sunucu ona ilk silmeye kadar dokunmaz ve ilk silmeden sonra onu da siler.",
+        " klasöründeyse biri bir şey silene kadar sunucu ona dokunmaz. Bir oyuncunun takımdan ayrılması da silme sayılır."
+        " Ondan sonra sunucu o kopyayı da siler.",
+        also_in(folder),
         f"Bu bir denemeyse deneme sunucusuna asıl kopya klasörünü verme ve denemeden sonra {after} klasörünü sil, çünkü asıl"
         " sunucu bu klasördeki bilgileri silemez."]
-    (folder / newer.name.replace(newer.name[11:15], "2090", 1)).unlink()
+    # With no other one beside it, it is still nobody's newer copy.
     assert "yeni tarihli" not in "".join(command("restore", "--from", newer, on=tmp_path / "ikinci")[1])
 
 
@@ -347,20 +365,65 @@ def test_a_restore_warns_of_what_the_server_will_remove(storage, folder, tmp_pat
     """A newer copy that does not know a deletion of the restored database: it comes from the days after another restore.
     And a folder that is not there can hold newer copies."""
     command("backup", "--to", folder)
-    away = dated(copy_in(folder), "2090")
-    away = away.rename(tmp_path / away.name)
+    away = tmp_path / copy_in(folder).name
+    away.write_bytes(copy_in(folder).read_bytes())
     delete_user(storage)
     command("backup", "--to", folder)
+    made = copy_in(folder)
+    dated(made, "2020")
+    made.unlink()
     other = away.rename(folder / away.name)
     missing = tmp_path / "ayar"
     monkeypatch.setenv(backup.SETTING, str(missing))
     chosen = next(path for path in folder.iterdir() if path != other)
     after = tmp_path / "yeni"
-    assert command("restore", "--from", chosen, on=after)[1][-3:-1] == [
+    assert command("restore", "--from", chosen, on=after)[1][-4:-1] == [
         f"Daha yeni tarihli bir kopya var: {other}. O kopyayı istiyorsan sunucuyu başlatmadan"
         f" {after / 'volleystat.sqlite3'} dosyasını sil ve bu komutu o kopyayla yeniden çalıştır. O kopyada bu veritabanından"
         " silinen bilgiler duruyor olabilir. Kopya sunucunun kopya klasöründeyse sunucu açılınca onu siler.",
-        f"Komut {missing} kopya klasörünü bulamadı ve oradaki kopyalara bakamadı. O klasörde daha yeni bir kopya olabilir."]
+        f"Komut {missing} kopya klasörünü bulamadı ve oradaki kopyalara bakamadı. O klasörde daha yeni bir kopya olabilir.",
+        also_in(folder)]
+
+
+def test_a_folder_that_no_server_looked_into_is_said(storage, folder, tmp_path, command, monkeypatch):
+    """The other disk of the operator lies in a drawer when the database is restored. Nobody knows what its copies hold,
+    and no line says that they hold nothing."""
+    second = tmp_path / "ikinci"
+    second.mkdir()
+    monkeypatch.setenv(backup.SETTING, str(folder))
+    command("backup", "--to", second)
+    command("backup")
+    second.rename(tmp_path / "cekmecede")
+    after = tmp_path / "yeni"
+    out = command("restore", "--from", copy_in(folder), on=after)[1]
+    assert out[-3:-1] == [
+        f"Komut {second} kopya klasörünü bulamadı ve oradaki kopyalara bakamadı. O klasörde daha yeni bir kopya olabilir.",
+        also_in(second)]
+    assert also_in(folder) not in out
+    storage.rename(tmp_path / "eski")
+    # Before the server starts, neither folder was looked into.
+    assert said_of_copies(command("status", on=after)[1])[-6:] == not_looked_into(second) + not_looked_into(folder)
+    looking = backup.Keeper(after, connector(after / backup.DATABASE), folder, VERSION)
+    looking.run_once()
+    delete_user(after)
+    looking.run_once()
+    said = said_of_copies(command("status", on=after)[1])
+    assert said == [f"Kopya klasörü: {folder}", f"En yeni kopya: {described(copy_in(folder))}", *not_looked_into(second)]
+    # What the lines name does what they say.
+    assert command("backup", "--forget", second, on=after)[0] == 0
+    assert said_of_copies(command("status", on=after)[1])[2:] == ["Silinen bilgileri hâlâ tutan kopya: 0"]
+
+
+def test_a_folder_of_another_system_can_be_forgotten(storage, folder, command):
+    """The old server ran on Windows. This system would take the path for a name in its own folder."""
+    command("backup", "--to", folder)
+    execute(storage, "UPDATE backup_state SET unseen_folders = ?", r'["D:\\volleystat"]')
+    lines = not_looked_into(r"D:\volleystat")
+    assert said_of_copies(command("status")[1])[-3:] == lines
+    assert command("backup", "--forget", r"D:\volleystat") == (0, [
+        r"Komut D:\volleystat klasöründe bulamadığı kopyaların kaydını sildi.",
+        "Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil."], [])
+    assert said_of_copies(command("status")[1])[-1] == "Silinen bilgileri hâlâ tutan kopya: 0"
 
 
 def test_a_restore_of_a_folder_names_its_newest_copy(storage, folder, tmp_path, command):
@@ -576,12 +639,33 @@ def test_the_status_of_newer_copies_after_a_restore(storage, folder, tmp_path, c
         f"Kopya klasörü: {folder}",
         f"En yeni kopya: {described(own)}" if passed else NO_COPY,
         f"Bu veritabanından daha yeni bilgi taşıyabilen kopya: 2. En yenisi: {newest}",
-        "Sunucu bu kopyalara ilk silmeye kadar dokunmaz ve ilk silmeden sonra onları da siler. Onlardan birini istiyorsan README"
-        " dosyasındaki Yedek ve geri yükleme bölümünü izle.",
-        "Silinen bilgileri hâlâ tutan kopya: 0"]
+        "Biri bir şey silene kadar sunucu bu kopyalara dokunmaz. Bir oyuncunun takımdan ayrılması da silme sayılır. Ondan sonra"
+        " sunucu bu kopyaları da siler. Onlardan birini istiyorsan README dosyasındaki Yedek ve geri yükleme bölümünü izle.",
+        *(["Silinen bilgileri hâlâ tutan kopya: 0"] if passed else not_looked_into(folder))]
     delete_user(after)
     said = said_of_copies(command("status", on=after)[1])
     assert f"  {folder}: {3 if passed else 2}" in said and not [line for line in said if "daha yeni bilgi" in line]
+
+
+@pytest.mark.parametrize("passed", [False, True])
+def test_the_status_offers_no_copy_from_the_future(storage, folder, tmp_path, command, monkeypatch, passed):
+    """A restore, and beside it a copy that a wrong clock dated 2090."""
+    command("backup", "--to", folder)
+    made = copy_in(folder)
+    older, ahead = dated(made, "2020"), dated(made, "2090")
+    made.unlink()
+    wrong, after = older.rename(tmp_path / older.name), tmp_path / "yeni"
+    command("restore", "--from", wrong, on=after)
+    monkeypatch.setenv(backup.SETTING, str(folder))
+    storage.rename(tmp_path / "eski")
+    if passed:
+        backup.Keeper(after, connector(after / backup.DATABASE), folder, VERSION).run_once()
+        assert ahead.is_file() and len(list(folder.iterdir())) == 2
+    said = said_of_copies(command("status", on=after)[1])
+    assert not [line for line in said if "daha yeni bilgi" in line] and said[1] == (
+        f"En yeni kopya: {described(next(path for path in folder.iterdir() if path != ahead))}" if passed else
+        f"Kayıtlı bütün kopyalar gelecekteki bir tarihi taşıyor: {ahead}. Bilgisayarın saati ya kopya alınırken yanlıştı ya da"
+        " şimdi yanlış.")
 
 
 def test_the_status_of_a_folder_without_room(storage, folder, command, monkeypatch):
@@ -671,6 +755,28 @@ def test_a_damaged_page_points_to_the_copy_too(storage, folder, command, monkeyp
     monkeypatch.setattr(backup, "_damage", lambda _db: "row 1 missing from index")
     code, _out, err = command("backup")
     assert code == 1 and len(err) == 2 and str(newest) in err[1]
+
+
+def test_what_the_command_says_of_a_damaged_copy_stays_true_on_a_full_disk(storage, folder, command, monkeypatch):
+    """The disk of the copies damages the new file, after old ones made room for it."""
+    for year in ("2020", "2021"):
+        command("backup", "--to", folder)
+        dated(copy_in(folder), year)
+    newest, room = copy_in(folder), backup.Backups._room
+    monkeypatch.setattr(backup.Backups, "_room", lambda self, folder: (
+        room(self, folder)[0], room(self, folder)[0] - 1 if len(list(folder.iterdir())) == 3 else 10 ** 12))
+    real = backup._damage
+    for bad, line in (
+        (".raw", f"{storage / 'volleystat.sqlite3'} veritabanı ya da onun yeni kopyası denetimden geçmedi (kötü bayt). Veritabanı"
+                 f" ya da {folder} klasörünün diski bozuk olabilir. Komut klasörde duran en yeni kopyaya dokunmadı."),
+        (".new", f"{folder} klasöründeki yeni kopya denetimden geçmedi ve komut onu sildi. Komut klasörde daha önce duran en"
+                 " yeni kopyaya dokunmadı.")):
+        monkeypatch.setattr(backup, "_damage", lambda db: (
+            "kötü bayt" if db.execute("PRAGMA database_list").fetchone()[2].endswith(bad) else real(db)))
+        code, out, err = command("backup", "--to", folder)
+        assert (code, out, err[0]) == (1, [], line) and newest.is_file()
+    # The first try took the oldest one.
+    assert len(list(folder.iterdir())) == 2
 
 
 def test_the_status_of_a_folder_without_a_readable_database(storage, tmp_path, command):

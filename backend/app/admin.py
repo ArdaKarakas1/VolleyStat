@@ -173,9 +173,9 @@ REFUSALS = {
     "NOT_THE_FOLDER": "Sunucu {folder} klasörüne daha önce dosya yazdı ve klasör şimdi bu dosyaların hiçbirini göstermiyor."
                       " Burası takılı olmayan bir diskin boş yeri olabilir, bu yüzden komut klasöre kopya yazmadı."
                       " Dosyalar kaybolduysa önce şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
-    "OTHER_DISK": "Komut {folder} klasöründe bu sunucunun kopyalarını buldu, ama kayıtlı {count} eski dosya orada yok. Bu"
-                  " dosyalar o klasörün yerinde daha önce duran başka bir diskte olabilir. O diski takınca sunucu onları"
-                  " siler. Disk kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
+    "OTHER_DISK": "Sunucunun {folder} klasörüne yazdığı {count} eski dosya orada yok. Bu dosyalar o klasörün yerinde daha"
+                  " önce duran başka bir diskte olabilir. Sen o diski takınca sunucu onları siler. Disk kaybolduysa şu"
+                  " komutu çalıştır: python -m app.admin backup --forget {quoted}",
     "OTHER_STORAGE": "{folder} klasöründeki kopyalar {storage} depolama klasörüne ait ve o klasör hâlâ duruyor. Komut bu"
                      " kopyalara dokunmadı. Bu depolama klasörü için --to ile başka bir kopya klasörü seç. {storage}"
                      " klasörünü artık kullanmıyorsan o klasörün adını değiştir.",
@@ -183,10 +183,10 @@ REFUSALS = {
              " sunucu dosyayı silmeyi yeniden dener.",
     "NO_SPACE": "{folder} klasörünün diskinde {free} boş yer var. Kopya {needed} yer ister. Diskte yer aç ya da başka bir"
                 " klasör seç.",
-    "DAMAGED": "{file} veritabanının kopyası denetimden geçmedi ({reason}). Veritabanı ya da {folder} klasörünün diski"
-               " bozuk olabilir. Komut eski kopyalara dokunmadı.",
-    "COPY_DAMAGED": "{folder} klasöründeki yeni kopya denetimden geçmedi. Komut yeni kopyayı sildi ve eski kopyalara"
-                    " dokunmadı.",
+    "DAMAGED": "{file} veritabanı ya da onun yeni kopyası denetimden geçmedi ({reason}). Veritabanı ya da {folder}"
+               " klasörünün diski bozuk olabilir. Komut klasörde duran en yeni kopyaya dokunmadı.",
+    "COPY_DAMAGED": "{folder} klasöründeki yeni kopya denetimden geçmedi ve komut onu sildi. Komut klasörde daha önce duran"
+                    " en yeni kopyaya dokunmadı.",
     "BUSY": "Sunucu ya da başka bir komut şu anda kopya alıyor. Komutu biraz sonra yeniden çalıştır.",
     "FAILED": "Komut {folder} klasörünü kullanamadı: {reason}",
     "NO_FILE": "{file} dosyası yok.",
@@ -258,8 +258,10 @@ def backup_now(db_path: Path, storage: Path, named: str | None) -> int:
 
 
 def backup_forget(db_path: Path, storage: Path, named: str) -> int:
-    folder = Path(os.path.abspath(named))
-    outdated = backup.Backups(storage, connector(db_path), VERSION).forget(folder)
+    copies = backup.Backups(storage, connector(db_path), VERSION)
+    # A server on another system can have written the folder down, and this one would take D:\ for a name in its own.
+    folder = Path(named) if Path(named) in copies.unseen() else Path(os.path.abspath(named))
+    outdated = copies.forget(folder)
     print(f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.")
     if outdated:
         print(f"Bu kopyalardan {outdated} tanesi bir silmeden önceye ait.")
@@ -290,8 +292,9 @@ def restore(source: Path, storage: Path) -> int:
         print(f"media klasöründe kopyanın tanımadığı {found.unknown_files} dosya var. Komut bu dosyalara dokunmadı.")
     print("Herkes yeniden giriş yapar. Kopyadan sonra şifresini değiştiren kişi eski şifresiyle girer.")
     print("Kaptanlar davetlerini yeniler. Kullanılmamış kayıt kodları artık geçmez.")
-    for newer, then in ((found.stays, "Kopya sunucunun kopya klasöründeyse sunucu ona ilk silmeye kadar dokunmaz ve ilk"
-                                      " silmeden sonra onu da siler."),
+    for newer, then in ((found.stays, "Kopya sunucunun kopya klasöründeyse biri bir şey silene kadar sunucu ona dokunmaz."
+                                      " Bir oyuncunun takımdan ayrılması da silme sayılır. Ondan sonra sunucu o kopyayı da"
+                                      " siler."),
                         (found.goes, "O kopyada bu veritabanından silinen bilgiler duruyor olabilir. Kopya sunucunun kopya"
                                      " klasöründeyse sunucu açılınca onu siler.")):
         if newer is not None:
@@ -300,6 +303,10 @@ def restore(source: Path, storage: Path) -> int:
     for folder in found.unseen:
         print(f"Komut {folder} kopya klasörünü bulamadı ve oradaki kopyalara bakamadı. O klasörde daha yeni bir kopya"
               " olabilir.")
+    for folder in found.elsewhere:
+        print(f"Bu veritabanının {folder} klasöründe de kopyaları olabilir. Sunucu ancak {backup.SETTING} değişkeniyle"
+              " açılırsa bu klasöre bakar ve oradaki eski kopyaları siler. Klasör kaybolduysa şu komutu çalıştır: python -m"
+              f" app.admin backup --forget {backup.quoted(folder)}")
     if found.videos == found.missing_videos and not found.unknown_files:
         # A folder with videos is the storage of a server and no place of a rehearsal. Nobody may read here that it can go.
         print(f"Bu bir denemeyse deneme sunucusuna asıl kopya klasörünü verme ve denemeden sonra {storage} klasörünü sil,"
@@ -392,16 +399,19 @@ def _backup_status(db_path: Path, storage: Path, running: bool, last: tuple[Path
     if folder is not None:
         say(copies_of_it.obstacle(folder))
     mark, known = copies_of_it.known()
+    unseen = copies_of_it.unseen()
     if folder is not None:
         known = sorted(known + copies_of_it.unknown(folder), key=lambda copy: copy.name, reverse=True)
-    _newest_status([copy for copy in known if copy.whole and not copy.later])
-    later = [copy for copy in known if copy.later]
+    later = backup.newer(known, time.time())
+    _newest_status([copy for copy in known if copy.whole and copy not in later])
     if later:
         print(f"Bu veritabanından daha yeni bilgi taşıyabilen kopya: {len(later)}. En yenisi: {later[0].path}")
-        print("Sunucu bu kopyalara ilk silmeye kadar dokunmaz ve ilk silmeden sonra onları da siler. Onlardan birini istiyorsan"
-              " README dosyasındaki Yedek ve geri yükleme bölümünü izle.")
+        print("Biri bir şey silene kadar sunucu bu kopyalara dokunmaz. Bir oyuncunun takımdan ayrılması da silme sayılır."
+              " Ondan sonra sunucu bu kopyaları da siler. Onlardan birini istiyorsan README dosyasındaki Yedek ve geri yükleme"
+              " bölümünü izle.")
     outdated = [copy for copy in known if copy.mark != mark]
-    if known:
+    # Nobody knows how many there are in a folder that no server looked into, so a 0 would be a guess.
+    if outdated or known and not unseen:
         print(f"Silinen bilgileri hâlâ tutan kopya: {len(outdated)}")
     full = True
     for path in dict.fromkeys(copy.folder for copy in outdated):
@@ -412,6 +422,11 @@ def _backup_status(db_path: Path, storage: Path, running: bool, last: tuple[Path
     if outdated:
         print("Sen diskte yer açınca çalışan sunucu yeni bir kopya alır ve eski kopyaları siler." if full else
               "Sunucu çalışırken bu klasörlere ulaşınca yeni bir kopya alır ve eski kopyaları siler.")
+    for path in unseen:
+        print(f"Sunucu geri yüklemeden beri {path} klasörüne bakmadı. O klasördeki kopyalar silinen bilgileri tutuyor"
+              " olabilir.")
+        print(f"  Klasör yerindeyse şu komutu çalıştır: python -m app.admin backup --to {backup.quoted(path)}")
+        print(f"  Klasör kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget {backup.quoted(path)}")
     for path in dict.fromkeys(copy.folder for copy in known if not copy.whole and copy.mark == mark):
         print(f"Bir kopya {path} klasöründe henüz tamamlanmadı. Kopya yarım kaldıysa çalışan sunucu klasöre ulaşınca yarım"
               " dosyayı siler.")

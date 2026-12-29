@@ -467,6 +467,8 @@ CREATE TABLE IF NOT EXISTS backup_state (
   storage_id TEXT NOT NULL,
   -- The time of the copy that a restore made this database from. A deletion clears it
   restored_at TEXT,
+  -- A copy names the folders of the copies here as a JSON list. After a restore they stay until a server looked there
+  unseen_folders TEXT,
   -- Only a copy holds the rest: when and from which storage folder it was made and by which server version
   copied_at TEXT,
   copied_from TEXT,

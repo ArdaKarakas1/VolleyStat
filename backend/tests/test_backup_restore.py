@@ -682,6 +682,144 @@ def test_a_restore_looks_into_the_folders_of_the_servers(line, folder, drawer, t
     assert backup.restore(wrong, tmp_path / "dorduncu", VERSION).unseen == (folder,)
 
 
+# --- the folders that no setting names ----------------------------------------------------------------------
+
+@pytest.fixture
+def second(line, tmp_path):
+    """The other disk that the README recommends. The operator made a copy there with `backup --to` and put it away. The
+    match on it goes after the restore."""
+    made = tmp_path / "ikinci"
+    made.mkdir()
+    line.match("giden")
+    line.copies.keep(made, at_once=True)
+    made.rename(tmp_path / "ikinci-cekmecede")
+    return made
+
+
+def plug(place):
+    place.with_name(place.name + "-cekmecede").rename(place)
+
+
+@pytest.mark.parametrize("there", [False, True])
+def test_a_restored_server_goes_on_with_the_folders_of_the_command(line, folder, second, monkeypatch, caplog, there):
+    """The copy knows the folder and not the copies in it. The server looks there once the disk is back, and from then on
+    a deletion reaches it like before the restore."""
+    monkeypatch.setenv(backup.SETTING, str(folder))
+    newest = line.run(1)[0]
+    found = line.restore(newest)
+    assert (found.elsewhere, found.unseen) == ((second,), (second,))
+    # A restore of the copy that the restored server made still knows it, after a start in between.
+    assert set(line.copies.unseen()) == {folder, second}
+    found = line.restore(line.run(1)[0])
+    assert found.elsewhere == (second,)
+    caplog.clear()
+    line.run(1)
+    assert line.copies.unseen() == (second,)
+    away = [text for text in caplog.messages if str(second) in text]
+    assert len(away) == 1 and "is not there" in away[0] and "not looked into it since the restore" in away[0]
+
+    if there:
+        plug(second)
+        line.run(1)
+        assert line.copies.unseen() == () and [copy.name for copy in line.copies.known()[1] if copy.folder == second] == [
+            path.name for path in files(second)]
+        assert holding(second, "giden") == files(second) != []
+        line.delete("giden")
+    else:
+        line.delete("giden")
+        line.run(1)
+        plug(second)
+    line.clock.advance(backup.PASS_SECONDS)
+    line.server.run_once()
+    assert len(files(second)) == 1 and holding(second, "giden") == holding(folder, "giden") == []
+    assert line.copies.unseen() == ()
+
+
+def test_a_server_without_the_setting_leaves_the_folders_of_a_restore_alone(line, folder, second):
+    """The README tells the operator to try a restore on a server without the setting. The folders that the copy knows are
+    those of the real server, and on another computer nothing else would tell the two apart."""
+    line.restore(line.run(1)[0])
+    line.delete("giden")
+    plug(second)
+    held, begun = files(second), second / f"{backup._UNFINISHED}{line.copies._storage_id()}-0a1b2c3d.raw"
+    begun.write_bytes(b"")
+    rehearsal = backup.Keeper(line.storage, connector(line.storage / backup.DATABASE), None, VERSION, line.clock)
+    for _day in range(2):
+        rehearsal.run_once()
+        line.clock.advance(DAY)
+    assert files(second) == held and begun.exists() and second in line.copies.unseen()
+    # The command goes there, because the operator names the folder.
+    assert line.copies.keep(second, at_once=True).outdated == 1
+    assert len(files(second)) == 1 and holding(second, "giden") == [] and line.copies.unseen() == (folder,)
+
+
+def test_the_empty_place_of_a_disk_is_no_folder_that_the_server_looked_into(line, folder, second):
+    line.restore(line.run(1)[0])
+    second.mkdir()
+    line.run(1)
+    assert line.copies.unseen() == (second,) and list(second.iterdir()) == []
+    assert line.copies.obstacle(second).code == "NOT_THE_FOLDER"
+    # The operator says that the disk is gone for good. With its copies there, that would not be true.
+    second.rmdir()
+    plug(second)
+    with pytest.raises(backup.Refused) as refused:
+        line.copies.forget(second)
+    assert refused.value.code == "STILL_THERE" and line.copies.unseen() == (second,)
+    second.rename(second.with_name("kayip"))
+    assert line.copies.forget(second) == 0 and line.copies.unseen() == ()
+    with pytest.raises(backup.Refused) as refused:
+        line.copies.forget(second)
+    assert refused.value.code == "NOT_KNOWN"
+
+
+def test_a_folder_under_its_other_name_was_looked_into(line, folder, second, tmp_path):
+    line.restore(line.run(1)[0])
+    plug(second)
+    link = tmp_path / "bag"
+    link.symlink_to(second)
+    line.copies.keep(link, at_once=True)
+    assert line.copies.unseen() == (folder,)
+    second.rename(tmp_path / "ikinci-cekmecede")
+    assert line.copies.forget(link) == 0
+
+
+def test_a_file_of_the_database_itself_knows_the_folders_too(line, folder, second, drawer):
+    line.run(1)
+    database.empty_write_ahead_log(line.storage / backup.DATABASE)
+    raw = Path(shutil.copy(line.storage / backup.DATABASE, drawer / "volleystat.sqlite3"))
+    assert line.restore(raw).elsewhere == (second, folder)
+    assert rows(line.storage, "SELECT * FROM backup_copies") == []
+
+
+@pytest.mark.parametrize("right", [0, 2])
+@pytest.mark.parametrize("knows_more", [False, True])
+def test_a_copy_from_the_future_is_never_offered_as_the_newer_one(line, folder, drawer, monkeypatch, caplog, right, knows_more):
+    """A wrong clock dated it. It can hold much less than the others, whatever its date says, so nobody is sent to it.
+    It stays until the first deletion like the others."""
+    line.match("eski")
+    line.match("giden")
+    first = line.run(1)[0]
+    wrong = Path(shutil.copy(first, drawer))
+    if knows_more:
+        line.delete("giden")
+    line.clock.advance(4 * 365 * DAY)
+    ahead = line.copies.keep(folder, at_once=True).made.path
+    line.clock.set_back(4 * 365 * DAY)
+    newer = line.run(right)
+    first.unlink(missing_ok=True)
+    monkeypatch.setenv(backup.SETTING, str(folder))
+    found = line.restore(wrong)
+    assert (found.stays, found.goes) == (newer[-1] if newer else None, None)
+    caplog.clear()
+    line.run(1)
+    offered = [text for text in caplog.messages if "newer than this database" in text]
+    assert len(offered) == bool(newer) and all("database: 2." in text and str(newer[-1]) in text for text in offered)
+    assert str(ahead) not in caplog.text and ahead.exists()
+    line.delete("eski")
+    line.run(1)
+    assert len(files(folder)) == 1 and not ahead.exists()
+
+
 # --- what is refused ----------------------------------------------------------------------------------------
 
 def test_a_folder_with_a_database_is_never_overwritten(storage, folder, after):
