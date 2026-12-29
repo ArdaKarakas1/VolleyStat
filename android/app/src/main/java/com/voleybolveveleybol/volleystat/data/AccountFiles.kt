@@ -3,7 +3,7 @@ package com.voleybolveveleybol.volleystat.data
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import java.io.File
 
-/** The files of one account: filesDir/accounts/<userId>/ (design 10.3). The app reads only the signed-in account's folder. */
+/** The files of one account: filesDir/accounts/<userId>/. The app reads only the signed-in account's folder. */
 class AccountSpace(val root: File) {
     val storeFile = File(root, "volleystat.json")
     val store = LocalStore(storeFile)

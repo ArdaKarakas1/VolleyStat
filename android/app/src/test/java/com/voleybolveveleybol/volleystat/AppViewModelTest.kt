@@ -2179,7 +2179,7 @@ class AppViewModelTest {
 
     private val gib = 1024L * 1024 * 1024
 
-    /** Design 10.7: removeMatch never reads 403 as deleted. The record stays and the screen says why. */
+    /** removeMatch never reads 403 as deleted. The record stays and the screen says why. */
     @Test fun aMatchTheServerDoesNotShowIsNotForgottenByRemoveMatch() {
         on("DELETE /matches/server-A") { refuse(403, "NOT_A_MEMBER") }
         val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
@@ -2265,7 +2265,7 @@ class AppViewModelTest {
     private fun stored() = TestAccounts.space(context).store.load().matches.associateBy { it.localId }
 
     /**
-     * Review finding F6: a 403 marks the match on the phone, so the lists stop showing the analysis state the phone
+     * A 403 marks the match on the phone, so the lists stop showing the analysis state the phone
      * remembered before. The mark stays on disk until the server shows the match to this account again.
      */
     @Test fun aNotAMemberAnswerMarksTheMatchUntilTheServerShowsItAgain() {
@@ -2395,7 +2395,7 @@ class AppViewModelTest {
     }
 
     /**
-     * Slice B4 (design 10.8, D2): every account opened without an operator code meets the one-unfinished-upload rule,
+     * Slice B4: every account opened without an operator code meets the one-unfinished-upload rule,
      * and the refusal has its own text (upload_one_unfinished). Its numbers name the space the account holds, not what
      * the next video would need, so the size text would mislead: the refusal carries none of them. Another reason of the
      * same scope is one this app has no text for, and a later scope (TEAM, OPEN_MATCH) has no text yet either.

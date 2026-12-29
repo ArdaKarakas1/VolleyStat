@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 MOCK = "MOCK"          # invented segments for UI work; every output is flagged mock
-BASELINE = "BASELINE"  # a real algorithm whose accuracy has not been measured
+BASELINE = "BASELINE"  # a real algorithm that was not trained and passed no gate
 MODEL = "MODEL"        # a trained model with a recorded evaluation
 
 HOME = "HOME"

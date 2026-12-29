@@ -16,7 +16,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Seals the files that hold a secret or name an account (session.bin, device.bin, deletions.bin, registrations.bin; design 10.3). */
+/** Seals the files that hold a secret or name an account (session.bin, device.bin, deletions.bin, registrations.bin). */
 interface SessionCipher {
     fun seal(plain: ByteArray): ByteArray
 
@@ -27,7 +27,7 @@ interface SessionCipher {
 /**
  * A sealed blob that is not in this app's format or is cut short: nothing in it can ever be read.
  * Together with a tag that does not match (AEADBadTagException) it is the only failure of [SessionCipher.open]
- * that counts as damage; any other failure may pass (review finding S4).
+ * that counts as damage; any other failure may pass.
  */
 class SealedFileDamaged(message: String) : GeneralSecurityException(message)
 
@@ -78,7 +78,7 @@ open class AesGcmCipher(private val key: () -> SecretKey) : SessionCipher {
  * the keystore. Uninstalling the app deletes the key; files sealed with it then read as nothing.
  *
  * A key the keystore reports as lost for good ([keystoreLostTheKey]) is deleted and made again
- * once, and the call is tried again with the new key (review finding S3). Files sealed with the old
+ * once, and the call is tried again with the new key. Files sealed with the old
  * key then read as nothing: the user logs in again and gets a new device token, and the plain list
  * of deletions.ids keeps the accounts in doubt. Any other keystore error keeps the key: the call is
  * tried once more with the same key and otherwise fails alone. Keystore2's getKey turns every
@@ -119,7 +119,7 @@ class KeystoreSessionCipher(private val alias: String = KEY_ALIAS) : SessionCiph
      * UnrecoverableKeyException, Cipher.init's InvalidKeyException, a KeyStoreException or a
      * ProviderException, and any failure the keystore's own android.security.KeyStoreException caused.
      * doFinal wraps such an error (an operation Keystore2 pruned, SYSTEM_ERROR, OPERATION_BUSY) in an
-     * IllegalBlockSizeException (second review, R2-C). A tag that does not match and this app's own
+     * IllegalBlockSizeException. A tag that does not match and this app's own
      * format checks are damage, whatever their cause: the same file fails the same way again.
      */
     private fun mayPass(error: Exception) = when (error) {
@@ -196,7 +196,7 @@ private fun keystoreCodeShowsLoss(failure: Throwable): Boolean {
  * Reads the keystore's internal code of an android.security.KeyStoreException through its hidden
  * getErrorCode(). A platform that hides the method throws here, and the error then counts as one
  * that may pass. Tests put a reader here that throws, as such a platform does: Robolectric hides no
- * method, so without it no test would ever need the public code (second review, problem 4).
+ * method, so without it no test would ever need the public code.
  */
 @Volatile
 internal var readInternalKeystoreCode: (Throwable) -> Any? = { failure -> failure.javaClass.getMethod("getErrorCode").invoke(failure) }

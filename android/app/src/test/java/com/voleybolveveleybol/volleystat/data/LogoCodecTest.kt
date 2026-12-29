@@ -22,7 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
- * The logo's files on the phone (design 4.2 and 10.5, plan P7): the centred square on an opaque background, the lossy WebP
+ * The logo's files on the phone: the centred square on an opaque background, the lossy WebP
  * format of each API level at quality 80, the steps down to the server's byte limits, and decoding with bounds. The
  * encoder itself runs on an emulator in LogoDeviceTest, which sends its files to the real server.
  */
@@ -145,7 +145,7 @@ class LogoCodecTest {
     }
 
     /**
-     * P7-C7 (M3): the app reads at most SOURCE_MAX_BYTES of a picked file. A picture followed by bytes of nothing decodes
+     * The app reads at most SOURCE_MAX_BYTES of a picked file. A picture followed by bytes of nothing decodes
      * up to the limit; one byte more reads as a picture the app can not open, so a huge or endless file never fills the
      * memory.
      */
@@ -222,7 +222,7 @@ class LogoCodecTest {
     }
 
     /**
-     * P7-C1: ImageDecoder (API 28+) turns a photo by its EXIF orientation, BitmapFactory (API 26 and 27) does not. The
+     * ImageDecoder (API 28+) turns a photo by its EXIF orientation, BitmapFactory (API 26 and 27) does not. The
      * app's API 26-27 path reads the orientation and turns or mirrors the picture the same way, for all eight values, so a
      * portrait camera photo becomes an upright logo on every API level.
      */
@@ -264,7 +264,7 @@ class LogoCodecTest {
     }
 
     /**
-     * P7-C4: a panorama or a long screenshot keeps at least LARGE px on its shorter side, so the centred square stays sharp.
+     * A panorama or a long screenshot keeps at least LARGE px on its shorter side, so the centred square stays sharp.
      * The longer side may then exceed SOURCE_SIDE, up to SOURCE_LONG_SIDE.
      */
     @Test fun aWideOrTallPictureKeepsASharpSquare() {
@@ -291,7 +291,7 @@ class LogoCodecTest {
     }
 
     /**
-     * P7-C5: a logo made for dark shirts, white art on a transparent background, gets a dark background, so the crest
+     * A logo made for dark shirts, white art on a transparent background, gets a dark background, so the crest
      * stays visible. Dark art keeps the white background (see theBitmapHasNoAlpha), and an opaque picture shows no
      * background at all.
      */
@@ -330,7 +330,7 @@ class LogoCodecTest {
     }
 
     /**
-     * The platform's encoder writes what the server takes (design 4.2): RIFF with the file's length, WEBP, exactly one
+     * The platform's encoder writes what the server takes: RIFF with the file's length, WEBP, exactly one
      * `VP8 ` chunk (lossy, no VP8X, no alpha, no metadata) that ends the file, a key frame with the start code 9d 01 2a,
      * and the logo's sides. LogoDeviceTest sends such files to the real server from API 34 and API 26 emulators.
      */

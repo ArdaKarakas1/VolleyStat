@@ -286,7 +286,7 @@ class ScreenshotTest {
         }
         shot("02_ana_ekran_bos") { HomeScreen(AppUiState(), {}, {}, {}, {}, {}) }
         shot("02_ana_ekran_koyu", dark = true) { HomeScreen(state, {}, {}, {}, {}, {}) }
-        // The keystore could not seal the session (review finding S3).
+        // The keystore could not seal the session.
         shot("02_ana_ekran_oturum_saklanamadi") { HomeScreen(state.copy(account = state.account.copy(sessionNotKept = true)), {}, {}, {}, {}, {}) }
         // A setup the user left with nothing but a rule: its card names the rule.
         shot("02_ana_ekran_yarim_kurulum_kural") { HomeScreen(AppUiState(draft = Draft(rules = MatchRules(2, 21, 15))), {}, {}, {}, {}, {}) }
@@ -294,7 +294,7 @@ class ScreenshotTest {
 
     @Test fun tabs() {
         shot("maclar") { MatchesScreen(state, {}, {}) }
-        // Slice B3, review finding F6: the server answered 403 for two matches, and their cards show that instead of
+        // Slice B3: the server answered 403 for two matches, and their cards show that instead of
         // the analysis state the phone remembered before.
         val refused = state.copy(matches = state.matches.mapIndexed { index, match -> if (index < 2) match.copy(noAccess = true) else match })
         shot("maclar_erisim_yok") { MatchesScreen(refused, {}, {}) }
@@ -337,8 +337,8 @@ class ScreenshotTest {
     }
 
     /**
-     * Slice B4 (plan P6): the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri with their loading, empty, error
-     * and full states (design 10.9).
+     * Slice B4: the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri with their loading, empty, error
+     * and full states.
      */
     @Test fun s16_s18_teams() {
         val list = TeamsUi(teams = listOf(captainTeam, memberTeam, aloneTeam))
@@ -367,7 +367,7 @@ class ScreenshotTest {
         shotOn("17_takim_koyu", "+w411dp-h1400dp-port", dark = true) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         shotOn("kucuk_buyuk_yazi_17_takim", "+w320dp-h2000dp-port", fontScale = 1.5f) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         // A name of 40 characters, the most the server takes, on a small phone with large text and at 1.3 on a usual phone:
-        // the title shows two lines and ends with an ellipsis (APP-2 of the B4 review). A name of two lines shows whole.
+        // the title shows two lines and ends with an ellipsis. A name of two lines shows whole.
         val longName = serverTeam("s9", "Kuzeydoğu Anadolu Gençlik ve Spor Kulübü")
         shotOn("kucuk_buyuk_yazi_17_takim_uzun_ad", "+w320dp-h568dp-port", fontScale = 1.5f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         shotOn("kucuk_buyuk_yazi_17_takim_iki_satir_ad", "+w320dp-h568dp-port", fontScale = 1.5f) {
@@ -384,12 +384,12 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_18a_as_yedek", "+w320dp-h1800dp-port", fontScale = 1.5f) {
             TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {})
         }
-        // The longest refusal on a small phone with large text scrolls in its own part, and the form stays in reach (AP-4).
+        // The longest refusal on a small phone with large text scrolls in its own part, and the form stays in reach.
         shotOn("kucuk_buyuk_yazi_18a_as_yedek_ret", "+w320dp-h568dp-port", fontScale = 1.5f) {
             TeamSeatsScreen(captainTeam, busy = false, problem = TeamProblem.SeatsBelowHolders(Seat.SUBSTITUTE, 3, 2, movedStarterDown = true), onSave = { _, _ -> }, onEdit = {}, onBack = {})
         }
 
-        // Plan P7: the logo on the Teams tab and the team screen, the member menus, Takım Ayarları, Forma Numaran,
+        // The logo on the Teams tab and the team screen, the member menus, Takım Ayarları, Forma Numaran,
         // Çıkarılanlar and the dialogs of removal, transfer, leaving and deletion.
         val logo = fakeLogo.asImageBitmap()
         val withLogo = captainTeam.copy(logoVersion = 3)
@@ -580,7 +580,7 @@ class ScreenshotTest {
         shot("07_yukleme_disk_dolu", content = screen(diskMatch, disk, AnalysisUi()))
         shot("07_yukleme_disk_dolu_koyu", dark = true, content = screen(diskMatch, disk, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_yukleme_disk_dolu", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(diskMatch, disk, AnalysisUi()))
-        // Slice B4: the one-unfinished-upload rule in its own words (design 10.8).
+        // Slice B4: the one-unfinished-upload rule in its own words.
         val (unfinishedMatch, unfinished) = refused(UploadRefusal.OneUnfinished, "QUOTA_EXCEEDED")
         shot("07_yukleme_tek_yarim", content = screen(unfinishedMatch, unfinished, AnalysisUi()))
         shot("07_erisim_yok", content = screen(strangerMatch, stranger, AnalysisUi()))
@@ -818,7 +818,7 @@ class ScreenshotTest {
     @Test fun s14_s15_accounts() {
         val signedOut = state.copy(account = AccountUi())
         val server: @Composable () -> Unit = { ServerSection(signedOut, {}, {}) }
-        // The server choice of the login screen follows its account call: it waits while one is on its way (R2-B).
+        // The server choice of the login screen follows its account call: it waits while one is on its way.
         fun login(account: AccountUi = AccountUi()): @Composable () -> Unit = {
             LoginScreen(account, { _, _ -> }, {}, server = { ServerSection(signedOut.copy(account = account), {}, {}) }, initialUsername = "deneme", initialPassword = "uzun bir şifre 42")
         }
@@ -831,12 +831,12 @@ class ScreenshotTest {
                 initialCode = initialCode, signup = signup,
             )
         }
-        // The start text by health's sign-up mode: OPEN, LINK and unread (F3 of the v5.1 checker).
+        // The start text by health's sign-up mode: OPEN, LINK and unread.
         shot("14a_baslangic") { StartScreen({}, {}, signup = SignupMode.OPEN) }
         shot("14a_baslangic_koyu", dark = true) { StartScreen({}, {}, signup = SignupMode.OPEN) }
         shot("14a_baslangic_link") { StartScreen({}, {}, signup = SignupMode.LINK) }
         shot("14a_baslangic_okunmadi") { StartScreen({}, {}, signup = null) }
-        // A build without a server address (a release build) can neither open an account nor log in (third review, B5).
+        // A build without a server address (a release build) can neither open an account nor log in.
         shot("14a_baslangic_sunucusuz") { StartScreen({}, {}, serverConfigured = false) }
         shot("14a_baslangic_sunucusuz_koyu", dark = true) { StartScreen({}, {}, serverConfigured = false) }
         shotOn("kucuk_buyuk_yazi_14a_baslangic_sunucusuz", "+w320dp-h568dp-port", fontScale = 1.5f) { StartScreen({}, {}, serverConfigured = false) }
@@ -847,14 +847,14 @@ class ScreenshotTest {
         shot("14_giris_hata", content = login(AccountUi(problem = AuthProblem.LoginFailed)))
         shot("14_giris_oturum_kapandi", content = login(AccountUi(sessionEnded = true)))
         shot("14_giris_bekliyor", content = login(AccountUi(busy = true)))
-        // The server choice waits while the login is on its way (second review, R2-B); a tall window shows it below the form.
+        // The server choice waits while the login is on its way; a tall window shows it below the form.
         shotOn("14_giris_bekliyor_sunucu", "+w411dp-h1300dp-port", content = login(AccountUi(busy = true)))
         shot("14_giris_sunucu_degisti", content = login(AccountUi(problem = AuthProblem.ServerChanged)))
-        // The app waits out a SERVER_BUSY answer before its next try (review finding T5).
+        // The app waits out a SERVER_BUSY answer before its next try.
         val retrying = AccountUi(busy = true, retryingAfterBusy = true)
         shot("14_giris_sunucu_mesgul", content = login(retrying))
         shotOn("kucuk_buyuk_yazi_14_giris_sunucu_mesgul", "+w320dp-h568dp-port", fontScale = 1.5f, content = login(retrying))
-        // A deletion whose answer was lost (review finding S1): the offer, its question and its outcome.
+        // A deletion whose answer was lost: the offer, its question and its outcome.
         val doubt = AccountUi(unconfirmedDeletion = com.voleybolveveleybol.volleystat.UnconfirmedDeletion("user-1", "deneme"))
         shot("14_giris_silme_belirsiz", content = login(doubt))
         shot("14_giris_silme_belirsiz_koyu", dark = true, content = login(doubt))
@@ -876,19 +876,19 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_15_hesap_olustur_kod_acik", "+w320dp-h1900dp-port", fontScale = 1.5f, content = register(initialCode = code))
         // A server started with `link`: B2's layout, the field at once.
         shotOn("15_hesap_olustur_link", "+w411dp-h1500dp-port", content = register(signup = SignupMode.LINK, initialCode = code))
-        // NO_LINK switched the form to the LINK layout (design 10.1).
+        // NO_LINK switched the form to the LINK layout.
         val closed = AccountUi(problem = AuthProblem.SignupClosed(SignupClosedReason.NO_LINK), signup = SignupMode.LINK)
         shot("15_hesap_olustur_kapali", content = register(closed, signup = SignupMode.LINK))
         shot("15_hesap_olustur_alinmis_ad", content = register(AccountUi(problem = AuthProblem.UsernameTaken), username = "cagri.ozturk42"))
         shotOn("kucuk_buyuk_yazi_15_hesap_olustur", "+w320dp-h568dp-port", fontScale = 1.5f, content = register())
-        // The refusals whose texts name the server's whole rule (review findings T2 and T3).
+        // The refusals whose texts name the server's whole rule.
         shot("15_hesap_olustur_tekrarli_sifre", content = register(AccountUi(problem = AuthProblem.PasswordRejected(PasswordRule.REPETITIVE))))
         shot("15_hesap_olustur_gecersiz_ad", content = register(AccountUi(problem = AuthProblem.DisplayNameInvalid)))
         shotOn("kucuk_buyuk_yazi_15_hesap_olustur_gecersiz_ad", "+w320dp-h568dp-port", fontScale = 1.5f, content = register(AccountUi(problem = AuthProblem.DisplayNameInvalid)))
         val old = LegacyQuestion(listOf("Hazırlık Maçı", "A Takımı - B Takımı", "Lig Maçı"), teams = 2, recordings = 3, draft = true)
         shot("15b_eski_veriler") { LegacyScreen(old, saveFailed = false, moving = false) {} }
         shot("15b_eski_veriler_koyu", dark = true) { LegacyScreen(old, saveFailed = false, moving = false) {} }
-        // One team has one roster (review finding T8).
+        // One team has one roster.
         shot("15b_eski_veriler_tek_takim") { LegacyScreen(LegacyQuestion(listOf("Hazırlık Maçı"), teams = 1, recordings = 0, draft = false), saveFailed = false, moving = false) {} }
         val signedIn = AccountUi(user = AccountUser("user-1", "deneme", "Deneme"))
         shot("15c_sifre_degistir") { PasswordChangeScreen(signedIn.copy(problem = AuthProblem.PasswordWrong), { _, _ -> }, {}) }
@@ -899,23 +899,23 @@ class ScreenshotTest {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
         // The same width and text size in a tall window: the notice sits below the fold of a small phone. B4's team
-        // sentences made the notice longer, so the window holds the whole notice and the password field (APP-3 of the B4 review).
+        // sentences made the notice longer, so the window holds the whole notice and the password field.
         shotOn("kucuk_buyuk_yazi_15d_hesabi_sil_tamami", "+w320dp-h1700dp-port", fontScale = 1.5f) {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
         // The account card at the top of the profile.
         shotOn("profil_hesap", "+w411dp-h1100dp-port") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
-        // While someone is signed in, the server choice is read-only (review finding S5).
+        // While someone is signed in, the server choice is read-only.
         shotOn("profil_sunucu_oturum_acik", "+w411dp-h500dp-port") {
             androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.background)) { ServerSection(state, {}, {}) }
         }
         shotOn("profil_hesap_koyu", "+w411dp-h1100dp-port", dark = true) { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
-        // A password change confirmed after Android rebuilt its screen: the password manager did not get it (second review, R2-D).
+        // A password change confirmed after Android rebuilt its screen: the password manager did not get it.
         val notHandedOver = state.copy(account = state.account.copy(confirmed = AccountChange.PASSWORD, newPasswordNotHandedOver = com.voleybolveveleybol.volleystat.PasswordNotHandedOver.SCREEN_REBUILT))
         shotOn("profil_sifre_iletilemedi", "+w411dp-h1300dp-port") { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
         shotOn("profil_sifre_iletilemedi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
         shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi", "+w320dp-h1900dp-port", fontScale = 1.5f) { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
-        // The user left the screen while the change was on its way, or edited the new password meanwhile (third review, B1 and B2).
+        // The user left the screen while the change was on its way, or edited the new password meanwhile.
         fun notHandedOver(reason: com.voleybolveveleybol.volleystat.PasswordNotHandedOver) =
             state.copy(account = state.account.copy(confirmed = AccountChange.PASSWORD, newPasswordNotHandedOver = reason))
         val left = notHandedOver(com.voleybolveveleybol.volleystat.PasswordNotHandedOver.SCREEN_LEFT)
@@ -924,7 +924,7 @@ class ScreenshotTest {
         shotOn("profil_sifre_iletilemedi_degistirildi", "+w411dp-h1300dp-port") { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
         shotOn("profil_sifre_iletilemedi_degistirildi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
         shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi_degistirildi", "+w320dp-h2200dp-port", fontScale = 1.5f) { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
-        // The user left the screen while the change was on its way, and its answer was lost (fourth review, D1).
+        // The user left the screen while the change was on its way, and its answer was lost.
         val unknown = state.copy(
             account = state.account.copy(
                 afterLeave = com.voleybolveveleybol.volleystat.OutcomeAfterLeave(AccountChange.PASSWORD, com.voleybolveveleybol.volleystat.data.AuthProblem.Unreachable, outcomeUnknown = true),

@@ -1,9 +1,10 @@
 """Rally proposals from motion energy (kind BASELINE). See docs/API_V1.md, section 2.
 
-The algorithm lives in the volleystat_ml package (ml/ in this repository). Its
-accuracy on real match video is not measured. It proposes intervals only: it has
-no evidence about who won a rally, so the winner stays UNKNOWN and the confidence
-stays None.
+The algorithm lives in the volleystat_ml package (ml/ in this repository). Its only
+measurement used two old television recordings and labels an AI wrote and no person
+confirmed (ml/README.md); its accuracy on video from a fixed phone is not measured.
+It proposes intervals only: it has no evidence about who won a rally, so the winner
+stays UNKNOWN and the confidence stays None.
 
 A video that ffmpeg could not decode to its end fails the job with VIDEO_UNREADABLE.
 No proposal is returned for the part that could be read.

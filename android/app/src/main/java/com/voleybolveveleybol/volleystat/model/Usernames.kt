@@ -29,7 +29,7 @@ private val SPACES = Regex("\\s+")
 private val DOTS = Regex("\\.{2,}")
 
 /**
- * The username the register screen fills in from the display name (design 10.1): Turkish letters
+ * The username the register screen fills in from the display name: Turkish letters
  * folded to ASCII, lowercased, spaces made dots, every character outside a-z, 0-9, dot and
  * underscore dropped, and a letter first. Empty when the name holds nothing usable. The user can
  * edit it; the suggestion may still be too short for the server's rule.
@@ -46,7 +46,7 @@ fun suggestUsername(displayName: String): String {
 
 /**
  * The username the register screen offers after the server answered that [taken] is taken
- * (design 2.12, `username_taken`): its trailing digits replaced by two others, within 30
+ * (`username_taken`): its trailing digits replaced by two others, within 30
  * characters, and never [taken] itself.
  */
 fun suggestAnotherUsername(taken: String, random: kotlin.random.Random = kotlin.random.Random.Default): String {

@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The username the register screen fills in from the display name (design 10.1). The user can still edit it. */
+/** The username the register screen fills in from the display name. The user can still edit it. */
 class UsernameSuggestionTest {
 
     @Test fun turkishLettersFoldToAsciiAndTheSpaceBecomesADot() {

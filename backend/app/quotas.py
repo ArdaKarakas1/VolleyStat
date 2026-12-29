@@ -1,4 +1,4 @@
-"""Storage limits of personal video and the free-disk floor (docs/API_V1.md, section 10; design 6.5).
+"""Storage limits of personal video and the free-disk floor (docs/API_V1.md, section 10).
 
 Sizes count as the uploads declared them: an upload row counts at `expected_size` while it is
 UPLOADING, FINALIZING or COMPLETED (a live video, a quarantined one included, because its bytes stay

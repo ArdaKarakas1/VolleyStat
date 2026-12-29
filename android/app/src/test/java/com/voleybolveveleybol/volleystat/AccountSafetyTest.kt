@@ -35,11 +35,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * What the phone keeps of an account when the server's answer to its deletion was lost (review
- * finding S1). The app never claims a deletion the server did not confirm, and it never leaves the
+ * What the phone keeps of an account when the server's answer to its deletion was
+ * lost. The app never claims a deletion the server did not confirm, and it never leaves the
  * account's matches, rosters and recordings on the phone with no way to reach them. The other
- * accounts of the phone never see the old single-account data that one account was asked about
- * (S2), and a session never travels to a server other than the one that opened it (S5).
+ * accounts of the phone never see the old single-account data that one account was asked about,
+ * and a session never travels to a server other than the one that opened it.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -248,7 +248,7 @@ class AccountSafetyTest {
         assertNull(vm.state.value.account.unconfirmedDeletion)
     }
 
-    // ----- the checker's finding on the mark: a refusal the server gives before it acts leaves no doubt behind -----
+    // ----- the mark of a deletion in doubt: a refusal the server gives before it acts leaves no doubt behind -----
 
     private fun marked() = SessionStore(File(files, "session.bin"), PlainSessionCipher).load()!!.deletionUnanswered
 
@@ -288,7 +288,7 @@ class AccountSafetyTest {
         assertEquals(UnconfirmedDeletion(user.userId, user.username), vm.state.value.account.unconfirmedDeletion)
     }
 
-    // ----- the fifth check's P1: a deletion that never left the phone -----
+    // ----- a deletion that never left the phone -----
 
     /** An address where nothing listens: the connection is refused, and no request leaves the phone (RequestNotSent). */
     private fun closedAddress() = "http://127.0.0.1:${java.net.ServerSocket(0).use { it.localPort }}/v1"
@@ -327,7 +327,7 @@ class AccountSafetyTest {
         assertEquals(UnconfirmedDeletion(user.userId, user.username), vm.state.value.account.unconfirmedDeletion)
     }
 
-    // ----- the second review's follow-up of S1: a 204 is the server's word that the account is gone -----
+    // ----- a 204 is the server's word that the account is gone -----
 
     /**
      * Holds the 204 of the deletion until the profile's read of the account met the ended session.
@@ -401,7 +401,7 @@ class AccountSafetyTest {
         seedAccountWithData()
         listOf(
             ok(JSONObject().put("deleted", true)), MockResponse().setResponseCode(302),
-            // The fifth check's P4: a 4xx without the API's envelope (a proxy's HTML page) is an answer the app can not read.
+            // A 4xx without the API's envelope (a proxy's HTML page) is an answer the app can not read.
             MockResponse().setResponseCode(404).setHeader("Content-Type", "text/html").setBody("<html>Not Found</html>"),
             // A proxy's 401 that names no Bearer scheme: the app can not tell it from the API's AUTH_REQUIRED, so it reads none.
             MockResponse().setResponseCode(401).setHeader("Content-Type", "text/html").setBody("<html>Unauthorized</html>"),
@@ -416,7 +416,7 @@ class AccountSafetyTest {
             val problem = vm.state.value.account.problem!!
             assertEquals(AuthProblem.UnexpectedAnswer, problem)
             val shown = com.voleybolveveleybol.volleystat.ui.screens.accountProblemText(problem, com.voleybolveveleybol.volleystat.ui.screens.AccountAction.DELETE).id
-            // A signed-in call gets no advice about the server choice, which the app locks while a session is open (fourth review, D4).
+            // A signed-in call gets no advice about the server choice, which the app locks while a session is open.
             assertEquals(R.string.account_unexpected_change_signed_in, shown)
             assertTrue("${answer.status}: the server may have deleted the account", marked())
         }
@@ -431,7 +431,7 @@ class AccountSafetyTest {
 
     /**
      * The deletion always carries the session. A 401 without the envelope that names the Bearer scheme reads as the API's
-     * AUTH_REQUIRED there (seventh checker, R3): the session ends, and no earlier deletion is in doubt, so nothing is offered.
+     * AUTH_REQUIRED there: the session ends, and no earlier deletion is in doubt, so nothing is offered.
      */
     @Test fun aDeletionAnsweredByABearer401WithoutTheEnvelopeEndsTheSession() {
         seedAccountWithData()
@@ -470,7 +470,7 @@ class AccountSafetyTest {
     }
 
     /**
-     * The third review's B3 (the reader's probe F): a 5xx on the deletion keeps the mark, because the server may
+     * A 5xx on the deletion keeps the mark, because the server may
      * have deleted the account. The screen says that the app does not know; it never says that nothing changed.
      */
     @Test fun aServerErrorOnTheDeletionSaysTheAppDoesNotKnowWhetherTheAccountIsGone() {
@@ -488,13 +488,13 @@ class AccountSafetyTest {
         vm.logout(evenWithoutAnswer = true)
         await("the logout") { !vm.state.value.account.busy && vm.state.value.account.user == null }
         assertEquals(UnconfirmedDeletion(user.userId, user.username), vm.state.value.account.unconfirmedDeletion)
-        // The fifth check's P2: the form said a moment before that the server reported an error. The offer never says that no answer came.
+        // The form said a moment before that the server reported an error. The offer never says that no answer came.
         val offer = context.getString(R.string.deletion_unconfirmed, user.username, context.getString(R.string.action_delete_from_phone))
         assertFalse("the offer says that no answer came, after the server's 500: $offer", offer.contains("yanıtını alamadı"))
         assertTrue(offer, offer.startsWith("Uygulama sunucunun ${user.username} hesabını silip silmediğini bilmiyor."))
     }
 
-    // ----- the fourth review's D5: SERVER_BUSY on the deletion -----
+    // ----- SERVER_BUSY on the deletion -----
 
     /**
      * The server answers SERVER_BUSY at /me/delete only after it found the session (backend/app/accounts.py,
@@ -534,7 +534,7 @@ class AccountSafetyTest {
         assertTrue(vm.state.value.account.sessionEnded)
     }
 
-    // ----- review finding F1: the offer outlives the process, so no account's folder is ever out of reach -----
+    // ----- the offer outlives the process, so no account's folder is ever out of reach -----
 
     /** Loses the answer of a deletion, then repeats it: the server no longer knows the session, and the login with the same password fails. */
     private fun AppViewModel.deleteUntilTheOfferShows() {
@@ -634,7 +634,7 @@ class AccountSafetyTest {
         assertNull(viewModel().state.value.account.unconfirmedDeletion)
     }
 
-    // ----- the checker's regression of S3 and F1: a new keystore key or a damaged deletions.bin loses no doubt -----
+    // ----- a new keystore key or a damaged deletions.bin loses no doubt -----
 
     @Test fun aDoubtOutlivesANewKeystoreKeyAndIsOfferedWithoutItsUsername() {
         val cipher = ReplaceableKeyCipher()
@@ -708,7 +708,7 @@ class AccountSafetyTest {
         override fun open(sealed: ByteArray): ByteArray { if (failing) throw java.security.KeyStoreException("busy"); return sealed.copyOf() }
     }
 
-    // The third checker's C1: the doubt of an account that logged in again never comes back from deletions.bin.
+    // The doubt of an account that logged in again never comes back from deletions.bin.
     @Test fun anAccountThatLoggedInAgainWhileTheKeystoreFailedIsNeverOfferedForTelefondanSilLater() {
         val keystore = SwitchableCipher()
         TestApplication.cipher = keystore
@@ -749,7 +749,7 @@ class AccountSafetyTest {
         assertTrue("Ali's team stays on the phone", File(files, "accounts/user-ali/volleystat.json").exists())
     }
 
-    // ----- the second review's R2-C: one keystore error at the start of the app does not sign a live session out -----
+    // ----- one keystore error at the start of the app does not sign a live session out -----
 
     /** Seals nothing, as [PlainSessionCipher], and fails the next [failures] opens as AndroidKeyStore's doFinal does. */
     private class FailingOpens(@Volatile var failures: Int) : com.voleybolveveleybol.volleystat.data.SessionCipher {
@@ -779,7 +779,7 @@ class AccountSafetyTest {
         assertEquals("the next start reads the session", user.userId, viewModel().state.value.account.user?.id)
     }
 
-    // ----- the guards the checker's mutants S1h, S1i, S1j and F1f showed untested -----
+    // ----- guards that the tests above do not reach -----
 
     @Test fun aLogoutWithoutTheServersAnswerLeavesTheOffer() {
         seedAccountWithData()
@@ -892,7 +892,7 @@ class AccountSafetyTest {
         assertEquals(UnconfirmedDeletion(user.userId, user.username), viewModel().state.value.account.unconfirmedDeletion)
     }
 
-    // ----- review finding S2: the question about the data of app 0.7 belongs to the account that was asked -----
+    // ----- the question about the data of app 0.7 belongs to the account that was asked -----
 
     private fun signedInAs(username: String, token: String) = ok(
         JSONObject().put("user", JSONObject().put("id", "user-$username").put("username", username).put("displayName", username)
@@ -955,7 +955,7 @@ class AccountSafetyTest {
         assertEquals(com.voleybolveveleybol.volleystat.data.sha256Hex(user.userId), stored.legacyAskedUser)
     }
 
-    // ----- review finding S5: a session goes only to the server that opened it -----
+    // ----- a session goes only to the server that opened it -----
 
     @Test fun theServerChoiceWaitsForALogoutSoTheTokenNeverGoesToAnotherServer() {
         TestAccounts.seed(context)
@@ -977,7 +977,7 @@ class AccountSafetyTest {
         assertEquals(other, vm.state.value.settings.serverTarget)
     }
 
-    // The second review's R2-B: the lock must also hold while a login or a registration waits for its answer.
+    // The lock must also hold while a login or a registration waits for its answer.
 
     @Test fun theServerChoiceWaitsWhileALoginIsOnItsWay() {
         TestAccounts.device(context, com.voleybolveveleybol.volleystat.model.Settings(serverTarget = ServerTarget.USB_DEVICE, welcomeSeen = true, accountSeen = true, legacyHandled = true))
@@ -1054,7 +1054,7 @@ class AccountSafetyTest {
         }
     }
 
-    // The third checker's gap: the address check also holds for the two other logins that open a session.
+    // The address check also holds for the two other logins that open a session.
 
     /** A second stand-in server, for the address the test switches to. It answers every request at once and counts it. */
     private fun otherServer() = MockWebServer().apply {
@@ -1136,7 +1136,7 @@ class AccountSafetyTest {
         }
     }
 
-    // The third review's A1: a sign-in of the username from any screen ends the mark of a registration without an answer.
+    // A sign-in of the username from any screen ends the mark of a registration without an answer.
 
     @Test fun aRepeatLoginAfterALostDeletionEndsTheMarkOfALostRegistration() {
         seedAccountWithData()

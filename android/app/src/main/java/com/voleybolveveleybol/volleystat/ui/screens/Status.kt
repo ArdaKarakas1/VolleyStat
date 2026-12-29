@@ -92,7 +92,7 @@ private fun warningText(code: String): Int? = when (code) {
  * while work is running and stands still when nothing is.
  *
  * A match the server does not show to this account (403 NOT_A_MEMBER on the upload, the job or the
- * removal; design 10.7) offers one way only: [onRemoveFromPhone], which sends nothing to the server.
+ * removal) offers one way only: [onRemoveFromPhone], which sends nothing to the server.
  */
 @Composable
 fun StatusScreen(
@@ -318,7 +318,7 @@ fun StatusScreen(
                     is UploadRefusal.PersonalQuota -> stringResource(R.string.upload_quota_personal, formatBytesInText(refusal.usedBytes), formatBytesInText(refusal.limitBytes))
                     is UploadRefusal.ServerQuota -> stringResource(R.string.upload_quota_server, formatBytesInText(refusal.limitBytes))
                     is UploadRefusal.StorageFull -> stringResource(R.string.upload_storage_full, formatBytesInText(refusal.floorBytes))
-                    // The rule's own text (design 10.8): the answer's numbers name the space the account holds, so the text names none.
+                    // The rule's own text: the answer's numbers name the space the account holds, so the text names none.
                     UploadRefusal.OneUnfinished -> stringResource(R.string.upload_one_unfinished)
                     UploadRefusal.NoAccess, null -> stringResource(R.string.upload_error_refused)
                 }

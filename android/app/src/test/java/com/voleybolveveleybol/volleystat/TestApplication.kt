@@ -17,7 +17,7 @@ class TestApplication : Application(), SessionCipherSource {
     }
 }
 
-/** A real AES-GCM seal whose key a test can replace, as the keystore replaces a key it lost (review finding S3). */
+/** A real AES-GCM seal whose key a test can replace, as the keystore replaces a key it lost. */
 class ReplaceableKeyCipher : SessionCipher {
     @Volatile private var key: javax.crypto.SecretKey = newKey()
     private val aes = com.voleybolveveleybol.volleystat.data.AesGcmCipher { key }

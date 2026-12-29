@@ -463,7 +463,7 @@ def test_a_mock_analyzer_can_not_store_a_winner_or_a_confidence(storage, make_cl
     RallyProposal(100, 200, confidence=0),
 ])
 def test_a_baseline_analyzer_can_not_store_a_confidence(storage, make_clip, proposal):
-    # The accuracy of a baseline is not measured, so it has no calibrated probability to give.
+    # A baseline has no calibration, so it has no calibrated probability to give.
     with serve(storage, ScriptedAnalyzer(result=[RallyProposal(300, 400), proposal])) as client:
         job = run_one(client, make_clip)
         assert job["analyzer"]["kind"] == "BASELINE"

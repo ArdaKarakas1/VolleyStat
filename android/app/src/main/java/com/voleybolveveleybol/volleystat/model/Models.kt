@@ -185,7 +185,7 @@ data class Draft(
 enum class ServerTarget { EMULATOR, USB_DEVICE }
 
 /**
- * What the phone itself remembers, whoever is signed in (device.json, design 10.3). It holds no
+ * What the phone itself remembers, whoever is signed in (device.json). It holds no
  * personal data and no secret.
  */
 data class Settings(
@@ -197,7 +197,7 @@ data class Settings(
     val legacyHandled: Boolean = false,
     /**
      * The SHA-256 of the user id of the account that question was put to, or null before it was put.
-     * Only that account sees the question and the titles of the old data (review finding S2).
+     * Only that account sees the question and the titles of the old data.
      */
     val legacyAskedUser: String? = null,
 )

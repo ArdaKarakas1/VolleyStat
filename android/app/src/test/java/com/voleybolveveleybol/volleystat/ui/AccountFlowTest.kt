@@ -52,8 +52,8 @@ import java.io.File
 private const val PASSWORD = "uzun bir şifre 42"
 
 /**
- * The account screens wired into the real activity, navigation, view model and files (design
- * 10.1), against a stand-in of the account routes: where the app opens, the way from the welcome
+ * The account screens wired into the real activity, navigation, view model and
+ * files, against a stand-in of the account routes: where the app opens, the way from the welcome
  * to Home, the end of a session, logout, deletion, the old data and two accounts on one phone.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -276,7 +276,7 @@ class AccountFlowTest {
         waitFor("Birinci Hesabın Maçı")
     }
 
-    // ----- review findings F4, F8 and F9 -----
+    // ----- answers that come late, fail or meet a rebuilt screen -----
 
     @Test fun aMoveOfTheOldDataThatFailsTwiceCanStillBeTriedAgain() {
         TestAccounts.device(context, Settings(welcomeSeen = true, accountSeen = true))
@@ -298,7 +298,7 @@ class AccountFlowTest {
         blocker.delete()
         button(R.string.legacy_move).performClick()
         waitFor(greeting("Ali Yılmaz"))
-        // Slice B4: the local rosters left the Teams tab for New Match's team sheet (design 10.1, roster/{id}).
+        // Slice B4: the local rosters left the Teams tab for New Match's team sheet (roster/{id}).
         compose.onNodeWithText(text(R.string.home_new_match_body)).performClick()
         tap(R.string.action_continue)
         compose.onAllNodesWithText(text(R.string.match_team_pick)).onFirst().performClick()
@@ -306,7 +306,7 @@ class AccountFlowTest {
     }
 
     /**
-     * Slice B4 (plan D2): every login ends on Home, and Home reads the teams, so the Teams tab carries the captain's
+     * Slice B4: every login ends on Home, and Home reads the teams, so the Teams tab carries the captain's
      * badge before the user ever opens it.
      */
     @Test fun theTeamsTabCarriesTheBadgeBeforeItWasOpened() {
@@ -367,7 +367,7 @@ class AccountFlowTest {
         assertEquals(1, standIn.requests.count { it.first == "POST /auth/login" })
     }
 
-    /** Review finding T5: while the app waits out the server's Retry-After, the login says the server is busy, then logs in. */
+    /** While the app waits out the server's Retry-After, the login says the server is busy, then logs in. */
     @Test fun aLoginThatMeetsABusyServerSaysSoWhileTheAppWaitsToSendItAgain() {
         TestAccounts.device(context, Settings(welcomeSeen = true))
         standIn.add("ali", "Ali Yılmaz", PASSWORD)
@@ -397,7 +397,7 @@ class AccountFlowTest {
         assertFalse("its own screen handed the new password over", shown(text(R.string.password_not_handed_over)))
     }
 
-    /** The second review's R2-D: a change confirmed after Android rebuilt its screen reached no password manager, and the profile says so. */
+    /** A change confirmed after Android rebuilt its screen reached no password manager, and the profile says so. */
     @Test fun aPasswordChangeConfirmedAfterTheScreenWasRecreatedSaysThePasswordManagerDidNotGetIt() {
         standIn.add(TestAccounts.SESSION.username, TestAccounts.SESSION.displayName, PASSWORD, token = TestAccounts.SESSION.token, id = TestAccounts.SESSION.userId)
         TestAccounts.seed(context)
@@ -410,7 +410,7 @@ class AccountFlowTest {
         field(R.string.field_new_password).performTextInput("yeni ve uzun şifre 77")
         button(R.string.action_change_password).performClick()
         compose.waitUntil(10_000) { standIn.requests.any { it.first == "PUT /me/password" } }
-        // A new text size rebuilds the screen while the change is on its way; the call goes on (F8).
+        // A new text size rebuilds the screen while the change is on its way; the call goes on.
         scenario!!.recreate()
         held.countDown()
         waitFor(text(R.string.password_changed))
@@ -420,7 +420,7 @@ class AccountFlowTest {
 
     /**
      * The wiring tells the view model nothing when Android rebuilds the password screen: the user did not leave it, and the
-     * rebuilt screen names its own reason at the confirmation (R2-D). The test reads the view model at the moment the
+     * rebuilt screen names its own reason at the confirmation. The test reads the view model at the moment the
      * server's confirmation reached it, before the main thread runs the rebuilt screen again: no reason stands there yet.
      */
     @Test fun aPasswordScreenThatAndroidRebuildsNeverTellsTheViewModelThatTheUserLeft() {
@@ -456,7 +456,7 @@ class AccountFlowTest {
     }
 
     /**
-     * The third review's B1: the user goes back while the change is on its way. The request goes on and the server
+     * The user goes back while the change is on its way. The request goes on and the server
      * changes the password. The screen that could commit it is gone, and the profile says so.
      */
     @Test fun aPasswordChangeLeftBySystemBackWhileOnItsWaySaysThePasswordManagerDidNotGetIt() {
@@ -483,7 +483,7 @@ class AccountFlowTest {
         assertEquals(com.voleybolveveleybol.volleystat.PasswordNotHandedOver.SCREEN_LEFT, vm.state.value.account.newPasswordNotHandedOver)
     }
 
-    /** The third review's B2: the new password is edited while the change waits. The server got the first text, so nothing is committed. */
+    /** The new password is edited while the change waits. The server got the first text, so nothing is committed. */
     @Test fun aNewPasswordEditedWhileTheChangeWaitsIsNamedOnTheProfile() {
         val (vm, held) = sendAHeldPasswordChange("yeni ve uzun şifre 77")
         field(R.string.field_new_password).performTextReplacement("başka ve uzun şifre 88")
@@ -505,7 +505,7 @@ class AccountFlowTest {
     }
 
     /**
-     * The fourth review's D1 (the reader's probe): the user leaves Şifreyi Değiştir while the change is on its way.
+     * The user leaves Şifreyi Değiştir while the change is on its way.
      * The server changes the password and its answer is lost. The call goes on after the leave, and the profile says
      * that no answer came, that the app does not know whether the server changed the password, and that the password
      * manager may still hold the old one. Before, the cancelled call dropped its outcome and the profile said nothing.
@@ -536,7 +536,7 @@ class AccountFlowTest {
     }
 
     /**
-     * The fourth review's D3 (the reader's probe): the keyboard's Done key sends the change too, and then nobody tapped
+     * The keyboard's Done key sends the change too, and then nobody tapped
      * Şifreyi Değiştir. The note about an edited new password names the sending, not a tap of the button.
      */
     @Test fun aChangeSentFromTheKeyboardIsNotNamedAsATapOfTheButton() {
@@ -564,7 +564,7 @@ class AccountFlowTest {
     }
 
     /**
-     * The third review's B5: a release build has no server address (fail closed), so it can neither open an account
+     * A release build has no server address (fail closed), so it can neither open an account
      * nor log in. The start screen says so instead of the promise, and its buttons open no form that can not work.
      */
     @Test fun aBuildWithoutAServerSaysSoOnTheStartScreenAndOpensNoForm() {
@@ -591,13 +591,13 @@ class AccountFlowTest {
         compose.onNodeWithText(text(R.string.start_no_server)).assertIsDisplayed()
     }
 
-    // ----- slice B4: the start screen and the register form follow health's sign-up mode (design 10.1, D4, F3 of the v5.1 checker) -----
+    // ----- slice B4: the start screen and the register form follow health's sign-up mode -----
 
     private fun codeFieldShown() = compose.onAllNodes(hasSetTextAction() and hasText(text(R.string.field_signup_code))).fetchSemanticsNodes().isNotEmpty()
     private fun healthReads() = standIn.requests.count { it.first == "GET /health" }
 
     /**
-     * F3 of the v5.1 checker, named in the B4 row: while health has not answered, a server started with `link` sits behind
+     * While health has not answered, a server started with `link` sits behind
      * the screens, and nothing that holds only under OPEN may show. Once health answers LINK the screens say what LINK means.
      */
     @Test fun withHealthUnreadAndALinkServerBehindItTheStartAndRegisterScreensShowNoOpenOnlyText() {

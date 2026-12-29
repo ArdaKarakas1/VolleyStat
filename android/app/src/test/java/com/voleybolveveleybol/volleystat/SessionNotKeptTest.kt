@@ -43,7 +43,7 @@ class UnsealableApplication : Application(), SessionCipherSource {
 }
 
 /**
- * A login whose session the phone could not seal (review finding S3). The user stays signed in
+ * A login whose session the phone could not seal. The user stays signed in
  * until the app ends, and the app says that truthfully instead of a text about a full disk.
  */
 @RunWith(RobolectricTestRunner::class)

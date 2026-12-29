@@ -1,8 +1,15 @@
 package com.voleybolveveleybol.volleystat.data
 
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
+import com.voleybolveveleybol.volleystat.model.AttemptOutcome
+import com.voleybolveveleybol.volleystat.model.AttemptState
 import com.voleybolveveleybol.volleystat.model.Correction
 import com.voleybolveveleybol.volleystat.model.Coverage
+import com.voleybolveveleybol.volleystat.model.Decision
+import com.voleybolveveleybol.volleystat.model.InviteInfo
+import com.voleybolveveleybol.volleystat.model.JoinAttempt
+import com.voleybolveveleybol.volleystat.model.JoinTarget
+import com.voleybolveveleybol.volleystat.model.LinkRef
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -30,6 +37,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -48,15 +56,15 @@ class ApiException(
      * marks the username, and the next try looks for the account with a login. Only a 5xx other than
      * SERVER_BUSY and 511, and a 2xx with a JSON Content-Type that the app can not read (UNEXPECTED_ANSWER),
      * mark; no answer to a request that left the phone marks too (AppViewModel.register). A 4xx comes before
-     * the server changes anything, and SERVER_BUSY before it counts or writes anything (third review, B3). A 4xx
-     * without the API's envelope marks none, nor does a 3xx (seventh checker, R1), nor a 4xx or a 3xx whose
-     * envelope names UNEXPECTED_ANSWER (eighth checker, S1). The API answers a registration with JSON or a 5xx,
+     * the server changes anything, and SERVER_BUSY before it counts or writes anything. A 4xx
+     * without the API's envelope marks none, nor does a 3xx, nor a 4xx or a 3xx whose
+     * envelope names UNEXPECTED_ANSWER. The API answers a registration with JSON or a 5xx,
      * never with a 3xx, RFC 6585's 511 Network Authentication Required or a 2xx of another Content-Type: such
-     * an answer most likely comes from a gateway or a captive portal that never passed the request on
-     * (eighth checker, S3), and the mark would send a login with the typed password to the account that holds
+     * an answer most likely comes from a gateway or a captive portal that never passed the request
+     * on, and the mark would send a login with the typed password to the account that holds
      * the username. The changes of the user's own account read the wider [outcomeUnknownAfter], which leaves
      * the outcome open after all of these answers. HTTP has no status of 600 or above and the API never sends
-     * one, so such a status marks nothing either (ninth checker).
+     * one, so such a status marks nothing either.
      */
     val leavesOutcomeUnknown: Boolean
         get() = (status in 500..599 && status != 511 && code != "SERVER_BUSY") || (status in 200..299 && code == "UNEXPECTED_ANSWER" && namesJson(contentType))
@@ -84,7 +92,7 @@ private fun namesJson(contentType: String?): Boolean = contentType?.substringBef
 /**
  * The request never left the phone: the app could not open a connection to the server's address (the
  * connection was refused, the name did not resolve, no route led there, or no connection came within the
- * wait). Nothing of the request reached the server, so the server can not have acted on it (fourth review, D2).
+ * wait). Nothing of the request reached the server, so the server can not have acted on it.
  */
 class RequestNotSent(cause: IOException) : IOException("The request never left the phone", cause)
 
@@ -101,7 +109,7 @@ class SignedIn(val user: AccountUser, val token: String, val expiresAt: String, 
 enum class SignupMode {
     /** A registration needs neither a link nor an operator code (the default from server 0.10). */
     OPEN,
-    /** A registration needs an operator code until invite links come (slice B5): `VOLLEYSTAT_SIGNUP=link`. */
+    /** A registration needs an invite link or an operator code (`VOLLEYSTAT_SIGNUP=link`). The screens take only the code so far. */
     LINK,
 }
 
@@ -136,7 +144,7 @@ class ApiClient(
      * How long the app waits for the answer to a correction, and for the list and the cards it
      * reads right after one. The screen that sent the correction keeps the user until all three
      * are there, so the wait is short: the server applies a correction in one small transaction.
-     * The writes to a team wait as long, because their screens keep the user as well (RE-1).
+     * The writes to a team wait as long, because their screens keep the user as well.
      */
     val correctionTimeoutMs: Int = CORRECTION_TIMEOUT_MS,
     private val token: String? = null,
@@ -151,22 +159,29 @@ class ApiClient(
         private const val WRITE_PART_BYTES = 64 * 1024
         /** Looks after the bodies on their way out. The thread sleeps while there is none. */
         private val writeWatch by lazy { Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "write-watch").apply { isDaemon = true } } }
-        /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB (design 4.2). */
+        /** How much longer than the server's own wait the app waits for the answer to a poll. */
+        const val POLL_MARGIN_MS = 3_000
+        /** The most bytes the app reads of a logo: the server's limit for the large file is 36 KiB. */
         const val LOGO_READ_LIMIT = 64 * 1024
     }
 
     // ----- Accounts (docs/API_V1.md, section 10) -----
     // A password goes only into the body of these calls. Nothing here logs a body.
 
-    /** Opens an account. [operatorCode] is the operator's one-time sign-up code; null sends none. */
-    fun register(username: String, displayName: String, password: String, operatorCode: String?): SignedIn {
-        val body = JSONObject().put("username", username).put("displayName", displayName).put("password", password).putOpt("operatorCode", operatorCode)
+    /**
+     * Opens an account. [operatorCode] is the operator's one-time sign-up code and [link] an invite; null sends none, and
+     * the server refuses a registration that names both. An invite opens the account and nothing more: the person joins
+     * the team with a [claim] of the new session.
+     */
+    fun register(username: String, displayName: String, password: String, operatorCode: String?, link: LinkRef? = null): SignedIn {
+        val body = JSONObject().put("username", username).put("displayName", displayName).put("password", password)
+            .putOpt("operatorCode", operatorCode).putOpt("link", link?.let(::linkJson))
         // The registration's rule reads the status and the Content-Type of a success the app can not read (ApiException.leavesOutcomeUnknown).
         val received = Received()
         return readable(received) { parseSignedIn(request("POST", "/auth/register", body.toString().toByteArray(), received = received)) }
     }
 
-    /** Opens a session. [deviceToken] is the token this phone got at an earlier login of [username], if any (design 3.2). */
+    /** Opens a session. [deviceToken] is the token this phone got at an earlier login of [username], if any. */
     fun login(username: String, password: String, deviceToken: String?): SignedIn {
         val body = JSONObject().put("username", username).put("password", password).putOpt("deviceToken", deviceToken)
         return readable { parseSignedIn(request("POST", "/auth/login", body.toString().toByteArray())) }
@@ -219,7 +234,7 @@ class ApiClient(
     }
 
     // ----- Teams (docs/API_V1.md, section 10, Takımlar; slice B4) -----
-    // A team id is chosen by the phone, so a creation whose answer was lost is repeated with the same id (design 9.6).
+    // A team id is chosen by the phone, so a creation whose answer was lost is repeated with the same id.
     // Every write but joins-seen keeps the user on its screen, so it waits only [correctionTimeoutMs] for the answer.
 
     /** The teams of the signed-in account, in the order it joined them. */
@@ -296,7 +311,7 @@ class ApiClient(
     fun transferCaptain(teamId: String, userId: String): TeamInfo =
         readable { parseTeamInfo(request("POST", "/teams/$teamId/captain", JSONObject().put("userId", userId).toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
 
-    /** Sends the logo's two lossy WebP files (captain, design 4.2) and reads the logo's new version. */
+    /** Sends the logo's two lossy WebP files (captain) and reads the logo's new version. */
     fun putLogo(teamId: String, large: ByteArray, small: ByteArray): Int {
         val encoder = Base64.getEncoder()
         val body = JSONObject().put("large", encoder.encodeToString(large)).put("small", encoder.encodeToString(small))
@@ -336,21 +351,101 @@ class ApiClient(
     private inline fun <reified T : Enum<T>> JSONObject.enumOf(name: String): T =
         enumValues<T>().firstOrNull { it.name == getString(name) } ?: throw org.json.JSONException("$name: ${getString(name)}")
 
+    /** A text that has to be there. getString() would read a JSON null as the four letters "null". */
+    private fun JSONObject.text(name: String): String = get(name) as? String ?: throw org.json.JSONException("$name: ${get(name)}")
+
+    private fun parseSchedule(team: JSONObject) = team.optJSONObject("schedule")?.let { Schedule(it.getInt("weekday"), it.text("time")) }
+
     private fun parseSeatCount(json: JSONObject) = SeatCount(json.getInt("seats"), json.getInt("taken"), json.getInt("left"), json.getInt("deciding"))
 
-    /** The Team shape of design 9.3 (B4 form). Its invite is null until slice B5, so the app reads none. */
+    /** The Team shape (docs/API_V1.md section 10, Takımlar). */
     private fun parseTeamInfo(json: JSONObject): TeamInfo {
         val seats = json.getJSONObject("seats")
         return TeamInfo(
             id = json.getString("id"), poolId = json.getString("poolId"), name = json.getString("name"), tag = json.getString("tag"),
-            schedule = json.optJSONObject("schedule")?.let { Schedule(it.getInt("weekday"), it.getString("time")) },
+            schedule = parseSchedule(json),
             logoVersion = json.optJSONObject("logo")?.getInt("version"),
             myRole = json.enumOf("myRole"), mySeat = json.enumOf("mySeat"), myJersey = json.intOrNull("myJersey"), newJoins = json.intOrNull("newJoins"),
             members = json.getJSONArray("members").objects().map(::parseMember),
             seats = SeatCounts(parseSeatCount(seats.getJSONObject("starter")), parseSeatCount(seats.getJSONObject("substitute"))),
             waiting = seats.intOrNull("waiting"),
+            invite = json.optJSONObject("invite")?.let(::parseInvite),
         )
     }
+
+    /** An invite in a Team answer. Only the answer that made it carries the token and the code. */
+    private fun parseInvite(json: JSONObject) = InviteInfo(
+        json.enumOf("state"), json.optStringOrNull("closedReason"), json.getString("expiresAt"), json.optStringOrNull("token"), json.optStringOrNull("code"),
+    )
+
+    // ----- Joining a team (docs/API_V1.md, section 10, Katılma) -----
+    // A person has at most one open attempt at a team, and a repeated decision finds the state that the first one reached,
+    // so the app can send each of these calls again after a lost answer. A token and a code go only into a body.
+
+    /**
+     * Asks for a seat in the team that [link] leads to: the answer keeps a free seat for the person or names the place
+     * in the queue. A person with an open attempt there gets that one back, also from another phone.
+     */
+    fun claim(link: LinkRef): JoinAttempt = postAttempt("", JSONObject().put("link", linkJson(link)))
+
+    /**
+     * Reads the attempt. With the [view] of the last answer the server answers once something changed, or after
+     * [waitSeconds] (15 at most); without one it answers at once. The poll also tells the server that a waiting person
+     * is still there, so the app gives a poll up soon after the server should have answered: a lost answer then costs
+     * no place in the queue.
+     */
+    fun attempt(id: String, view: String?, waitSeconds: Int): JoinAttempt {
+        val seen = if (view == null) "" else "view=${URLEncoder.encode(view, "UTF-8")}&"
+        return readable { parseAttempt(request("GET", "/join-attempts/$id?${seen}wait=$waitSeconds", timeoutMs = waitSeconds * 1_000 + POLL_MARGIN_MS)) }
+    }
+
+    /** Tells the server that the phone shows the offered seat. The person's time to decide starts with it. */
+    fun acknowledge(id: String): JoinAttempt = postAttempt("/$id/ack", JSONObject())
+
+    /** Sends what the person decided about the kept seat, or that the countdown of the phone ended. */
+    fun decide(id: String, decision: Decision): JoinAttempt = postAttempt("/$id/decision", JSONObject().put("decision", decision.name))
+
+    /** Leaves the queue or gives the seat back. Only the route's own 204 counts; a closed attempt gets it too. */
+    fun leaveAttempt(id: String) {
+        request("DELETE", "/join-attempts/$id", timeoutMs = correctionTimeoutMs, expectedStatus = 204)
+    }
+
+    private fun postAttempt(path: String, body: JSONObject): JoinAttempt =
+        readable { parseAttempt(request("POST", "/join-attempts$path", body.toString().toByteArray(), timeoutMs = correctionTimeoutMs)) }
+
+    private fun linkJson(link: LinkRef) = when (link) {
+        is LinkRef.Token -> JSONObject().put("token", link.token)
+        is LinkRef.Code -> JSONObject().put("code", link.code)
+    }
+
+    /** Reads the seat and the number that the state of the attempt promises, and no number that belongs to another state. */
+    private fun parseAttempt(json: JSONObject): JoinAttempt {
+        val state = json.enumOf<AttemptState>("state")
+        val seats = json.getJSONObject("seats")
+        return JoinAttempt(
+            id = json.text("id"), state = state, reason = json.optStringOrNull("reason"),
+            seat = if (json.isNull("seat") && !state.hasSeat) null else json.enumOf<Seat>("seat"), target = parseTarget(json.getJSONObject("target")),
+            seats = SeatCounts(parseSeatCount(seats.getJSONObject("starter")), parseSeatCount(seats.getJSONObject("substitute"))),
+            ahead = if (state == AttemptState.WAITING) json.getJSONObject("queue").getInt("ahead") else null,
+            offerRemainingMs = if (state == AttemptState.OFFERED) json.getJSONObject("offer").getLong("remainingMs") else null,
+            decisionRemainingMs = if (state == AttemptState.HOLDING) json.getJSONObject("decision").getLong("remainingMs") else null,
+            outcome = if (state.open) null else parseOutcome(json.getJSONObject("outcome")),
+            linkLive = json.getJSONObject("link").getBoolean("live"), view = json.text("view"),
+            waitedMs = json.getLong("waitedMs"), serverTime = json.getLong("serverTime"), pollLimited = json.optBoolean("pollLimited", false),
+        )
+    }
+
+    /** The invites this app knows lead to a team, so an attempt at anything else has no team to read. */
+    private fun parseTarget(json: JSONObject): JoinTarget {
+        val team = json.getJSONObject("team")
+        return JoinTarget(json.text("poolId"), team.text("id"), team.text("name"), team.text("tag"), team.intOrNull("logoVersion"), parseSchedule(team))
+    }
+
+    private fun parseOutcome(json: JSONObject) = AttemptOutcome(
+        // Null says that nobody decided. An answer without the field says nothing.
+        if (json.get("decidedHere") == JSONObject.NULL) null else json.getBoolean("decidedHere"), json.getBoolean("lateAccept"), json.getBoolean("acceptArrivedInTime"),
+        json.intOrNull("offerWindowS"),
+    )
 
     /**
      * Every version of the server names the size of the videos it takes. An answer without it comes from something else at this
@@ -688,7 +783,7 @@ class ApiClient(
                 connection.setFixedLengthStreamingMode(length)
             }
             // The connection is opened on its own, before any of the body goes: a failure here (refused, no such
-            // name, no route, no connection within the wait) means that the request never left the phone (D2).
+            // name, no route, no connection within the wait) means that the request never left the phone.
             try {
                 connection.connect()
             } catch (error: IOException) {
@@ -756,7 +851,7 @@ class ApiClient(
  * with LOGIN_FAILED, and a request that [carriedSession] gets 401 only with AUTH_REQUIRED, which ends
  * that session. A request without a session to any other route has no session to end, and the API
  * never answers a registration with a 401: a Bearer 401 there comes from something on the way and stays
- * unread (seventh checker, R3), as anything else does.
+ * unread, as anything else does.
  */
 private fun unreadable401(status: Int, path: String, carriedSession: Boolean, connection: HttpURLConnection): String? {
     if (status != 401) return null
