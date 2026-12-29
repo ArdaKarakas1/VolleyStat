@@ -173,6 +173,9 @@ Ekip bu bölümü 13 Kasım 2026'da, kodu yazdıktan sonra ekledi. Üstteki böl
 | Yükleme sonrası gezinme | Uygulama analiz ekranında kalır | Cihaz testi şunu buldu: Kontrol ekranı yükleme başlayınca kullanıcıyı ana ekrana atıyordu ve analiz izlenmiyordu. |
 | Analiz durumu ve maç kartı | Bağlantı kopunca halka yüzdeyi korur, ekran "Uygulama sunucuya ulaşamıyor", kart "Bağlantı bekliyor" yazar | Yükleme durmaz ve uygulama kendisi yeniden dener (ADR-0121). "Yükleme durdu" yazısı burada yanlış olurdu. |
 | Ana ekran | Analizi olmayan maç "Devam edenler" bölümünün sonunda "Analiz başlamadı" etiketiyle durur | Yüklenen ve analizi başlamayan maç ana ekrandan düşüyordu. Bölüm en çok üç maç gösterir, bu yüzden kişiyi bekleyen maçlar önce gelir. |
+| Ana ekran | Yarım kalan kurulumun kartında "Kurulumu Sil" düğmesi | Kişi kurulumu yalnız sonuna kadar götürerek kapatabiliyordu. Kurulumun kullandığı kaydı da silemiyordu. |
+| Profil | Kayıtların altında "Bu Kayıtla Maç Kur" ve "Kopyasını Kaydet" düğmeleri | Kişi kurulumdan çıkan bir kaydı yalnız silebiliyordu (ADR-0122). |
+| Video kontrol adımı | 4 GB sınırını aşan kayıtta "Kopyasını Kaydet" düğmesi | Başka hiçbir uygulama özel klasördeki kaydı göremez. Kişi kaydı kopyası olmadan kısaltamaz. |
 | Video kaynağı | "Bu videoyla devam et" satırı | Yarım kalan kurulum videosunu zaten taşıyorsa kullanıcı yeniden çekmek zorunda kalmaz. |
 | Kayıt ekranı | Kayıttan önce 1x ve geniş açı düğmesi | Rehber geniş açıyı önerir ve uygulamanın kamerasında bu seçim yoktu. |
 | Kayıt ekranı | Alçak ekranda kayıttan önce tek kutu durur | 568 × 320 ekranda sistem çubukları ikinci kutuya 3 ile 43 dp yükseklik bırakıyordu ve kartın kapatma düğmesi görünmüyordu. |
