@@ -12,7 +12,7 @@ Durum etiketleri:
 
 Depoda eğitilmiş model yok. Geliştirici ralli baseline'ını 23 Aralık 2026'da ilk kez iki eski televizyon videosunda ölçtü ve baseline 141 rallinin 6'sını buldu. O videolarda dönen bir yan kamera, kesmeler ve tekrarlar var. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. Sayı sabit telefonla çekilen maç hakkında bilgi vermez (`ml/README.md`). G0–G8 kapılarının hepsi `NOT_MEASURED` durumundadır. Uygulama bugün gerçek maç istatistiğini kendiliğinden çıkarmaz: Kullanıcı her rallinin kazananını kendisi seçer ve rapor bu kararlardan oluşur.
 
-**En önemli sınır:** Kullanıcı ralli listesini sürüm 0.5.0 ile düzeltebilir: Kaçan ralliyi ekler, birleşmiş ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapordaki her sayı yine de kullanıcı listeyi onaylayana kadar alt sınırdır. Onay kullanıcının beyanıdır ve sunucu listenin eksiksiz olduğunu doğrulayamaz. Kimse bu akışı gerçek bir maçta denemedi ve kimse bir maçı düzeltmenin kaç dakika sürdüğünü ölçmedi. Kullanıcı maçın kuralını seçer (ADR-0115). Sunucu süreyle biten seti tanımaz. Bir takım gereken setleri alınca sunucu maçı bitirir ve sonraki ralliyle yeni bir maç açar (ADR-0118).
+**En önemli sınır:** Kullanıcı ralli listesini sürüm 0.5.0 ile düzeltebilir: Kaçan ralliyi ekler, birleşmiş ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapordaki her sayı yine de kullanıcı listeyi onaylayana kadar alt sınırdır. Onay kullanıcının beyanıdır ve sunucu listenin eksiksiz olduğunu doğrulayamaz. Analiz hata verirse ya da hiç ralli bulamazsa sunucu 0.12.0 kullanıcının listeyi kendisi başlatmasını kabul eder (ADR-0124). Uygulamada bunun ekranı henüz yok. Kimse bu akışı gerçek bir maçta denemedi ve kimse bir maçı düzeltmenin kaç dakika sürdüğünü ölçmedi. Kullanıcı maçın kuralını seçer (ADR-0115). Sunucu süreyle biten seti tanımaz. Bir takım gereken setleri alınca sunucu maçı bitirir ve sonraki ralliyle yeni bir maç açar (ADR-0118).
 
 ## 1. Fonksiyonel gereksinimler (FR-01 … FR-20)
 
@@ -76,7 +76,7 @@ V4 raporundaki şu ekranlar yok: hesap ve gizlilik onayı (S01), saha bölgesi s
 | `POST /videos/{id}/analyses`, `GET /analyses/{id}`, `GET /videos/{id}/analyses/latest`, `POST /analyses/{id}/cancel` | TEST EDİLDİ |
 | `GET /analyses/{id}/rallies`, `GET /analyses/{id}/review-cards` | TEST EDİLDİ |
 | `POST /review-cards/{id}/decisions`, `POST /review-cards/{id}/reopen` | TEST EDİLDİ |
-| `POST /analyses/{id}/rallies`, `POST /rallies/{id}/move`, `POST /rallies/{id}/split`, `POST /rallies/{id}/merge-previous`, `POST /analyses/{id}/rally-list/confirm` | TEST EDİLDİ |
+| `POST /analyses/{id}/rallies`, `POST /rallies/{id}/move`, `POST /rallies/{id}/split`, `POST /rallies/{id}/merge-previous`, `POST /analyses/{id}/rally-list/confirm` | TEST EDİLDİ. Ekleme ucu hata veren işte listeyi de başlatır (sürüm 0.12, ADR-0124). Uygulama bunu henüz kullanmaz. |
 | `GET /matches/{id}/report` | TEST EDİLDİ |
 | `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /me`, `PUT /me/display-name`, `PUT /me/password`, `POST /me/delete` | TEST EDİLDİ (sürüm 0.8, ADR-0119) |
 | `GET /teams`, `PUT /teams/{id}`, `GET /teams/{id}`, `PUT /teams/{id}/settings`, `PUT /teams/{id}/seats`, `POST /teams/{id}/joins-seen`, `POST /teams/{id}/captain`, `DELETE /teams/{id}` | TEST EDİLDİ (sürüm 0.10, ADR-0120) |

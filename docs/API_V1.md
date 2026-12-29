@@ -1,4 +1,4 @@
-# Analiz, inceleme, rapor ve hesap sözleşmesi (API 0.11)
+# Analiz, inceleme, rapor ve hesap sözleşmesi (API 0.12)
 
 Bu belge arka uç, Android istemcisi ve analiz modülleri arasındaki tek sözleşmedir. Bir taraf bu belgeyi değiştirmeden davranışını değiştirmez. Kök: `/v1`. Yükleme uçları [API.md](API.md) içindedir ve aynen geçerlidir.
 
@@ -8,9 +8,10 @@ Değişmez kurallar:
 - Bilinmeyen değer `null` ve `status: "UNKNOWN"` olarak gider. Sunucu ölçülmeyen bir değeri `0` yazmaz.
 - Sunucu güven puanı uydurmaz. `confidence` yalnızca `kind` değeri `MODEL` olan analizörden gelir, yoksa `null` kalır.
 - Analizör ralli kaçırır, iki ralliyi tek aralıkta birleştirir ve tek ralliyi ikiye böler. Kullanıcı ralli listesini dört işlemle düzeltir: Kaçan ralliyi ekler, ralliyi böler, iki parçayı birleştirir ve sınırı taşır (bölüm 9). Kullanıcı listenin eksiksiz olduğunu onaylayana kadar rapordaki her sayı alt sınırdır (`ralliesMayBeMissing`).
+- Analiz `FAILED` ile biterse kullanıcı listeyi ilk ralliyi ekleyerek kendisi başlatır (bölüm 9, ADR-0124). İş ve rapor analizin hatasını taşımayı sürdürür. Herkes böylece rallileri analizörün bulmadığını görür.
 - Bir işin rallileri zamanda çakışmaz. İki ralli uç uca değebilir. Kullanıcının "ralli değil" dediği ralli de aralığını tutar, çünkü tek bir karar o ralliyi sayıma geri getirir.
 - Sunucu analizörün önerisini bir kez yazar ve bir daha değiştirmez (`rally_proposals` tablosu). Kullanıcının düzeltmesi çalışma listesini değiştirir ve öneri kaydına dokunmaz.
-- Kullanıcının düzeltmeleri ve düzelttiği liste denetim kaydıdır. Bu kayıtlar altın etiket değildir ve eğitim verisi değildir. Ekip bu kayıtları ayrı izin ve ikinci etiketçi kontrolü olmadan hiçbir model ölçümüne sokmaz. Sunucu bu kayıtları dışa aktaran bir uç sunmaz.
+- Kullanıcının düzeltmeleri, düzelttiği liste ve elle başlattığı liste denetim kaydıdır. Bu kayıtlar altın etiket değildir ve eğitim verisi değildir. Ekip bu kayıtları ayrı izin ve ikinci etiketçi kontrolü olmadan hiçbir model ölçümüne sokmaz. Sunucu bu kayıtları dışa aktaran bir uç sunmaz.
 - `mock: true` taşıyan iş gerçek analiz değildir. İstemci bu işi her ekranda DEMO olarak işaretler.
 - Sunucu kişinin kendisi için seçtiği kullanıcı adını ve görünen adı tutar (bölüm 10). Rapor oyuncuyu taraf ve forma numarasıyla anar. Telefon kadrosundaki adlar telefonda kalır.
 - Sunucu her maçı tek bir hesaba bağlar ve maçı yalnız o hesaba gösterir (bölüm 10, Erişim).
@@ -87,12 +88,14 @@ Bu kuralı çiğneyen çıktı işi `ANALYZER_ERROR` koduyla düşürür. Analiz
 
 | Uç | Sonuç |
 |---|---|
-| `POST /v1/videos/{videoId}/analyses` | `202` yeni iş · `200` süren iş ya da aynı `Idempotency-Key` · `409 VIDEO_NOT_READY` · `503 MODEL_NOT_CONFIGURED` · `404` |
+| `POST /v1/videos/{videoId}/analyses` | `202` yeni iş · `200` süren iş, aynı `Idempotency-Key` ya da kullanıcının elle başlattığı listenin işi · `409 VIDEO_NOT_READY` · `503 MODEL_NOT_CONFIGURED` · `404` |
 | `GET /v1/analyses/{jobId}` | İş |
 | `GET /v1/videos/{videoId}/analyses/latest` | Videonun son işi · `404 ANALYSIS_NOT_FOUND` |
 | `POST /v1/analyses/{jobId}/cancel` | `CANCELLED` iş · bitmiş işte `409 JOB_FINISHED` |
 
 Bir videonun aynı anda tek süren işi olur. `Idempotency-Key` başlığı isteğe bağlıdır. Sunucu bir işle yanıtladığı her anahtarı saklar: işi oluşturan anahtarı da, süren işe katılan anahtarı da. Aynı anahtar o iş bittikten sonra bile aynı işi döner ve ikinci bir analiz başlatmaz. Sunucu analizörsüz yeniden başlasa bile saklı anahtar işini döner. `503 MODEL_NOT_CONFIGURED` yalnızca yeni bir iş başlatacak ya da süren işe katılacak isteğe gider.
+
+Kullanıcı `FAILED` bir işin listesini elle başlattıysa sunucu o videoya yeni iş açmaz ve listenin işini döner. Yeni bir iş kullanıcının listesinin önüne geçerdi ve kullanıcı işaretlediği rallileri bulamazdı. Sunucu bu yanıt için analizör aramaz.
 
 ```json
 {
@@ -104,21 +107,29 @@ Bir videonun aynı anda tek süren işi olur. `Idempotency-Key` başlığı iste
   "mock": false,
   "failure": null,
   "counts": {"rallies": 0, "proposed": 0, "reviewOpen": 0, "reviewTotal": 0},
-  "rallyListVersion": 0, "listConfirmed": false,
+  "rallyListVersion": 0, "listConfirmed": false, "canAddRallies": false,
   "createdAt": "2026-11-12T21:40:00Z", "startedAt": "…", "finishedAt": null
 }
 ```
 
-- `state`: `QUEUED` → `PROCESSING` → `NEEDS_REVIEW` → `COMPLETE`. Ayrıca `FAILED` ve `CANCELLED`.
+- `state`: `QUEUED` → `PROCESSING` → `NEEDS_REVIEW` → `COMPLETE`. Ayrıca `FAILED` ve `CANCELLED`. Kullanıcı `FAILED` işe ilk ralliyi ekleyince iş `NEEDS_REVIEW` durumuna geçer (bölüm 9).
 - `stage`: `null`, `PREPROCESSING`, `DETECTING_RALLIES`, `GENERATING_REVIEW`. Yalnızca analizörün gerçekten bildirdiği aşama yazılır.
 - `progress`: Analizör ölçtüyse dolar, ölçmediyse `null` kalır. Analizör ölçümü geri çekerse sunucu `progress` alanını hemen `null` yapar. İstemci `null` için belirsiz gösterge kullanır, yüzde uydurmaz.
 - `NEEDS_REVIEW`: En az bir açık `SCORE` kartı var. Son `SCORE` kartı kapanınca iş `COMPLETE` olur. Kart yeniden açılırsa iş `NEEDS_REVIEW` durumuna döner.
-- `failure.code`: `ANALYZER_ERROR`, `VIDEO_UNREADABLE`, `NO_RALLIES_FOUND`, `JOB_TIMEOUT`.
+- `failure.code`: `ANALYZER_ERROR`, `VIDEO_UNREADABLE`, `NO_RALLIES_FOUND`, `JOB_TIMEOUT`. Kullanıcı listeyi elle başlatınca `failure` işte kalır. `NEEDS_REVIEW` ya da `COMPLETE` durumundaki işte `failure` doluysa listedeki rallilerin hepsini kullanıcı eklemiştir.
 - İşçi tek süreçte arka plan iş parçacığıdır. Yarım kalan işi nabız (heartbeat) eskiyince yeniden kuyruğa alır.
 - İşçi kuyruktaki işi yalnızca `id`, `version` ve `kind` değerleri işle aynı olan analizörle çalıştırır. Sunucu başka bir analizörle yeniden başladıysa iş `ANALYZER_ERROR` koduyla düşer.
-- `counts.rallies` listedeki ralli sayısıdır ve kullanıcının düzeltmeleriyle değişir. `counts.proposed` analizörün önerdiği ralli sayısıdır ve hiçbir düzeltme onu değiştirmez. İstemci "sunucu şu kadar ralli önerdi" diyeceği yerde `proposed` değerini kullanır.
+- `counts.rallies` listedeki ralli sayısıdır ve kullanıcının düzeltmeleriyle değişir. `counts.proposed` analizörün önerdiği ralli sayısıdır ve hiçbir düzeltme onu değiştirmez. Analiz hata verdiyse bu sayı eksiktir ve `null` gelir. İstemci "sunucu şu kadar ralli önerdi" diyeceği yerde `proposed` değerini kullanır.
 - `rallyListVersion` ralli listesinin sürümüdür. Her ralli düzeltmesi, yanıtı değiştiren her `RALLY_WINNER` kararı ve maç kuralının her değişikliği bu sayıyı bir artırır. `listConfirmed` kullanıcının listeyi bu sürümde eksiksiz ilan ettiğini söyler (bölüm 9).
+- `canAddRallies` kullanıcının bu işe şimdi ralli ekleyip ekleyemeyeceğini söyler. Sunucu değeri ekleme ucunun kuralıyla hesaplar (bölüm 9). Değer `NEEDS_REVIEW` ve `COMPLETE` durumunda `true`, `QUEUED`, `PROCESSING` ve `CANCELLED` durumunda `false` olur. `FAILED` durumunda değer, ekleme ucu ilk ralliyi kabul edecekse `true` olur. Sürüm 0.12'den eski bir sunucu bu alanı göndermez ve `FAILED` işe ralli kabul etmez.
 - Aynı videonun yeni analiz işi kararsız ve düzeltmesiz başlar. Sunucu eski işin kararlarını ve düzeltmelerini yeni işe taşımaz.
+
+Uygulamanın adı (sürüm 0.12): Uygulama kendi sürümünü her istekte `X-VolleyStat-App` başlığıyla gönderir. Sunucu yalnız başlığın gelip gelmediğine bakar ve hiçbir isteği başlık yüzünden reddetmez. Uygulamanın 0.10.2 ve daha eski sürümleri başlığı göndermez. Bu sürümler listesi olan her iş için "Sunucu ralli aralıklarını önerdi" yazar ve bu cümle elle başlayan bir listede yanlış olurdu. Sunucu bu yüzden başlıksız isteğe şöyle yanıt verir:
+
+- `GET /v1/analyses/{jobId}`, `GET /v1/videos/{videoId}/analyses/latest` ve `POST /v1/videos/{videoId}/analyses` elle başlayan listenin işini `state: "FAILED"` ile döner. Öbür alanlar aynıdır.
+- `GET /v1/matches/{matchId}/report` o işi atlar. Maçın başka bir listesi yoksa sunucu `404 REPORT_NOT_AVAILABLE` döner.
+
+Başlık başka hiçbir işin yanıtını değiştirmez. Karar ve düzeltme uçları işin durumunu her istemciye olduğu gibi verir.
 
 ## 4. Ralliler
 
@@ -163,7 +174,7 @@ Bir videonun aynı anda tek süren işi olur. `Idempotency-Key` başlığı iste
 
 | `questionType` | `scope` | `options` | Ne zaman oluşur |
 |---|---|---|---|
-| `RALLY_WINNER` | `SCORE` | `HOME`, `AWAY`, `NOT_A_RALLY`, `UNSURE` | Her ralli önerisi için |
+| `RALLY_WINNER` | `SCORE` | `HOME`, `AWAY`, `NOT_A_RALLY`, `UNSURE` | Her ralli önerisi ve kullanıcının oluşturduğu her ralli için |
 | `TERMINAL_ACTION` | `DETAIL` | `ATTACK`, `BLOCK`, `ACE`, `OPPONENT_ERROR`, `UNSURE` | Kazanan `HOME` ya da `AWAY` seçilince |
 | `SCORER` | `DETAIL` | `JERSEY:<1–99>`, `UNKNOWN_PLAYER` | Sayı `ATTACK`, `BLOCK` ya da `ACE` ile gelince |
 
@@ -195,12 +206,13 @@ Bir videonun aynı anda tek süren işi olur. `Idempotency-Key` başlığı iste
 
 ## 7. Rapor
 
-`GET /v1/matches/{matchId}/report` → Rapor · hiçbir işi ralli üretmemiş maçta `404 REPORT_NOT_AVAILABLE` (iş kuyruktaysa, düştüyse ya da iptal edildiyse de)
+`GET /v1/matches/{matchId}/report` → Rapor · hiçbir işinin ralli listesi olmayan maçta `404 REPORT_NOT_AVAILABLE` (iş kuyruktaysa, düştüyse ya da iptal edildiyse de)
 
 ```json
 {
   "matchId": "…", "jobId": "…", "revision": 4,
   "analyzer": {"id": "motion-baseline", "version": "0.2", "kind": "BASELINE"}, "mock": false,
+  "failure": null,
   "rallyList": {"confirmed": false, "confirmedAt": null, "corrections": 0},
   "verificationStatus": "PARTIALLY_VERIFIED",
   "rallies": {"proposed": 18, "total": 18, "userCreated": 0, "verified": 7, "rejected": 1, "unresolved": 0, "open": 10},
@@ -228,9 +240,10 @@ Bir videonun aynı anda tek süren işi olur. `Idempotency-Key` başlığı iste
 
 - `verificationStatus`: `DRAFT` (hiç karar yok), `PARTIALLY_VERIFIED`, `VERIFIED` (açık `SCORE` kartı yok ve `UNRESOLVED` ralli yok).
 - Değer nesnesi: `{"value": sayı ya da null, "status": "MEASURED" | "PARTIAL" | "UNKNOWN"}`. `PARTIAL` değerin alt sınır olduğunu söyler. `UNKNOWN` değerde `value` her zaman `null` olur. `MEASURED` şunu söyler: Kullanıcı sayıya giren her rallinin kazananını seçti ve ralli listesinin eksiksiz olduğunu onayladı. `MEASURED` bir modelin ölçümü değildir.
-- `rallies`: `proposed` analizörün önerdiği ralli sayısıdır ve düzeltmelerle değişmez. `total` listedeki ralli sayısıdır. `userCreated` listedeki rallilerden kaçını kullanıcının oluşturduğunu söyler. Öbür dört sayı listedeki rallileri duruma göre sayar.
+- `failure`: Raporun izlediği işin hatasıdır ve işteki alanla aynı biçimi taşır (bölüm 3). Alan doluysa listedeki rallilerin hepsini kullanıcı eklemiştir ve `analyzer` hata veren analizörü adlandırır. İstemci rallilerin kaynağını buna göre yazar.
+- `rallies`: `proposed` analizörün önerdiği ralli sayısıdır ve düzeltmelerle değişmez. Analiz hata verdiyse bu sayı eksiktir ve `null` gelir. `total` listedeki ralli sayısıdır. `userCreated` listedeki rallilerden kaçını kullanıcının oluşturduğunu söyler. Öbür dört sayı listedeki rallileri duruma göre sayar.
 - `rallyList`: `confirmed` kullanıcının bugünkü listeyi eksiksiz ilan ettiğini söyler. `confirmedAt` o onayın zamanıdır ve onay düşünce `null` olur. `corrections` kullanıcının bu işte yaptığı ekleme, taşıma, bölme ve birleştirme sayısıdır. Sunucu liste onayını ve hiçbir şeyi değiştirmeyen taşımayı bu sayıya katmaz. Sayı sıfırdan büyükse rapordaki aralıklar yalnız analizörün değildir, istemci kaynağı buna göre yazar.
-- Rapor maçın rallisi olan en yeni işini izler. `revision` o işe aittir. Eski bir işin kartına verilen karar o işin `revision` değerini artırır ve raporu değiştirmez.
+- Rapor maçın ralli listesi olan en yeni işini izler. `revision` o işe aittir. Eski bir işin kartına verilen karar o işin `revision` değerini artırır ve raporu değiştirmez.
 - `ralliesMayBeMissing`: Bu alan, analizörün türü ne olursa olsun, kullanıcı ralli listesini onaylayana kadar `true` olur. Hiçbir analizör bütün rallileri bulmaz ve listeyi yalnız kullanıcının kendi denetimi kapatır. Deneme analizörünün işinde (`mock: true`) bu alan her zaman `true` kalır, çünkü sunucu o işin listesini onaylatmaz. Alan `true` iken sunucu `teams` altındaki hiçbir değeri ve `score.status` alanını `MEASURED` olarak bildirmez. Kullanıcı bütün kartları yanıtlamış olsa bile bu alanlar en fazla `PARTIAL` olur. `coverage[].status` bu kuralın dışındadır: O alan kullanıcının listedeki rallilerin ne kadarını karara bağladığını söyler ve kullanıcı bütün rallileri karara bağladığında `MEASURED` olur. `coverage` listede olmayan ralliyi saymaz.
 - Skor: Sunucu rallileri sırayla sayar, reddedilen ralliyi atlar ve seti maçın kuralına göre kapatır (`rules`, bölüm 1): Set `setTarget` sayıda, `decidingSetNumber` numaralı karar seti `decidingSetTarget` sayıda ve iki farkla biter. Bir takım `setsToWin` sete ulaşınca maç biter (FIVB 6.3.1). Sunucu sonraki ralliyle aynı kuralla yeni bir maç açar ve o maçın setlerini yeniden 1'den sayar. Sunucu kuralı her raporda maçın kaydından okur, bu yüzden kural değişince rapor yeni kuralla sayar.
 - `score.matches` videonun bölümleridir. `kind` dört değerden birini alır: `MATCH` (bir takım gereken setleri aldı, `winner` o takımdır), `AFTER_MATCH` (biten son maçtan sonra oynanan ve bir maçı bitirmeyen setler), `UNFINISHED` (hiçbir maç bitmediyse aynı setler) ve `STOPPED` (sayımın durduğu bölüm: Bu bölüm sonradan bir maça dönüşebilir ve sunucu bunu bilemez). `MATCH` dışındaki bir bölüm yalnız listenin sonunda durur ve `winner` taşımaz. `setsWon` bölümde biten setleri sayar. `firstRally` ve `lastRally` bölümün ilk ve son rallisinin sıra numarasıdır.
@@ -245,7 +258,7 @@ Bir videonun aynı anda tek süren işi olur. `Idempotency-Key` başlığı iste
 
 ## 8. Hata kodları
 
-`VIDEO_NOT_READY`, `VIDEO_FILE_MISSING`, `MODEL_NOT_CONFIGURED`, `ANALYSIS_NOT_FOUND`, `JOB_FINISHED`, `CARD_NOT_FOUND`, `REVIEW_STALE_VERSION`, `IDEMPOTENCY_KEY_REUSED`, `INVALID_SELECTION`, `REPORT_NOT_AVAILABLE`, `RANGE_NOT_SATISFIABLE`, `PAYLOAD_TOO_LARGE`. Ralli düzeltme uçları şu kodları da kullanır: `RALLY_NOT_FOUND`, `JOB_NOT_REVIEWABLE`, `RALLY_LIST_STALE`, `INVALID_INTERVAL`, `RALLY_OVERLAP`, `SPLIT_POINT_OUTSIDE`, `NO_PREVIOUS_RALLY`, `LIST_NOT_READY`, `MOCK_LIST_NOT_CONFIRMABLE`. Maç kuralı ucu (`PUT /v1/matches/{id}/rules`, bölüm 1) `MATCH_RULES_STALE` kodunu da kullanır. Hesap uçları (bölüm 10) şu kodları kullanır: `AUTH_REQUIRED`, `SIGNUP_CLOSED`, `SIGNUP_CODE_INVALID`, `LINK_NOT_FOUND`, `USERNAME_INVALID`, `DISPLAY_NAME_INVALID`, `PASSWORD_REJECTED`, `USERNAME_TAKEN`, `LOGIN_FAILED`, `PASSWORD_WRONG`, `TOO_MANY_ATTEMPTS`, `SERVER_BUSY`. Kayıt ucu davetle gelen bir istekte `LINK_CLOSED`, `WRONG_LINK_KIND` ve `SIGNUP_LINK_LIMIT` kodlarını da kullanır. Hesap silme ucu `409 UPLOAD_FINALIZING` kodunu da kullanır. Takım uçları (bölüm 10, Takımlar) şu kodları kullanır: `TEAM_NOT_FOUND`, `TEAM_ID_INVALID`, `TEAM_ID_TAKEN`, `TEAM_LIMIT_REACHED`, `NAME_INVALID`, `NOT_A_TEAM_MEMBER`, `CAPTAIN_ONLY`, `SEATS_INVALID`, `SEATS_BELOW_HOLDERS`, `SEATS_IN_USE`, `MEMBER_NOT_FOUND`, `JERSEY_TAKEN`, `CAPTAIN_MUST_TRANSFER`, `LOGO_INVALID`, `LOGO_NOT_FOUND`. Takım kurma ucu `429 TOO_MANY_ATTEMPTS` yanıtında `scope` alanına `TEAMS` yazar. Davet ve katılma uçları (bölüm 10, Katılma) şu kodları kullanır: `LINK_NOT_FOUND`, `WRONG_LINK_KIND`, `LINK_CLOSED`, `INVITE_NOT_FOUND`, `ALREADY_MEMBER`, `JOIN_BLOCKED`, `ATTEMPT_LIMIT`, `TEAM_LIMIT_REACHED`, `SEATS_FULL`, `QUEUE_FULL`, `ATTEMPT_NOT_FOUND`, `NOT_YOUR_ATTEMPT`, `NOT_OFFERED`, `NOT_DECIDING`, `ATTEMPT_CLOSED`, `BODY_TIMEOUT`, `TOO_MANY_ATTEMPTS`. Sürüm 0.9'dan sonra oturum isteyen her uç oturumsuz isteğe `401 AUTH_REQUIRED` döner. Sunucu hesabın göremediği bir maçın ya da takımın kaydına `403 NOT_A_MEMBER`, başka bir kişinin katılma denemesine `403 NOT_YOUR_ATTEMPT` döner (bölüm 10, Erişim). Yükleme uçları `409 QUOTA_EXCEEDED` ve `507 STORAGE_FULL` kodlarını da kullanır (bölüm 10, Depolama sınırları). Hepsi [API.md](API.md) içindeki hata zarfıyla döner.
+`VIDEO_NOT_READY`, `VIDEO_FILE_MISSING`, `MODEL_NOT_CONFIGURED`, `ANALYSIS_NOT_FOUND`, `JOB_FINISHED`, `CARD_NOT_FOUND`, `REVIEW_STALE_VERSION`, `IDEMPOTENCY_KEY_REUSED`, `INVALID_SELECTION`, `REPORT_NOT_AVAILABLE`, `RANGE_NOT_SATISFIABLE`, `PAYLOAD_TOO_LARGE`. Ralli düzeltme uçları şu kodları da kullanır: `RALLY_NOT_FOUND`, `JOB_NOT_REVIEWABLE`, `JOB_NOT_CURRENT`, `RALLY_LIST_STALE`, `INVALID_INTERVAL`, `RALLY_OVERLAP`, `SPLIT_POINT_OUTSIDE`, `NO_PREVIOUS_RALLY`, `LIST_NOT_READY`, `MOCK_LIST_NOT_CONFIRMABLE`. Maç kuralı ucu (`PUT /v1/matches/{id}/rules`, bölüm 1) `MATCH_RULES_STALE` kodunu da kullanır. Hesap uçları (bölüm 10) şu kodları kullanır: `AUTH_REQUIRED`, `SIGNUP_CLOSED`, `SIGNUP_CODE_INVALID`, `LINK_NOT_FOUND`, `USERNAME_INVALID`, `DISPLAY_NAME_INVALID`, `PASSWORD_REJECTED`, `USERNAME_TAKEN`, `LOGIN_FAILED`, `PASSWORD_WRONG`, `TOO_MANY_ATTEMPTS`, `SERVER_BUSY`. Kayıt ucu davetle gelen bir istekte `LINK_CLOSED`, `WRONG_LINK_KIND` ve `SIGNUP_LINK_LIMIT` kodlarını da kullanır. Hesap silme ucu `409 UPLOAD_FINALIZING` kodunu da kullanır. Takım uçları (bölüm 10, Takımlar) şu kodları kullanır: `TEAM_NOT_FOUND`, `TEAM_ID_INVALID`, `TEAM_ID_TAKEN`, `TEAM_LIMIT_REACHED`, `NAME_INVALID`, `NOT_A_TEAM_MEMBER`, `CAPTAIN_ONLY`, `SEATS_INVALID`, `SEATS_BELOW_HOLDERS`, `SEATS_IN_USE`, `MEMBER_NOT_FOUND`, `JERSEY_TAKEN`, `CAPTAIN_MUST_TRANSFER`, `LOGO_INVALID`, `LOGO_NOT_FOUND`. Takım kurma ucu `429 TOO_MANY_ATTEMPTS` yanıtında `scope` alanına `TEAMS` yazar. Davet ve katılma uçları (bölüm 10, Katılma) şu kodları kullanır: `LINK_NOT_FOUND`, `WRONG_LINK_KIND`, `LINK_CLOSED`, `INVITE_NOT_FOUND`, `ALREADY_MEMBER`, `JOIN_BLOCKED`, `ATTEMPT_LIMIT`, `TEAM_LIMIT_REACHED`, `SEATS_FULL`, `QUEUE_FULL`, `ATTEMPT_NOT_FOUND`, `NOT_YOUR_ATTEMPT`, `NOT_OFFERED`, `NOT_DECIDING`, `ATTEMPT_CLOSED`, `BODY_TIMEOUT`, `TOO_MANY_ATTEMPTS`. Sürüm 0.9'dan sonra oturum isteyen her uç oturumsuz isteğe `401 AUTH_REQUIRED` döner. Sunucu hesabın göremediği bir maçın ya da takımın kaydına `403 NOT_A_MEMBER`, başka bir kişinin katılma denemesine `403 NOT_YOUR_ATTEMPT` döner (bölüm 10, Erişim). Yükleme uçları `409 QUOTA_EXCEEDED` ve `507 STORAGE_FULL` kodlarını da kullanır (bölüm 10, Depolama sınırları). Hepsi [API.md](API.md) içindeki hata zarfıyla döner.
 
 JSON gövdesi alan uçlar en çok 64 KiB gövde kabul eder. Daha büyük gövdeye sunucu gövdeyi ayrıştırmadan `413 PAYLOAD_TOO_LARGE` döner. Parça yükleme ucu (`PUT /v1/uploads/{id}/chunks`) kendi sınırını uygular.
 
@@ -255,7 +268,7 @@ Kullanıcı ralli listesini bu uçlarla düzeltir. Bir düzeltme hangi aralığ�
 
 | Uç | Gövde | Başarı |
 |---|---|---|
-| `POST /v1/analyses/{jobId}/rallies` | `{"startMs", "endMs", "expectedListVersion"}` | `201` Kaçan ralliyi ekler |
+| `POST /v1/analyses/{jobId}/rallies` | `{"startMs", "endMs", "expectedListVersion"}` | `201` Kaçan ralliyi ekler. `FAILED` işte listeyi başlatır |
 | `POST /v1/rallies/{rallyId}/move` | `{"startMs", "endMs", "expectedListVersion"}` | `200` Rallinin başını ve sonunu yazar |
 | `POST /v1/rallies/{rallyId}/split` | `{"atMs", "expectedListVersion"}` | `200` Ralliyi `atMs` anında ikiye böler |
 | `POST /v1/rallies/{rallyId}/merge-previous` | `{"expectedListVersion"}` | `200` Ralliyi kendinden önceki ralliyle birleştirir |
@@ -269,12 +282,23 @@ Dört düzeltme şu yanıtı döner. Onay ucu yalnız `job` ve `reportRevision` 
 
 Ortak kurallar:
 
-- İş `NEEDS_REVIEW` ya da `COMPLETE` durumunda olmalıdır. Sunucu başka bir durumda `409 JOB_NOT_REVIEWABLE` döner (`details.state`).
+- İş `NEEDS_REVIEW` ya da `COMPLETE` durumunda olmalıdır. Ekleme ucu `FAILED` işi de kabul eder (aşağıda). Sunucu başka bir durumda `409 JOB_NOT_REVIEWABLE` döner (`details.state`).
 - `expectedListVersion` kullanıcının baktığı listenin sürümüdür. Liste o günden beri değiştiyse sunucu `409 RALLY_LIST_STALE` döner (`details.currentListVersion`) ve hiçbir şeyi değiştirmez. İstemci listeyi yeniden okur.
 - Düzeltme isteği yineleme anahtarı taşımaz. Yanıtı kaybolan bir isteği yineleyen istemci `409 RALLY_LIST_STALE` alır, çünkü ilk istek sürümü artırmıştır. İstemci listeyi yeniden okur ve sunucunun düzeltmeyi uyguladığını listeden görür. Sunucu aynı düzeltmeyi böylece iki kez uygulamaz. Sürümün ilerlemiş olması tek başına bunu göstermez, çünkü bir `RALLY_WINNER` kararı da sürümü artırır. İstemci listede kendi değişikliğini arar: eklediği aralığı, taşıdığı sınırı, kestiği noktayı ya da birleştirdiği başlangıcı. Yanıtı kaybolan bir liste onayını `listConfirmed` alanı gösterir.
 - Aralık `0 ≤ startMs < endMs ≤ videoDurationMs` koşulunu sağlamalıdır, yoksa sunucu `422 INVALID_INTERVAL` döner. Aralık başka bir ralliyle çakışırsa sunucu `409 RALLY_OVERLAP` döner (`details.rallyId`). Sunucu en kısa ralli süresi dayatmaz.
 - Sunucu listeyi değiştiren her düzeltmeden sonra rallileri yeniden numaralar, `rallyListVersion` ve `revision` değerlerini bir artırır ve işin durumunu yeniden kurar: Açık `RALLY_WINNER` kartı varsa `NEEDS_REVIEW`, yoksa `COMPLETE`.
 - Sunucu her düzeltmeyi `rally_corrections` tablosuna yazar: işlem, rallilerin önceki ve sonraki hâli, zaman. Sunucu bu kaydı silmez. Bir düzeltmenin kaldırdığı ya da yeniden açtığı her yanıt `review_decisions` tablosunda o düzeltmenin kimliğini taşır.
+
+Kullanıcının elle başlattığı liste (sürüm 0.12, ADR-0124):
+
+- Analiz `FAILED` ile biterse kullanıcı ekleme ucuyla ilk ralliyi ekler. İstek `expectedListVersion: 0` taşır. Sunucu ralliyi ve kartını yazar ve işi aynı yazma işleminde `NEEDS_REVIEW` durumuna geçirir. Liste bundan sonra bu bölümün bütün kurallarına uyar.
+- Dört hata kodunun hepsinde kullanıcı listeyi başlatabilir. Kod analizörün neden durduğunu söyler ve kullanıcının maçı videoda izleyip izleyemeyeceği hakkında bilgi vermez.
+- Videonun dosyası sunucuda durmalıdır, yoksa sunucu `409 VIDEO_FILE_MISSING` döner. Videonun uzunluğu her işte bellidir, çünkü sunucu yalnız `READY` videoya iş açar.
+- İş videonun en yeni işi olmalıdır ve videonun başka bir ralli listesi olmamalıdır. Bu koşul tutmazsa sunucu `409 JOB_NOT_CURRENT` döner ve geçerli işi `details.jobId` ve `details.state` alanlarında verir. Yeni iş kuyrukta beklese, çalışsa ya da bitse de eski iş ralli almaz. Kullanıcı yeni işi iptal ettiyse sonuç aynıdır.
+- Taşıma, bölme, birleştirme ve onay uçları işi `FAILED` durumundan çıkarmaz.
+- Elle başlayan listenin işinde `mock` alanı `false` olur, çünkü bu listede uydurma aralık yoktur. Kullanıcı deneme analizörünün hata verdiği işte de listesini onaylayabilir.
+- Kullanıcı videoyu ya da maçı silince sunucu listeyi de siler.
+- Analizörü olmayan bir sunucu yeni iş açmaz. Bu sunucuda kullanıcı yalnız daha önce hata veren bir işin listesini başlatabilir.
 
 Karar bir rallinin sonuna aittir, çünkü kanıt klibi rallinin sonunu gösterir. Düzeltmelerin kararlara etkisi bu kuraldan çıkar:
 

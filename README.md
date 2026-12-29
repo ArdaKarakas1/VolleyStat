@@ -6,7 +6,7 @@ Hedef: Kullanıcı maçı telefonla kaydeder ya da galeriden seçer. Sunucu vide
 
 Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi ayrı bir depodadır (`voleybolveveleybol`) ve bu projeyle kod paylaşmaz.
 
-## Bugünkü durum (uygulama 0.10.2, sunucu 0.11.0)
+## Bugünkü durum (uygulama 0.10.2, sunucu 0.12.0)
 
 | Parça | Durum |
 | --- | --- |
@@ -15,7 +15,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Video yükleme (parçalı, kaldığı yerden devam, SHA-256) | Çalışıyor, testli. Yükleme uygulama açıkken sürer. Bağlantı koparsa uygulama kendisi yeniden dener. Yükleme bitince analiz kendiliğinden başlar (ADR-0121). |
 | Video dosya doğrulaması (ffprobe) | Çalışıyor, sentetik kliplerle testli. Sunucu sahneyi ölçmez. |
 | Analiz işi, doğrulama kartları, rapor (API 0.7) | Çalışıyor, testli. Rapor yalnız kullanıcı kararlarından oluşur. |
-| Ralli düzeltme ve liste onayı | Var, testli. Kullanıcı kaçan ralliyi ekler, ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapor kullanıcı listeyi onaylayana kadar alt sınır verir. Kimse düzeltmeyi gerçek maçta denemedi. |
+| Ralli düzeltme ve liste onayı | Var, testli. Kullanıcı kaçan ralliyi ekler, ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapor kullanıcı listeyi onaylayana kadar alt sınır verir. Analiz hata verirse ya da hiç ralli bulamazsa sunucu kullanıcının ilk ralliyi eklemesini kabul eder (sunucu 0.12, ADR-0124). Uygulamada bunun ekranı henüz yok. Kimse düzeltmeyi gerçek maçta denemedi. |
 | Maç kuralı | Var, testli. Kullanıcı maçı açarken kuralı seçer ve FIVB kuralı seçili gelir. Sunucu set skorlarını bu kurala göre sayar. Kullanıcı kuralı ralli listesinden de değiştirir. |
 | Ralli baseline'ı (`ml/`, hareket enerjisi) | Var. İlk ölçümde iki eski televizyon videosundaki 141 rallinin 6'sını buldu. O videolarda dönen bir yan kamera, kesmeler ve tekrarlar var. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. **Kimse baseline'ı sabit telefonla çekilen bir maçta ölçmedi.** |
 | Eğitilmiş yapay zekâ modeli | **Yok.** Uygulama bugün kendiliğinden istatistik çıkarmaz. Kullanıcı her rallinin kazananını kendisi seçer. |
@@ -69,7 +69,7 @@ ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 5 -c:v libx264 -pix_fmt yuv
 
 1. `android/` klasörünü Android Studio ile açın (JDK 17, Android SDK 36).
 2. Arka ucu `python -m app --analyzer demo` komutuyla başlatın. Emülatör bu sunucuya `10.0.2.2:8000` adresinden ulaşır. USB ile bağlı telefon için önce `adb reverse tcp:8000 tcp:8000` komutunu çalıştırın ve giriş ya da kayıt ekranının altındaki "USB ile bağlı telefon" seçeneğini seçin.
-3. Uygulama 0.10 açılışta bir hesap ister ve sunucunun 0.10 ve 0.11 sürümleriyle çalışır. Takım uçları 0.10 sürümüyle geldi ve uygulamanın hesap silme ve gizlilik metinleri daha eski bir sunucu için doğru değildir. Sunucu kayıt kodu olmadan da hesap açar. Kayıt koduyla açılan hesap kişisel videoları için 4 GiB yerine 8 GiB alır. Bu hesap için `python -m app.admin signup-code` komutuyla bir kayıt kodu çıkarın, kayıt ekranında Kayıt Kodum Var düğmesine dokunun ve kodu "Kayıt kodu" alanına yazın.
+3. Uygulama 0.10 açılışta bir hesap ister ve sunucunun 0.10, 0.11 ve 0.12 sürümleriyle çalışır. Takım uçları 0.10 sürümüyle geldi ve uygulamanın hesap silme ve gizlilik metinleri daha eski bir sunucu için doğru değildir. Sunucu kayıt kodu olmadan da hesap açar. Kayıt koduyla açılan hesap kişisel videoları için 4 GiB yerine 8 GiB alır. Bu hesap için `python -m app.admin signup-code` komutuyla bir kayıt kodu çıkarın, kayıt ekranında Kayıt Kodum Var düğmesine dokunun ve kodu "Kayıt kodu" alanına yazın.
 4. `app` modülünün **debug** sürümünü çalıştırın. Release sürümünde sunucu adresi bilerek boştur. Bu yüzden kişi release sürümünde hesap açamaz, giriş yapamaz ve başlangıç ekranını geçemez. Ekip sunucuyu internete açan dilimde release sürümüne bir sunucu adresi verene kadar bu sınır sürer. Uygulama 0.7'nin release sürümü maçları, kadroları ve kamera kayıtlarını telefonda hesapsız tutuyordu. Bu veri telefonda kalır, ama kişi 0.8'den beri release sürümünde veriye uygulamadan ulaşamaz.
 
 Demo analizörle gördüğünüz ralli aralıkları uydurmadır. Uygulama bu veriyi her ekranda DEMO etiketiyle gösterir.
@@ -121,7 +121,7 @@ VolleyStat kapalı bir ticari ürünün kaynağıdır. `LICENSE` dosyası bütü
 
 - [docs/GAP_ANALYSIS.md](docs/GAP_ANALYSIS.md): Gereksinim ve kod farkı, sıradaki işler
 - [docs/AI_PLAN.md](docs/AI_PLAN.md): Maçı analiz edecek yapay zekâ için plan
-- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama, takım ve katılma sözleşmesi (API 0.11)
+- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama, takım ve katılma sözleşmesi (API 0.12)
 - [docs/API.md](docs/API.md): Yükleme ve dosya doğrulama uçları
 - [docs/UI_V1_PLAN.md](docs/UI_V1_PLAN.md): UI Tasarım V1 uygulama planı
 - [docs/design.md](docs/design.md): Tasarım sistemi
