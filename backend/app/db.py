@@ -452,7 +452,51 @@ CREATE INDEX IF NOT EXISTS join_attempts_queue ON join_attempts(pool_id, state, 
 CREATE INDEX IF NOT EXISTS join_attempts_due ON join_attempts(due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS join_attempts_user ON join_attempts(user_id, state);
 CREATE INDEX IF NOT EXISTS join_attempts_closed ON join_attempts(pool_id, closed_at) WHERE closed_at IS NOT NULL;
+
+-- What the copies of this database go by (backup.py). The row comes with the first deletion or the first copy.
+CREATE TABLE IF NOT EXISTS backup_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  -- Eight hex digits that name this storage in the names of its copies. Drawn at the first copy
+  storage_id TEXT,
+  -- Sixteen random hex digits that every deletion draws anew. A copy with another mark is from before a deletion
+  deletion_mark TEXT NOT NULL DEFAULT '0000000000000000',
+  -- Only a copy holds the rest: when and from which storage folder it was made and by which server version
+  copied_at TEXT,
+  copied_from TEXT,
+  server_version TEXT
+);
+-- Every copy the server made and did not remove yet. The rows stay while the disk of the copies is unplugged.
+CREATE TABLE IF NOT EXISTS backup_copies (
+  folder TEXT NOT NULL,
+  name TEXT NOT NULL,
+  deletion_mark TEXT NOT NULL,
+  -- Server clock in seconds since 1970
+  copied_at REAL NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  -- 0 from just before the file gets its name until just after
+  whole INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (folder, name)
+);
 """
+
+# What the app or the operator deletes for good. The mark moves in the transaction of the deletion, so neither a
+# crash after the commit nor a deletion that a later slice adds leaves a copy of the old rows unnoticed. The rows
+# that go with one of these by cascade need no trigger of their own. What the tests list as exempt either never
+# reaches a copy (backup.STRIPPED) or is no deletion for the person who uses the app.
+DELETIONS = (
+    *((table, f"AFTER DELETE ON {table}") for table in (
+        "matches", "videos", "users", "teams", "memberships", "pool_blocks", "open_match_players")),
+    ("logo", "AFTER UPDATE OF logo, logo_small ON teams"
+             " WHEN (OLD.logo IS NOT NULL AND OLD.logo IS NOT NEW.logo)"
+             " OR (OLD.logo_small IS NOT NULL AND OLD.logo_small IS NOT NEW.logo_small)"),
+    # The app says that the server deletes the number.
+    ("jersey", "AFTER UPDATE OF jersey ON memberships WHEN OLD.jersey IS NOT NULL AND NEW.jersey IS NULL"),
+)
+SCHEMA += "".join(
+    f"CREATE TRIGGER IF NOT EXISTS backup_mark_{name} {event}\n"
+    "BEGIN INSERT INTO backup_state(id, deletion_mark) VALUES(1, lower(hex(randomblob(8))))"
+    " ON CONFLICT(id) DO UPDATE SET deletion_mark = excluded.deletion_mark; END;\n"
+    for name, event in DELETIONS)
 
 # Storage folders created by earlier previews lack the newer columns.
 ADDED_COLUMNS = (

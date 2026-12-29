@@ -273,7 +273,9 @@ def test_storage_of_b4_opens_with_the_join_tables_and_keeps_every_row(storage):
     with serve(storage, None) as client:
         found = schema()
         added = {name: kind for name, (kind, sql) in found.items() if name not in earlier_schema and sql is not None}
-        assert added == {**dict.fromkeys(JOIN_TABLES, "table"), **dict.fromkeys(JOIN_INDEXES, "index"), "pool_holders": "view"}
+        # The trigger that tells the copies of the database of a deletion comes and goes with its table.
+        assert added == {**dict.fromkeys(JOIN_TABLES, "table"), **dict.fromkeys(JOIN_INDEXES, "index"), "pool_holders": "view",
+                         "backup_mark_open_match_players": "trigger"}
         assert {name: entry for name, entry in found.items() if name in earlier_schema} == earlier_schema
         assert kept() == before
         assert client.get(f"/v1/matches/{match_id}").status_code == 200
