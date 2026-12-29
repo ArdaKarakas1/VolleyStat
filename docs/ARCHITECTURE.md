@@ -95,8 +95,8 @@ Analizör seçilmeyen sunucu analiz isteğine `503 MODEL_NOT_CONFIGURED` döner.
 
 | Katman | Nerede çalışır | Neyi kanıtlar |
 |---|---|---|
-| Arka uç `pytest` | Her yerde | API sözleşmesi, iş durumları, kartlar, rapor kuralları, dosya doğrulaması |
-| Arka uç `pytest -m slow` | Her yerde | Gerçek sunucu bir süre durunca ya da çok istek alınca katılmanın sırası ve süreleri. Normal koşu bu testleri atlar, CI ayrı bir adımda çalıştırır. |
+| Arka uç `pytest` | Her yerde | API sözleşmesi, iş durumları, kartlar, rapor kuralları, dosya doğrulaması. CI bu testleri iki işe böler ve işleri aynı anda çalıştırır (`--part 1/2` ve `--part 2/2`). Her test bu iki işten yalnız birinde çalışır. |
+| Arka uç `pytest -m slow` | Her yerde | Gerçek sunucu bir süre durunca ya da çok istek alınca katılmanın sırası ve süreleri. Normal koşu bu testleri atlar, CI ayrı bir işte çalıştırır. |
 | `ml` `pytest` | Her yerde | Bölümleyicinin tesisatı, metrikler, etiket ve ayrım kuralları. Gerçek maçta doğruluk ölçmez. |
 | Android JVM testleri | Her yerde | Yükleme motoru, yerel kayıt, gezinme, her ekranın çizimi (ekran görüntüsü) |
 | İstemci ve sunucu uçtan uca | Sunucu açıkken | Uygulamanın istemcisi ve ekranları gerçek sunucuyla çalışır |

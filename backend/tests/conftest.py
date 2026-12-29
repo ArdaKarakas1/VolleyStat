@@ -11,6 +11,32 @@ from app.main import create_app
 from tests.helpers import NO_SESSION, STRANGER, As, as_account, ready, sign_in
 
 
+def part_of(text):
+    """`2/3` as (2, 3): the second of three parts."""
+    number, _, parts = text.partition("/")
+    if not (number.isdecimal() and parts.isdecimal() and 1 <= int(number) <= int(parts)):
+        raise pytest.UsageError(f"--part takes a number and how many parts there are, such as 1/2, and not {text!r}")
+    return int(number), int(parts)
+
+
+def pytest_addoption(parser):
+    parser.addoption("--part", metavar="K/N", help="run part K of N; every test is in exactly one part")
+
+
+def pytest_collection_modifyitems(config, items):
+    # CI runs the parts side by side. The tests are dealt out in turn, because one file takes a quarter of the time,
+    # and by name, so that jobs which collect them in another order still leave none out.
+    text = config.getoption("--part")
+    if text is None:
+        return
+    number, parts = part_of(text)
+    names = sorted(item.nodeid for item in items)
+    assert len(set(names)) == len(names), "two tests have one name"
+    mine = set(names[number - 1::parts])
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in mine])
+    items[:] = [item for item in items if item.nodeid in mine]
+
+
 @pytest.fixture(autouse=True)
 def no_analyzer_from_the_shell(monkeypatch):
     # A developer shell may export VOLLEYSTAT_ANALYZER. Each test names its analyzer itself.

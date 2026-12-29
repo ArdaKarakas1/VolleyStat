@@ -9,6 +9,19 @@ permissions:
   contents: read
 jobs:
   test:
+    # Three jobs side by side, because the whole suite in one step took more than six minutes.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: part 1 of 2
+            pytest: --part 1/2
+          - name: part 2 of 2
+            pytest: --part 2/2
+          # The join tests that need minutes of real time: a server that stands still, a flood, limits on the polls.
+          - name: slow
+            pytest: -m slow
+    name: Server tests, ${{ matrix.name }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -21,8 +34,6 @@ jobs:
       - name: Install ffmpeg (media validation tests encode synthetic clips)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -r requirements-dev.txt
-      - run: pytest -q
+      - run: pytest -q ${{ matrix.pytest }}
         env:
           VOLLEYSTAT_REQUIRE_FFMPEG: "1"
-      # The join tests that need minutes of real time: a server that stands still, a flood, limits on the polls.
-      - run: pytest -q -m slow
