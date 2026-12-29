@@ -1,5 +1,16 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingsSection
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingActions
+import com.voleybolveveleybol.volleystat.data.HalfFile
+import com.voleybolveveleybol.volleystat.data.CopyResult
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.RecordingFile
+import com.voleybolveveleybol.volleystat.RecordingCopy
 import com.voleybolveveleybol.volleystat.ui.screens.ScoreCheckDialog
 import android.content.Context
 import androidx.compose.foundation.background
@@ -293,6 +304,36 @@ class ScreenshotTest {
         shot("profil") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
         // The privacy lines sit below the first screen; a tall window keeps all of them in one picture.
         shotOn("profil_gizlilik", "+w411dp-h2600dp-port") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
+    }
+
+    /** The recordings of the app's camera: free, in a setup, with a match, unreadable, and a copy on its way or at its end. */
+    @Test fun recordings() {
+        fun file(number: Int, bytes: Long) = RecordingFile("kayit-179600000000$number.mp4", "/files/recordings/$number.mp4", bytes, 1_796_000_000_000 - number * 90_000_000L)
+        val files = listOf(file(1, 3_110_000_000), file(2, 2_480_000_000), file(3, 2_900_000_000), file(4, 640_000_000))
+        val lengths = mapOf(files[0].path to 5_400_000L, files[1].path to 4_300_000L, files[2].path to 5_060_000L, files[3].path to null)
+        val recorded = state.copy(
+            recordings = files, recordingLengths = lengths, earlyEnds = mapOf(files[0].name to EarlyEnd.SPACE),
+            matches = listOf(finished.copy(video = finished.video.copy(location = files[2].path))), draft = Draft(homeTeam = "A Takımı", video = video.copy(location = files[1].path)),
+        )
+        val half = RecordingCopy(files[0].name, files[0].sizeBytes, files[0].sizeBytes * 42 / 100)
+        val section: @Composable (AppUiState) -> Unit = { shown -> Column(Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp)) { RecordingsSection(shown, RecordingActions(), {}) } }
+        listOf(false, true).forEach { dark ->
+            val suffix = if (dark) "_koyu" else ""
+            shotOn("kayitlar$suffix", "+w411dp-h1100dp-port", dark = dark) { section(recorded) }
+            shotOn("kayitlar_kopya$suffix", "+w411dp-h1200dp-port", dark = dark) { section(recorded.copy(recordingCopy = half)) }
+        }
+        shotOn("kayitlar_kopya_yarim", "+w411dp-h1200dp-port") { section(recorded.copy(recordingCopy = half.copy(result = CopyResult(CopyEnd.FAILED, HalfFile.LEFT)))) }
+        shotOn("kucuk_buyuk_yazi_kayitlar_kopya", "+w320dp-h1800dp-port", fontScale = 1.5f) { section(recorded.copy(recordings = files.take(2), recordingCopy = half)) }
+        shot("02_ana_ekran_yarim_kurulum") { HomeScreen(AppUiState(draft = Draft(homeTeam = "A Takımı", awayTeam = "B Takımı", video = video)), {}, {}, {}, {}, {}) }
+        val large = video.copy(sizeBytes = 4_400_000_000)
+        listOf(false, true).forEach { dark ->
+            shotOn("05_video_kontrol_cok_buyuk" + if (dark) "_koyu" else "", "+w411dp-h1100dp-port", dark = dark) {
+                VideoCheckScreen(
+                    large, rightsAccepted = false, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {},
+                    copy = RecordingCopy(large.fileName, large.sizeBytes, large.sizeBytes / 5),
+                )
+            }
+        }
     }
 
     /**

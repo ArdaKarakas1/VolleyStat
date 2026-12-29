@@ -1,5 +1,11 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingActions
+import com.voleybolveveleybol.volleystat.model.MAX_VIDEO_BYTES
+import com.voleybolveveleybol.volleystat.data.HalfFile
+import com.voleybolveveleybol.volleystat.data.CopyResult
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.RecordingCopy
 import androidx.compose.ui.test.hasContentDescription
 import android.content.Context
 import androidx.compose.foundation.layout.Box
@@ -787,9 +793,174 @@ class ScreenStatesTest {
         val free = RecordingFile("kayit-2.mp4", "/files/recordings/kayit-2.mp4", 10)
         val state = AppUiState(draft = Draft(homeTeam = "A", video = video.copy(location = used.path)), recordings = listOf(used, free))
         show { ProfileScreen(state, "0.4.2", {}, {}, {}, { true }) }
-        compose.onNodeWithText(text(R.string.recordings_in_use)).performScrollTo().assertIsDisplayed()
+        // No upload has begun, so the text names the setup and the way to be rid of it.
+        compose.onNodeWithText(text(R.string.recording_in_setup)).performScrollTo().assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.recordings_in_use)))
         assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, used.name)).fetchSemanticsNodes().size)
         assertEquals(1, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, free.name)).fetchSemanticsNodes().size)
+    }
+
+    private val gigabyte = 1_000_000_000L
+    private fun file(number: Int) = RecordingFile("kayit-$number.mp4", "/files/recordings/kayit-$number.mp4", 3 * gigabyte, endedAtMs = 1_796_000_000_000)
+    private fun offered(id: Int) = compose.onAllNodes(hasText(text(id)) and hasClickAction()).fetchSemanticsNodes().size
+
+    @Test fun aRecordingSaysWhoUsesItAndOnlyAFreeOneStartsAMatch() {
+        val upload = match.copy(localId = "u", video = video.copy(location = file(1).path), check = null)
+        val played = match.copy(video = video.copy(location = file(2).path))
+        var home by mutableStateOf(AppUiState(matches = listOf(upload, played), recordings = listOf(file(1), file(2)), recordingLengths = mapOf(file(1).path to 5_400_000, file(2).path to 5_400_000)))
+        val used = mutableListOf<String>()
+        val copied = mutableListOf<String>()
+        show { ProfileScreen(home, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onUse = { used += it }, onSaveCopy = { copied += it; true })) }
+        compose.onNodeWithText(text(R.string.recordings_in_use)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.recording_of_match, "A Takımı - B Takımı")).performScrollTo().assertIsDisplayed()
+        assertEquals("both have their match", 0, offered(R.string.action_use_recording))
+        assertEquals("a copy is there for every recording", 2, offered(R.string.action_save_copy))
+        assertTrue("the row says when it was filmed and how long it is", shown(formatMoment(1_796_000_000_000) + " · 1 sa 30 dk · " + formatBytes(3 * gigabyte)))
+
+        home = home.copy(recordings = listOf(file(3)), recordingLengths = mapOf(file(3).path to 5_400_000), earlyEnds = mapOf("kayit-3.mp4" to EarlyEnd.SPACE))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.check_early_space)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_use_recording)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().performClick()
+        assertEquals(listOf(file(3).path), used)
+        assertEquals(listOf(file(3).path), copied)
+    }
+
+    @Test fun aRecordingThePhoneCanNotReadOnlyGoes() {
+        var home by mutableStateOf(AppUiState(recordings = listOf(file(1))))
+        show { ProfileScreen(home, "0.10.2", {}, {}, {}, { true }) }
+        compose.onNodeWithText(text(R.string.recording_reading)).performScrollTo().assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.action_use_recording)))
+        home = home.copy(recordingLengths = mapOf(file(1).path to null))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.recording_unreadable)).performScrollTo().assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.recording_reading)))
+        assertEquals(false, shown(text(R.string.action_use_recording)))
+        assertEquals("a copy of it would look like a match", false, shown(text(R.string.action_save_copy)))
+        assertEquals("no length is no length of zero", false, shown("0 sn"))
+        assertEquals(1, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4")).fetchSemanticsNodes().size)
+    }
+
+    @Test fun aSetupThatHoldsAVideoAsksBeforeARecordingTakesItsPlace() {
+        val used = mutableListOf<String>()
+        val state = AppUiState(draft = Draft(homeTeam = "A", video = video.copy(fileName = "galeri.mp4")), recordings = listOf(file(1)), recordingLengths = mapOf(file(1).path to 5_400_000))
+        show { ProfileScreen(state, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onUse = { used += it })) }
+        repeat(2) { round ->
+            compose.onNodeWithText(text(R.string.action_use_recording)).performScrollTo().performClick()
+            compose.onNodeWithText(text(R.string.recording_replace_title)).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.recording_replace_body, "galeri.mp4")).assertIsDisplayed()
+            compose.onNodeWithText(text(if (round == 0) R.string.action_give_up else R.string.action_replace_recording)).performClick()
+            assertEquals(false, shown(text(R.string.recording_replace_title)))
+            assertEquals(round, used.size)
+        }
+    }
+
+    @Test fun aCopySaysHowFarItIsAndHowItEnded() {
+        val copy = RecordingCopy("kayit-1.mp4", 3 * gigabyte, copiedBytes = 3 * gigabyte * 42 / 100)
+        var home by mutableStateOf(AppUiState(recordings = listOf(file(1), file(2)), recordingLengths = mapOf(file(1).path to 5_400_000, file(2).path to 5_400_000), recordingCopy = copy))
+        var stops = 0
+        show { ProfileScreen(home, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onStopCopy = { stops++ })) }
+        compose.onNodeWithText(text(R.string.copy_running, 42)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.copy_running_note)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_stop_copy)).performScrollTo().performClick()
+        assertEquals(1, stops)
+        // The other recording waits for its turn, and the one that is read stays on the phone.
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().assertIsNotEnabled()
+        assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4")).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, "kayit-2.mp4")).fetchSemanticsNodes().size)
+
+        val gone = " " + text(R.string.copy_half_gone)
+        val left = " " + text(R.string.copy_half_left)
+        mapOf(
+            CopyResult(CopyEnd.DONE) to text(R.string.copy_done),
+            CopyResult(CopyEnd.STOPPED, HalfFile.GONE) to text(R.string.copy_stopped) + gone,
+            CopyResult(CopyEnd.NO_SPACE) to text(R.string.copy_no_space, "3,3\u00A0GB"),
+            CopyResult(CopyEnd.FAILED) to text(R.string.copy_failed),
+            CopyResult(CopyEnd.FAILED, HalfFile.LEFT) to text(R.string.copy_failed) + left,
+            CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE) to text(R.string.copy_interrupted) + gone,
+        ).forEach { (result, words) ->
+            home = home.copy(recordingCopy = copy.copy(result = result))
+            compose.waitForIdle()
+            compose.onNodeWithText(words).performScrollTo().assertIsDisplayed()
+            assertEquals("the next copy can start", 2, compose.onAllNodesWithText(text(R.string.action_save_copy)).fetchSemanticsNodes().size)
+        }
+    }
+
+    @Test fun aPhoneWithoutASaveDialogSaysSo() {
+        val state = AppUiState(recordings = listOf(file(1)), recordingLengths = mapOf(file(1).path to 5_400_000))
+        show { ProfileScreen(state, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onSaveCopy = { false })) }
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.copy_no_dialog)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun theQuestionBeforeADeletionNamesTheMatchWhoseClipsThenComeFromTheServer() {
+        val played = match.copy(video = video.copy(location = file(1).path))
+        var home by mutableStateOf(AppUiState(matches = listOf(played), recordings = listOf(file(1))))
+        val deleted = mutableListOf<String>()
+        show { ProfileScreen(home, "0.10.2", {}, {}, { deleted += it }, { true }) }
+        val delete = compose.onNodeWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4"))
+        delete.performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.recording_delete_body, "kayit-1.mp4") + " " + text(R.string.recording_delete_match, "A Takımı - B Takımı")).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        home = home.copy(matches = emptyList())
+        compose.waitForIdle()
+        delete.performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.recording_delete_body, "kayit-1.mp4")).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_delete)).performClick()
+        assertEquals(listOf(file(1).path), deleted)
+    }
+
+    @Test fun homeDeletesAnUnfinishedSetupAfterAQuestionThatSaysWhereTheVideoStays() {
+        var home by mutableStateOf(AppUiState(draft = Draft(homeTeam = "A", video = video)))
+        var opened = 0
+        var discarded = 0
+        show { HomeScreen(home, { opened++ }, {}, {}, {}, {}, onDiscardDraft = { discarded++ }) }
+        fun ask() = compose.onNodeWithText(text(R.string.action_discard_draft)).performScrollTo().performClick()
+        ask()
+        compose.onNodeWithText(text(R.string.home_draft_delete_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.home_draft_delete_body) + " " + text(R.string.home_draft_delete_recording)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        assertEquals(0, discarded)
+        home = home.copy(draft = Draft(homeTeam = "A", video = video.copy(source = VideoSource.GALLERY)))
+        compose.waitForIdle()
+        ask()
+        compose.onNodeWithText(text(R.string.home_draft_delete_body) + " " + text(R.string.home_draft_delete_gallery)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        home = home.copy(draft = Draft(homeTeam = "A"))
+        compose.waitForIdle()
+        ask()
+        compose.onNodeWithText(text(R.string.home_draft_delete_body)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_delete)).performClick()
+        assertEquals(1, discarded)
+        assertEquals("the button does not open the setup under it", 0, opened)
+    }
+
+    @Test fun aRecordingThatIsTooLargeOffersItsCopy() {
+        var shownVideo by mutableStateOf(video.copy(sizeBytes = MAX_VIDEO_BYTES + 1))
+        var copy by mutableStateOf<RecordingCopy?>(null)
+        var asked = 0
+        show {
+            VideoCheckScreen(shownVideo, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}, onSaveCopy = { asked++; true }, copy = copy)
+        }
+        compose.onNodeWithText(text(R.string.check_block_size)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.check_block_copy)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().performClick()
+        assertEquals(1, asked)
+        // Another recording is being copied: this one waits, and the screen shows no progress that is not its own.
+        copy = RecordingCopy("kayit-9.mp4", 3 * gigabyte)
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().assertIsNotEnabled()
+        assertEquals(false, shown(text(R.string.copy_running, 0)))
+        copy = RecordingCopy(video.fileName, 3 * gigabyte)
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.copy_running, 0)).performScrollTo().assertIsDisplayed()
+
+        // The gallery's own videos are open to every app, and a video within the limit has nothing to be shortened for.
+        listOf(shownVideo.copy(source = VideoSource.GALLERY), video).forEach {
+            shownVideo = it
+            compose.waitForIdle()
+            assertEquals(false, shown(text(R.string.action_save_copy)))
+        }
     }
 
     @Test fun theProfileSaysWhoSeesTheVideoHowLongTheServerKeepsItAndHowItIsDeleted() {

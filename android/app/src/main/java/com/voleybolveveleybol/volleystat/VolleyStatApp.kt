@@ -74,6 +74,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.RalliesScreen
 import com.voleybolveveleybol.volleystat.ui.screens.RallyEditorScreen
 import com.voleybolveveleybol.volleystat.ui.screens.RallyEditorWaiting
 import com.voleybolveveleybol.volleystat.ui.screens.RecordRoute
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingActions
 import com.voleybolveveleybol.volleystat.ui.screens.RegisterScreen
 import com.voleybolveveleybol.volleystat.ui.screens.ServerSection
 import com.voleybolveveleybol.volleystat.ui.screens.StartScreen
@@ -96,6 +97,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
 import com.voleybolveveleybol.volleystat.ui.screens.rememberEditorVideo
 import com.voleybolveveleybol.volleystat.ui.screens.MatchRulesScreen
+import java.io.File
 import java.time.LocalDate
 
 private object Routes {
@@ -200,11 +202,12 @@ private val tabs = listOf(
 )
 
 /**
- * Whether the display has to stay on. The camera records only while it is on, and the upload runs inside the app's process,
- * which the phone may stop soon after the display went dark. An upload that has waited for its connection for a long time
+ * Whether the display has to stay on. The camera records only while it is on, and the upload and the copy of a recording run
+ * inside the app's process, which the phone may stop soon after the display went dark. An upload that has waited for its connection for a long time
  * ([LONG_WAIT_MS]) lets the display go, and it takes the display back when a step goes through. [filming] is the camera screen.
  */
-internal fun screenNeeded(filming: Boolean, upload: UploadProgress?): Boolean = filming || (upload?.running == true && !upload.waitingLong)
+internal fun screenNeeded(filming: Boolean, upload: UploadProgress?, copy: RecordingCopy? = null): Boolean =
+    filming || copy?.running == true || (upload?.running == true && !upload.waitingLong)
 
 /**
  * What a screen tells its player beside the address: the [question] the player stands next to, and [onFailed], through which the
@@ -242,7 +245,7 @@ fun VolleyStatApp(
     val view = LocalView.current
     // The camera screens that have a camera. Two of them overlap while one fades out and the person opens the next.
     var filming by remember { mutableIntStateOf(0) }
-    val awake = screenNeeded(filming = route == Routes.NEW_RECORD && filming > 0, state.upload)
+    val awake = screenNeeded(filming = route == Routes.NEW_RECORD && filming > 0, state.upload, state.recordingCopy)
     DisposableEffect(view, awake) {
         view.keepScreenOn = awake
         onDispose { view.keepScreenOn = false }
@@ -289,6 +292,25 @@ fun VolleyStatApp(
     @Composable
     fun WhenTeamDone(screen: String, then: (teamId: String) -> Unit) =
         OnMark(state.serverTeams.done?.takeIf { it.screen == screen }, viewModel::clearTeamDone) { then(it.teamId) }
+
+    // The recording the system's save dialog was opened for. The system may end the app while the dialog is on the screen.
+    var toCopy by rememberSaveable { mutableStateOf<String?>(null) }
+    val saveDialog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { place ->
+        val path = toCopy
+        toCopy = null
+        // A dismissed dialog returns null and copies nothing.
+        if (place != null && path != null) viewModel.saveCopy(path, place)
+    }
+
+    /** Kopyasını Kaydet: the person names the place and the file, so the app needs no storage permission. False when the phone has no such dialog. */
+    fun saveCopy(path: String): Boolean = try {
+        toCopy = path
+        saveDialog.launch(File(path).name)
+        true
+    } catch (_: ActivityNotFoundException) {
+        toCopy = null
+        false
+    }
 
     /** The check screen on top of the source screen. If the user has left the source screen by now, nothing opens on its own. */
     fun openCheck() { if (nav.currentDestination?.route == Routes.NEW_VIDEO) go(Routes.NEW_CHECK) }
@@ -579,6 +601,7 @@ fun VolleyStatApp(
                 HomeScreen(
                     state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open,
                     onOpenMatches = { goTab(Routes.MATCHES) }, onOpenTeams = { goTab(Routes.TEAMS) }, onOpenGuide = { go(Routes.GUIDE) },
+                    onDiscardDraft = viewModel::discardDraft,
                 )
             }
             composable(Routes.MATCHES) {
@@ -707,7 +730,10 @@ fun VolleyStatApp(
                 val context = LocalContext.current
                 // The profile shows the account as the server holds it now: a name changed on another phone, or a
                 // session that ended there. A busy server's repeats stop when the tab is left.
-                LaunchedEffect(Unit) { viewModel.refreshAccount() }
+                LaunchedEffect(Unit) {
+                    viewModel.refreshAccount()
+                    viewModel.readRecordingLengths()
+                }
                 StopAccountCallOnLeave(viewModel)
                 ProfileScreen(
                     state, BuildConfig.VERSION_NAME, viewModel::setServerTarget, viewModel::testServer,
@@ -726,6 +752,11 @@ fun VolleyStatApp(
                         onLogout = viewModel::logout,
                         onOpenDeletion = { viewModel.clearAccountProblem(); go(Routes.DELETE_ACCOUNT) },
                         onClearProblem = viewModel::clearAccountProblem,
+                    ),
+                    recordings = RecordingActions(
+                        // The setup opens at its start: the match still needs its teams. The video screen then offers the recording.
+                        onUse = { path -> viewModel.useRecording(path); go(Routes.NEW_MATCH) },
+                        onSaveCopy = ::saveCopy, onStopCopy = viewModel::stopCopy,
                     ),
                 )
             }
@@ -803,6 +834,7 @@ fun VolleyStatApp(
                         onStart = { viewModel.startUpload()?.let { id -> nav.navigate(Routes.status(id)) { popUpTo(Routes.HOME) } } },
                         onChangeVideo = { nav.popBackStack() }, onBack = { nav.popBackStack() },
                         rules = state.draft.rules, onOpenRules = { go(Routes.NEW_RULES) },
+                        onSaveCopy = { saveCopy(video.location) }, copy = state.recordingCopy, onStopCopy = viewModel::stopCopy,
                     )
                 }
             }

@@ -70,6 +70,7 @@ import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.ServerTarget
 import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.ui.components.EmptyState
 import com.voleybolveveleybol.volleystat.ui.components.ListRow
@@ -202,6 +203,7 @@ private fun NewMatchCard(onClick: () -> Unit) {
 internal fun unfinished(matches: List<MatchRecord>): List<MatchRecord> =
     matches.filter { it.status != MatchStatus.REPORT_READY }.sortedBy { it.status == MatchStatus.FILE_ACCEPTED }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     state: AppUiState,
@@ -210,7 +212,10 @@ fun HomeScreen(
     onOpenMatches: () -> Unit,
     onOpenTeams: () -> Unit,
     onOpenGuide: () -> Unit,
+    /** Kurulumu Sil, after the question. */
+    onDiscardDraft: () -> Unit = {},
 ) {
+    var discarding by rememberSaveable { mutableStateOf(false) }
     // The name the account gave the server. The phone keeps no name of its own.
     val name = state.account.user?.displayName?.trim().orEmpty()
     val reports = state.matches.count { it.status == MatchStatus.REPORT_READY || it.status == MatchStatus.NEEDS_REVIEW }
@@ -240,7 +245,14 @@ fun HomeScreen(
                         Text(ruleName(state.draft.rules), style = MaterialTheme.typography.bodyMedium)
                         Text(ruleDetail(state.draft.rules), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(stringResource(R.string.home_draft_action), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    // With large text the two do not fit side by side, and the second one takes the next line.
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            stringResource(R.string.home_draft_action), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        TextButton(onClick = { discarding = true }) { Text(stringResource(R.string.action_discard_draft)) }
+                    }
                 }
             }
             attention.take(3).forEach { match -> MatchCard(match, state.upload, onClick = { onOpenMatch(match) }) }
@@ -267,6 +279,24 @@ fun HomeScreen(
                 ListRow(R.drawable.ic_videocam, stringResource(R.string.home_guide_title), stringResource(R.string.home_guide_body), onOpenGuide)
             }
         }
+    }
+
+    if (discarding && state.draft.started) {
+        AlertDialog(
+            onDismissRequest = { discarding = false },
+            title = { Text(stringResource(R.string.home_draft_delete_title)) },
+            text = {
+                // The setup goes, and the video does not: the sentence says where the person finds it.
+                val video = when (state.draft.video?.source) {
+                    VideoSource.CAMERA -> stringResource(R.string.home_draft_delete_recording)
+                    VideoSource.GALLERY -> stringResource(R.string.home_draft_delete_gallery)
+                    null -> null
+                }
+                Text(listOfNotNull(stringResource(R.string.home_draft_delete_body), video).joinToString(" "))
+            },
+            confirmButton = { TextButton(onClick = { discarding = false; onDiscardDraft() }) { Text(stringResource(R.string.action_delete)) } },
+            dismissButton = { TextButton(onClick = { discarding = false }) { Text(stringResource(R.string.action_give_up)) } },
+        )
     }
 }
 
@@ -323,8 +353,8 @@ fun ProfileScreen(
     // Opens the mail app; false when the phone has none.
     onSendFeedback: () -> Boolean,
     account: ProfileAccountActions = ProfileAccountActions(),
+    recordings: RecordingActions = RecordingActions(),
 ) {
-    var recordingToDelete by rememberSaveable { mutableStateOf<String?>(null) }
     var noMailApp by rememberSaveable { mutableStateOf(false) }
     TabScaffold {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -366,31 +396,8 @@ fun ProfileScreen(
 
         ServerSection(state, onServerTarget, onTestServer)
 
-        SectionTitle(stringResource(R.string.profile_recordings))
-        VsCard {
-            Text(stringResource(R.string.recordings_helper), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (state.recordings.isEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(stringResource(R.string.recordings_empty), style = MaterialTheme.typography.bodyMedium)
-            }
-            state.recordings.forEach { recording ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(recording.name, style = MaterialTheme.typography.bodyMedium)
-                        Text(formatBytes(recording.sizeBytes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    // A file an unfinished upload still reads from can not be deleted here.
-                    if (!state.recordingInUse(recording.path)) {
-                        IconButton(onClick = { recordingToDelete = recording.path }) {
-                            Icon(painterResource(R.drawable.ic_delete), contentDescription = stringResource(R.string.recording_delete_description, recording.name))
-                        }
-                    }
-                }
-                if (state.recordingInUse(recording.path)) {
-                    Text(stringResource(R.string.recordings_in_use), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+        RecordingsSection(state, recordings, onDeleteRecording)
+
         SectionTitle(stringResource(R.string.profile_feedback))
         VsCard {
             Text(stringResource(R.string.feedback_body), style = MaterialTheme.typography.bodyMedium)
@@ -401,17 +408,6 @@ fun ProfileScreen(
             if (noMailApp) Notice(stringResource(R.string.feedback_no_mail_app), Tone.CAUTION, Modifier.padding(top = 12.dp))
         }
         Text(stringResource(R.string.profile_version, versionName), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-
-    val pending = state.recordings.firstOrNull { it.path == recordingToDelete }
-    if (pending != null) {
-        AlertDialog(
-            onDismissRequest = { recordingToDelete = null },
-            title = { Text(stringResource(R.string.recording_delete_title)) },
-            text = { Text(stringResource(R.string.recording_delete_body, pending.name)) },
-            confirmButton = { TextButton(onClick = { onDeleteRecording(pending.path); recordingToDelete = null }) { Text(stringResource(R.string.action_delete)) } },
-            dismissButton = { TextButton(onClick = { recordingToDelete = null }) { Text(stringResource(R.string.action_give_up)) } },
-        )
     }
 }
 

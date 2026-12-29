@@ -101,6 +101,22 @@ class LocalStoreTest {
         assertNull(LocalStore(file).load().draft.pendingEarlyEnd)
     }
 
+    @Test fun theMarksOfTheRecordingsAreKeptAndThoseOnTheVideosOfAnOlderFileCount() {
+        val file = File(folder.root, "state.json")
+        val marks = mapOf("kayit-1.mp4" to EarlyEnd.SPACE, "kayit-2.mp4" to EarlyEnd.UNKNOWN)
+        LocalStore(file).save(StoredState(earlyEnds = marks))
+        assertEquals(marks, LocalStore(file).load().earlyEnds)
+        assertEquals(marks, LocalStore(file).load().knownEarlyEnds())
+
+        // A file from before the list marks the video of the setup alone. A gallery video is no recording of the app.
+        val recorded = knownVideo.copy(source = VideoSource.CAMERA, fileName = "kayit-3.mp4", earlyEnd = EarlyEnd.SIZE_LIMIT)
+        LocalStore(file).save(StoredState(draft = Draft(video = recorded)))
+        assertEquals(emptyMap<String, EarlyEnd>(), LocalStore(file).load().earlyEnds)
+        assertEquals(mapOf("kayit-3.mp4" to EarlyEnd.SIZE_LIMIT), LocalStore(file).load().knownEarlyEnds())
+        LocalStore(file).save(StoredState(draft = Draft(video = recorded.copy(source = VideoSource.GALLERY))))
+        assertEquals(emptyMap<String, EarlyEnd>(), LocalStore(file).load().knownEarlyEnds())
+    }
+
     @Test fun aFileWrittenByVersion0_5LoadsWithTheFivbRule() {
         // What app 0.5.0 wrote: no rule on the draft and none on the match. Those matches were counted with the FIVB rule.
         val file = File(folder.root, "state.json").apply {

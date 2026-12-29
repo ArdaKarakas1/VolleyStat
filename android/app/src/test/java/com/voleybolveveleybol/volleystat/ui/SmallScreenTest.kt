@@ -1,5 +1,10 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import com.voleybolveveleybol.volleystat.ui.screens.HomeScreen
+import com.voleybolveveleybol.volleystat.ui.screens.ProfileScreen
+import com.voleybolveveleybol.volleystat.RecordingFile
+import com.voleybolveveleybol.volleystat.RecordingCopy
+import com.voleybolveveleybol.volleystat.AppUiState
 import com.voleybolveveleybol.volleystat.ui.screens.ScoreCheckDialog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -690,6 +695,34 @@ class SmallScreenTest {
         val names = listOf("Büyükçekmecespor A", "Büyükçekmecespor B")
         namePhones.forEach { phone ->
             on(phone, content = { PlayersScreen(match(names[0], names[1]), report, emptyList(), emptyList()) {} }) { names.forEach { assertReadable("'$it' on $phone", word(it)) } }
+        }
+    }
+
+    @Test fun theActionsOfARecordingCanBeReadWithTheLargestText() {
+        val free = RecordingFile("kayit-1796000000000.mp4", "/files/recordings/kayit-1.mp4", 3_110_000_000, 1_796_000_000_000)
+        val state = AppUiState(recordings = listOf(free), recordingLengths = mapOf(free.path to 5_400_000L))
+        listOf(smallest, large, largest).forEach { phone ->
+            var copy by mutableStateOf<RecordingCopy?>(null)
+            on(phone, content = { ProfileScreen(state.copy(recordingCopy = copy), "0.10.2", {}, {}, {}, { true }) }) {
+                listOf(R.string.action_use_recording, R.string.action_save_copy).forEach { action ->
+                    reach("the button on $phone", button(text(action)))
+                    assertReadable("${text(action)} on $phone", word(text(action)))
+                }
+                copy = RecordingCopy(free.name, free.sizeBytes, free.sizeBytes / 2)
+                compose.waitForIdle()
+                assertReadable("the progress on $phone", word(text(R.string.copy_running, 50)))
+                reach("the stop on $phone", button(text(R.string.action_stop_copy)))
+            }
+        }
+    }
+
+    @Test fun theCardOfAnUnfinishedSetupKeepsBothActionsWhole() {
+        listOf(smallest, large, largest).forEach { phone ->
+            on(phone, content = { HomeScreen(AppUiState(draft = Draft(homeTeam = "Kuzey Gençlik", awayTeam = "Güney Voleybol")), {}, {}, {}, {}, {}) }) {
+                reach("the deletion on $phone", button(text(R.string.action_discard_draft)))
+                assertReadable("the way back on $phone", word(text(R.string.home_draft_action)))
+                assertReadable("the deletion on $phone", word(text(R.string.action_discard_draft)))
+            }
         }
     }
 

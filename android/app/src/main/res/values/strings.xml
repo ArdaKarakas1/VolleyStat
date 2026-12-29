@@ -57,6 +57,11 @@
     <string name="home_section_now">Devam edenler</string>
     <string name="home_draft_title">Yarım kalan maç kurulumu</string>
     <string name="home_draft_action">Kuruluma dön</string>
+    <string name="action_discard_draft">Kurulumu Sil</string>
+    <string name="home_draft_delete_title">Bu kurulumu sileyim mi?</string>
+    <string name="home_draft_delete_body">Uygulama bu kuruluma girdiğin bilgileri siler.</string>
+    <string name="home_draft_delete_recording">Uygulama çektiğin kaydı silmez. Kayıt Profil sekmesinde durur.</string>
+    <string name="home_draft_delete_gallery">Galeriden seçtiğin video galeride kalır.</string>
     <string name="home_guide_title">İlk maçın için çekim rehberi</string>
     <string name="home_guide_body">Beş kural, analizin göreceği görüntüyü belirler.</string>
 
@@ -290,6 +295,7 @@
     <string name="check_court">Saha görünürlüğü</string>
     <string name="check_light">Işık</string>
     <string name="check_block_size">Video 4 GB sınırını aşıyor. Daha kısa bir kayıt seç.</string>
+    <string name="check_block_copy">Kaydın bir kopyasını kaydedersen onu başka bir uygulamayla kısaltabilirsin. Kısalttığın videoyu sonra galeriden seç.</string>
     <string name="check_block_type">Sunucu bu video türünü kabul etmiyor. MP4 biçiminde bir video seç.</string>
     <string name="check_warn_portrait">Kamera videoyu dikey çekmiş. Sahanın tamamı kadraja girmeyebilir.</string>
     <string name="check_warn_resolution">Çözünürlük 720p altında. Top ve forma numaraları net görünmez.</string>
@@ -694,9 +700,37 @@
     <string name="recordings_in_use">Bitmemiş bir yükleme bu kaydı kullanıyor. Yükleme bitince ya da maçı silince kaydı silebilirsin.</string>
     <string name="store_save_failed">Uygulama son değişikliği telefona yazamadı. Telefonda boş alan kalmamış olabilir.</string>
     <string name="recordings_helper">Kamerayla çektiğin videolar burada durur. Galeriden seçtiğin videolar galeride kalır.</string>
+    <!-- The recordings lie in the app's private folder. Android removes it together with the app. -->
+    <string name="recordings_private">Başka uygulamalar bu kayıtları göremez. Uygulamayı telefondan kaldırırsan Android bu kayıtları da siler. Kaydettiğin kopya ise seçtiğin yerde kalır.</string>
+    <string name="recording_reading">Telefon kaydı okuyor.</string>
+    <string name="recording_unreadable">Telefon bu kaydı okuyamadı. Uygulama çekim sırasında kapandıysa dosya yarım kalmış olabilir. Bu kayıtla maç kuramazsın.</string>
+    <string name="recording_in_setup">Yarım kalan maç kurulumu bu kaydı kullanıyor. Kaydı silmek istiyorsan önce ana sayfadaki kurulumu sil.</string>
+    <!-- 1: the match, such as "Ev - Misafir". -->
+    <string name="recording_of_match">%1$s maçını bu kayıtla kurdun.</string>
+    <string name="action_use_recording">Bu Kayıtla Maç Kur</string>
+    <string name="recording_replace_title">Kurulumdaki videoyu değiştireyim mi?</string>
+    <!-- 1: the file name of the video the setup holds. -->
+    <string name="recording_replace_body">Yarım kalan kurulumda %1$s videosu var. Uygulama onun yerine bu kaydı koyar ve %1$s videosunu silmez.</string>
+    <string name="action_replace_recording">Değiştir</string>
+    <string name="action_save_copy">Kopyasını Kaydet</string>
+    <!-- 1: how much of the copy is written, in percent. -->
+    <string name="copy_running">Uygulama kaydı kopyalıyor: %%%1$d</string>
+    <string name="copy_running_note">Bu sırada başka bir ekrana geçebilirsin. Uygulama kapanırsa kopya yarım kalır.</string>
+    <string name="action_stop_copy">Kopyayı Durdur</string>
+    <string name="copy_done">Uygulama kopyayı seçtiğin yere kaydetti. Kayıt uygulamada da duruyor.</string>
+    <string name="copy_stopped">Kopyayı sen durdurdun.</string>
+    <!-- 1: the size of the recording and a reserve. -->
+    <string name="copy_no_space">Seçtiğin yerde kopya için yeterli boş alan yok. Uygulama orada en az %1$s boş alan ister.</string>
+    <string name="copy_failed">Uygulama kopyayı bitiremedi. Yeniden dene ya da başka bir yer seç.</string>
+    <string name="copy_interrupted">Uygulama kopya bitmeden kapandı.</string>
+    <string name="copy_half_gone">Uygulama yarım dosyayı sildi.</string>
+    <string name="copy_half_left">Uygulama yarım dosyayı silemedi. Seçtiğin yerdeki dosyada maçın tamamı yok. O dosyayı sen sil.</string>
+    <string name="copy_no_dialog">Bu telefonda kopyanın yerini seçtiren bir uygulama yok.</string>
     <string name="recording_delete_description">%1$s kaydını sil</string>
     <string name="recording_delete_title">Bu kaydı sileyim mi?</string>
     <string name="recording_delete_body">Uygulama %1$s dosyasını telefondan siler. Dosyanın başka kopyası yoksa kayıt geri gelmez.</string>
+    <!-- 1: the match, such as "Ev - Misafir". -->
+    <string name="recording_delete_match">Kaydı silersen uygulama %1$s maçının kliplerini sunucudan oynatır.</string>
     <string name="profile_version">Sürüm %1$s</string>
     <string name="profile_feedback">Geri bildirim</string>
     <string name="feedback_body">Bir hata gördüysen ya da bir önerin varsa bize yaz. Uygulama e-posta uygulamanı açar ve mesaja yalnızca uygulamanın sürümünü ve telefonunun modelini ekler. Mesajını ve e-posta adresini yalnızca Voleybol Ve Veleybol görür.</string>

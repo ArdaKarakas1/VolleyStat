@@ -9,6 +9,8 @@ class AccountSpace(val root: File) {
     val store = LocalStore(storeFile)
     /** The account's camera recordings. */
     val recordings = File(root, "recordings")
+    /** Names the copy of a recording that runs (CopyMark). */
+    val copyMark = File(root, "copy.mark")
     /** Frames the app took from the account's videos for the match lists. */
     val thumbnails = File(root, "thumbnails")
 }
@@ -68,6 +70,7 @@ class AccountFiles(private val filesDir: File) {
                 draft = if (own.draft.started) own.draft else draft,
                 // The old files are from before the review asked this, so only the account can have an answer.
                 detailQuestions = own.detailQuestions,
+                earlyEnds = own.earlyEnds,
             )
         )
         legacyStore.delete()

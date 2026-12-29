@@ -1,13 +1,20 @@
 package com.voleybolveveleybol.volleystat
 
 import android.app.Application
+import android.media.MediaMetadataRetriever
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.data.CopyMark
+import com.voleybolveveleybol.volleystat.data.CopyResult
+import com.voleybolveveleybol.volleystat.data.HalfFile
 import com.voleybolveveleybol.volleystat.data.StandInGallery
+import com.voleybolveveleybol.volleystat.data.StandInStorage
 import com.voleybolveveleybol.volleystat.data.StoredState
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchRecord
@@ -38,6 +45,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.util.DataSource
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -415,6 +424,142 @@ class AppViewModelTest {
         vm.findPhoneCopy("A")
         assertTrue("A" in vm.state.value.phoneCopies)
         assertNull(vm.state.value.phoneCopies["A"])
+    }
+
+    private fun File.playable() = apply {
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(path), MediaMetadataRetriever.METADATA_KEY_DURATION, "2400000")
+    }
+
+    @Test fun aRecordingNoMatchUsesGoesIntoTheSetupWithTheMarkOfItsEnd() {
+        val free = recording("kayit-1.mp4").playable()
+        val ofMatch = recording("kayit-2.mp4").playable()
+        val damaged = recording("kayit-3.mp4")
+        val vm = viewModel(StoredState(matches = listOf(played(ofMatch.path, VideoSource.CAMERA)), draft = Draft(homeTeam = "Ev"), earlyEnds = mapOf(free.name to EarlyEnd.SPACE)))
+        vm.readRecordingLengths()
+        await("the lengths") { vm.state.value.recordingLengths.size == 3 }
+        assertEquals(mapOf(free.path to 2_400_000L, ofMatch.path to 2_400_000L, damaged.path to null), vm.state.value.recordingLengths)
+
+        vm.useRecording(ofMatch.path)
+        assertFalse("the file belongs to a match", vm.state.value.readingVideo)
+        vm.useRecording(damaged.path)
+        await("the end of the reading") { !vm.state.value.readingVideo }
+        assertNull("nothing plays this file", vm.state.value.draft.video)
+
+        vm.useRecording(free.path)
+        await("the video of the setup") { vm.state.value.draft.video != null }
+        val video = vm.state.value.draft.video!!
+        assertEquals(listOf<Any?>(free.path, VideoSource.CAMERA, 2_400_000L, EarlyEnd.SPACE), listOf(video.location, video.source, video.durationMs, video.earlyEnd))
+        assertEquals("the setup keeps what the person typed", "Ev", vm.state.value.draft.homeTeam)
+        assertEquals(RecordingUse.SETUP, vm.state.value.recordingUse(free.path))
+    }
+
+    @Test fun aRecordingRemembersHowItEndedUntilItIsDeleted() {
+        val vm = viewModel(StoredState())
+        val cut = vm.prepareCapture().apply { writeBytes(videoBytes) }
+        assertEquals("a process that dies now leaves the mark", EarlyEnd.UNKNOWN, TestAccounts.space(context).store.load().earlyEnds[cut.name])
+        vm.onCaptureFinished(EarlyEnd.SPACE)
+        await("the first recording") { vm.state.value.draft.video != null }
+        assertEquals(mapOf(cut.name to EarlyEnd.SPACE), vm.state.value.earlyEnds)
+
+        Thread.sleep(2)  // the file is named after the clock
+        val whole = vm.prepareCapture().apply { writeBytes(videoBytes) }
+        vm.onCaptureFinished()
+        await("the second recording") { vm.state.value.draft.video?.location == whole.path }
+        assertEquals(mapOf(cut.name to EarlyEnd.SPACE), vm.state.value.earlyEnds)
+
+        vm.deleteRecording(cut.path)
+        assertEquals(emptyMap<String, EarlyEnd>(), TestAccounts.space(context).store.load().earlyEnds)
+    }
+
+    @Test fun aDeletedSetupTakesItsPictureAlongAndLeavesTheRecording() {
+        val file = recording().playable()
+        val picture = File(TestAccounts.space(context).thumbnails.apply { mkdirs() }, "kare.jpg").apply { writeBytes(ByteArray(4)) }
+        val vm = viewModel(StoredState(draft = Draft(homeTeam = "Ev", video = video(file.path).copy(thumbnailPath = picture.path))))
+        // The phone still reads another recording for this setup.
+        val other = recording("kayit-2.mp4").playable()
+        vm.useRecording(other.path)
+        vm.discardDraft()
+        settle()
+        assertFalse("a late read starts no new setup", vm.state.value.draft.started)
+        assertFalse(vm.state.value.readingVideo)
+        assertFalse(picture.exists())
+        assertEquals(setOf(file.name, other.name), vm.state.value.recordings.map { it.name }.toSet())
+        assertEquals(RecordingUse.FREE, vm.state.value.recordingUse(file.path))
+    }
+
+    private fun copyMark() = CopyMark(TestAccounts.space(context).copyMark)
+    private fun storage() = StandInStorage.open(File(context.cacheDir, "Download-${System.nanoTime()}"))
+    private fun ended(vm: AppViewModel): CopyResult {
+        await("the end of the copy") { vm.state.value.recordingCopy?.running == false }
+        return vm.state.value.recordingCopy!!.result!!
+    }
+
+    @Test fun aCopyReachesTheNamedFileAndHoldsTheRecordingMeanwhile() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        assertTrue(vm.state.value.recordingCopy!!.running)
+        assertEquals("a killed app finds what it left", "kayit-1.mp4", copyMark().read()?.name)
+        vm.deleteRecording(file.path)
+        assertTrue("the copy still reads the file", file.exists())
+        // One copy at a time. The file the dialog made for the second one does not stay behind empty.
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        await("the end of the empty file") { !File(storage.folder, "ikinci.mp4").exists() }
+
+        storage.gate!!.countDown()
+        assertEquals(CopyResult(CopyEnd.DONE), ended(vm))
+        assertTrue(videoBytes.contentEquals(File(storage.folder, "mac.mp4").readBytes()))
+        assertNull(copyMark().read())
+        vm.deleteRecording(file.path)
+        assertFalse(file.exists())
+    }
+
+    @Test fun aCopyThePersonStopsLeavesNoFile() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        vm.stopCopy()
+        storage.gate!!.countDown()
+        assertEquals(CopyResult(CopyEnd.STOPPED, HalfFile.GONE), ended(vm))
+        assertFalse(File(storage.folder, "mac.mp4").exists())
+        assertNull(copyMark().read())
+
+        storage.gate = null
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        assertEquals("the stop was for the first copy", CopyResult(CopyEnd.DONE), ended(vm))
+    }
+
+    @Test fun theNextStartTakesAwayTheHalfFileOfAKilledApp() {
+        val storage = storage()
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), "kayit-1.mp4"))
+        val half = File(storage.folder, "mac.mp4").apply { writeBytes(ByteArray(100)) }
+        val vm = viewModel(StoredState())
+        assertEquals(CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE), ended(vm))
+        assertEquals("kayit-1.mp4", vm.state.value.recordingCopy!!.name)
+        assertFalse(half.exists())
+        assertNull(copyMark().read())
+        assertNull("the start after that has nothing to say", viewModel(TestAccounts.space(context).store.load()).state.value.recordingCopy)
+    }
+
+    @Test fun theEndOfTheSessionEndsTheCopyAndTakesItsFileAway() {
+        on("POST /auth/logout") { MockResponse().setResponseCode(204) }
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        vm.logout()
+        await("the logout") { vm.state.value.account.user == null && !vm.state.value.account.busy }
+        assertNull(vm.state.value.recordingCopy)
+        storage.gate!!.countDown()
+        await("the end of the half file") { !File(storage.folder, "mac.mp4").exists() }
+        await("the end of the mark") { copyMark().read() == null }
+        settle()
+        assertNull("the next account hears nothing of it", vm.state.value.recordingCopy)
     }
 
     @Test fun aGalleryVideoIsReadOnceBeforeThePlayersMayHaveIt() {

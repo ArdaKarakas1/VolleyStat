@@ -23,7 +23,17 @@ data class StoredState(
     val draft: Draft = Draft(),
     /** Whether the review also asks for the type of a point and its player. Null until this account was asked. */
     val detailQuestions: Boolean? = null,
-)
+    /**
+     * The recordings that ended before the person ended them, by file name. The video in a setup or in a match carries the same mark,
+     * but a recording can leave the setup and go into another one later.
+     */
+    val earlyEnds: Map<String, EarlyEnd> = emptyMap(),
+) {
+    /** The marks, with those that a version without the list kept on the videos alone. */
+    fun knownEarlyEnds(): Map<String, EarlyEnd> =
+        (matches.map { it.video } + listOfNotNull(draft.video)).filter { it.source == VideoSource.CAMERA }
+            .mapNotNull { video -> video.earlyEnd?.let { video.fileName to it } }.toMap() + earlyEnds
+}
 
 /**
  * One account's record of matches, teams and the unfinished draft, kept as one JSON file in that
@@ -97,6 +107,7 @@ class LocalStore(private val file: File) {
         }))
         // No key until the account answered: a file without it, as every older one is, leaves the question to be asked.
         .putOpt("detailQuestions", state.detailQuestions)
+        .putOpt("earlyEnds", state.earlyEnds.takeIf { it.isNotEmpty() }?.let { ends -> JSONObject().apply { ends.forEach { (name, end) -> put(name, end.name) } } })
 
     private fun encodeRules(rules: MatchRules) = JSONObject()
         .put("setsToWin", rules.setsToWin).put("setTarget", rules.setTarget).put("decidingSetTarget", rules.decidingSetTarget)
@@ -182,6 +193,7 @@ class LocalStore(private val file: File) {
             },
             // Anything but a plain yes or no is no answer, and costs no match of the file.
             detailQuestions = json.opt("detailQuestions") as? Boolean,
+            earlyEnds = json.optJSONObject("earlyEnds")?.let { ends -> ends.keys().asSequence().associateWith { decodeEarlyEnd(ends.optString(it))!! } }.orEmpty(),
         )
     }
 
