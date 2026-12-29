@@ -19,7 +19,6 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.ui.screens.Clip
 import com.voleybolveveleybol.volleystat.ui.screens.ClipControl
-import com.voleybolveveleybol.volleystat.ui.screens.PLAYBACK_BUFFER_MS
 import com.voleybolveveleybol.volleystat.ui.screens.playbackPlayer
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -186,6 +185,7 @@ class PlaybackBytesTest {
             player!!.currentPosition >= 15_000
         }
         // Media3 looks at the limit after every MiB, which is a little over 3 seconds of this video.
-        assertTrue("$ahead ms ahead", ahead in PLAYBACK_BUFFER_MS / 2..PLAYBACK_BUFFER_MS + 3_500L)
+        // The ten seconds are written out here, so that a larger limit in the player does not pass.
+        assertTrue("$ahead ms ahead", ahead in 5_000L..13_500L)
     }
 }
