@@ -379,6 +379,7 @@ fun ProfileScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 // In the order a user asks: what leaves the phone, who sees it, how long it stays, how it goes away.
                 PrivacyLine(stringResource(R.string.privacy_server), R.drawable.ic_smartphone)
+                PrivacyLine(stringResource(R.string.privacy_copy), R.drawable.ic_photo_library)
                 PrivacyLine(stringResource(R.string.roster_privacy), R.drawable.ic_groups)
                 PrivacyLine(stringResource(R.string.privacy_accounts), R.drawable.ic_lock)
                 PrivacyLine(stringResource(R.string.privacy_matches), R.drawable.ic_shield)
