@@ -27,7 +27,7 @@ Sürüm 0.12.0 analizin hata verdiği maç için bir çıkış yolu ekler ([API_
 
 Sürüm 0.13.0 veritabanının kopyalarını ekler (ADR-0125). Bu sürümde hiçbir uç değişmedi. Android uygulamasının 0.10 sürümleri bu sunucuyla çalışır. Operatör kopyaları `VOLLEYSTAT_BACKUP_DIR` ayarıyla ve `python -m app.admin` komutunun `backup`, `restore` ve `status` işleriyle yönetir ([README](../README.md), Yerel çalıştırma).
 
-Sürüm 0.14.0 hesabın maç listesini ekler (`GET /matches`, [API_V1.md](API_V1.md) bölüm 1, ADR-0126). Sunucu listede hesabın kişisel maçlarını bitmemiş yüklemeleri, videoları ve son analizleriyle gönderir. Kişi başka bir telefonda giriş yapınca ya da uygulamayı yeniden kurunca istemci maçları bu listeden geri alır. Daha eski bir sunucu bu çağrıya `405 METHOD_NOT_ALLOWED` döner. Öbür uçların hiçbiri ve veritabanının yapısı değişmedi. Android uygulamasının 0.10 sürümleri bu sunucuyla çalışır ve listeyi sormaz.
+Sürüm 0.14.0 hesabın maç listesini ekler (`GET /matches`, [API_V1.md](API_V1.md) bölüm 1, ADR-0126). Sunucu listede hesabın kişisel maçlarını bitmemiş yüklemeleri, videoları ve son analizleriyle gönderir. Kişi başka bir telefonda giriş yapınca ya da uygulamayı yeniden kurunca istemci maçları bu listeden geri alır. Daha eski bir sunucu bu çağrıya `405 METHOD_NOT_ALLOWED` döner. Öbür uçların hiçbiri ve veritabanının yapısı değişmedi. Android uygulaması listeyi 0.11.0 sürümünden beri okur. Uygulamanın 0.10 sürümleri bu sunucuyla çalışır ve listeyi sormaz.
 
 | Uç | Görev | Başarı | Hatalar |
 |---|---|---|---|

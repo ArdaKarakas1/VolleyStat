@@ -333,7 +333,8 @@ class MarkFlowTest {
         openTheMatch()
         waitFor(text(R.string.report_title))
         waitFor(text(R.string.mark_open_serve_report, "00:30"))
-        assertTrue(gone(text(R.string.status_title)))
+        // The report names the match's own screen in a row, so the button that only that screen has tells the two apart.
+        assertTrue(gone(text(R.string.action_open_report)))
     }
 
     /** The mark that goes to the server is no rule, and a rule is sent on its own. */

@@ -325,14 +325,16 @@ class RebuildFlowTest {
         check = VideoCheck("video-7", VideoCheck.READY, null, null, null, null, null, null, emptyList()),
         analysis = AnalysisSummary("j7", AnalysisSummary.QUEUED, mock = false, reviewOpen = 0, reviewTotal = 0),
     )
-    private val question = "GET /videos/video-7/analyses/latest"
+    /** The list of the account's matches carries the state of every analysis. */
+    private val question = "GET /matches"
     private fun answerWith(state: String) {
-        standIn.answers[question] = {
-            MockResponse().setHeader("Content-Type", "application/json").setBody(
-                JSONObject().put("id", "j7").put("videoId", "video-7").put("state", state).put("mock", false).put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE"))
-                    .put("counts", JSONObject().put("rallies", 3).put("reviewOpen", 3).put("reviewTotal", 3)).toString(),
-            )
-        }
+        val job = JSONObject().put("id", "j7").put("videoId", "video-7").put("state", state).put("mock", false).put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE"))
+            .put("counts", JSONObject().put("rallies", 3).put("reviewOpen", 3).put("reviewTotal", 3))
+        standIn.matches = JSONArray().put(
+            JSONObject().put("id", "server-1").put("homeTeamName", "Ev").put("awayTeamName", "Misafir").put("kind", "TRAINING").put("createdAt", "2026-12-29T10:00:00Z")
+                .put("rules", JSONObject().put("setsToWin", 3).put("setTarget", 25).put("decidingSetTarget", 15))
+                .put("upload", JSONObject.NULL).put("video", JSONObject().put("id", "video-7").put("status", "READY").put("quality", JSONObject())).put("analysis", job),
+        )
     }
 
     /** The app asks while it starts, when it does not know the stand-in's address yet. Once that round ended, the stand-in gets its first question. */

@@ -44,14 +44,14 @@ Depoda eğitilmiş model yok. Geliştirici ralli baseline'ını iki eski televiz
 | # | Ekran | Durum | Açıklama |
 |---|---|---|---|
 | 01 | Açılış | TEST EDİLDİ (JVM) | Yalnız ilk açılışta görünür. |
-| 02 | Ana ekran | TEST EDİLDİ (JVM) | Yeni maç kartı, devam eden maçlar, dört liste satırı. Sayılar gerçek kayıtlardan gelir. Analizi olmayan maç devam eden maçların sonunda Analiz başlamadı etiketiyle durur. Ekran açılınca ve uygulama öne gelince süren analizlerin durumunu sunucuya bir kez sorar. Yarım kalan kurulumun kartı FIVB dışındaki kuralı adıyla yazar ve bir sorudan sonra kurulumu siler. Sunucu bir maçı hesaba göstermezse ana ekranın ve Maçlar listesinin kartı uygulamanın hatırladığı analiz durumu yerine Erişim yok etiketini gösterir. Ana ekran böyle bir maçı rapor saymaz. |
+| 02 | Ana ekran | TEST EDİLDİ (JVM) | Yeni maç kartı, devam eden maçlar, dört liste satırı. Sayılar gerçek kayıtlardan gelir. Analizi olmayan maç devam eden maçların sonunda Analiz başlamadı etiketiyle durur. Ekran açılınca ve uygulama öne gelince süren analizlerin durumunu sunucuya bir kez sorar. Yarım kalan kurulumun kartı FIVB dışındaki kuralı adıyla yazar ve bir sorudan sonra kurulumu siler. Sunucu bir maçı hesaba göstermezse ana ekranın ve Maçlar listesinin kartı uygulamanın hatırladığı analiz durumu yerine Erişim yok etiketini gösterir. Ana ekran böyle bir maçı rapor saymaz. Ekran hesabın maçlarını sunucudan okur ve "Henüz maç yok" cümlesini yalnız iyi bir yanıttan sonra yazar (ADR-0126). |
 | 03 | Maç oluştur | TEST EDİLDİ (JVM) | Ad, tarih, salon ve tür isteğe bağlıdır. Maç kuralı FIVB seçili gelir. |
 | 04 | Takım ve kadro | TEST EDİLDİ (JVM) | Kayıtlı takımdan seçim, yeni takım, kadro. |
 | 05 | Video kaynağı | TEST EDİLDİ (JVM) | Kamera ya da galeri. Ardından telefonun okuduğu dosya bilgileri ve hak beyanı. Maçın kuralı FIVB kuralı değilse kural kartı hak beyanının hemen üstünde durur. |
 | 06 | Maç kaydı | TEST EDİLDİ (JVM, CI emülatörü) | Çizim ve izin akışı JVM'de, kayıt emülatörde testli. Gerçek telefonda deneme yok. |
-| 07 | Yükleme ve analiz durumu | TEST EDİLDİ (JVM, gerçek sunucu) | Bağlantı koparsa ekran uygulamanın yeniden denediğini yazar ve ilerlemeyi korur. Kota ve disk retlerini sunucunun gönderdiği sayılarla yazar. Sunucu maçı hesaba göstermezse ekran yalnız Telefondan Kaldır düğmesini gösterir. Bu düğme sunucuya istek göndermez. Video sunucuda hazırsa ekran her açılışta maçın analizini sunucuya yeniden sorar ve erişim reddini bu yanıttan öğrenir. Uygulama kapanınca yükleme sırasında gelen ret ekrandan kalkar ve ekran Sürdür düğmesini sonraki redde kadar yeniden gösterir. |
+| 07 | Yükleme ve analiz durumu | TEST EDİLDİ (JVM, gerçek sunucu) | Bağlantı koparsa ekran uygulamanın yeniden denediğini yazar ve ilerlemeyi korur. Kota ve disk retlerini sunucunun gönderdiği sayılarla yazar. Sunucu maçı hesaba göstermezse ekran yalnız Telefondan Kaldır düğmesini gösterir. Bu düğme sunucuya istek göndermez. Video sunucuda hazırsa ekran her açılışta maçın analizini sunucuya yeniden sorar ve erişim reddini bu yanıttan öğrenir. Uygulama kapanınca yükleme sırasında gelen ret ekrandan kalkar ve ekran Sürdür düğmesini sonraki redde kadar yeniden gösterir. Kişi maçı başka bir telefondan sildiyse yükleme durur, ekran bunu yazar ve uygulama yeniden açılınca da yazmayı sürdürür. Videosu bu telefonda olmayan ve yüklemesi bitmemiş maçta ekran yalnız Maçı sil düğmesini gösterir (ADR-0126). |
 | 08 | Belirsiz olay doğrulama | TEST EDİLDİ (JVM, gerçek sunucu, CI emülatörü) | Klip oynatma emülatörde testli. Klip telefondaki dosyadan gelir, uygulama bu dosyanın sunucudaki video olduğunu gösteremezse sunucudan gelir (ADR-0122). Kişi forma numarasını kendisi yazabilir. Uygulama ayrıntı sorularını isteyip istemediğini her telefonda hesap başına bir kez sorar. |
-| 09 | Maç raporu | TEST EDİLDİ (JVM, gerçek sunucu) | Sunucu maçı hesaba göstermezse rapor bunu yazar ve kişiyi maç ekranına götürür. |
+| 09 | Maç raporu | TEST EDİLDİ (JVM, gerçek sunucu) | Sunucu maçı hesaba göstermezse rapor bunu yazar ve kişiyi maç ekranına götürür. Raporun Analiz satırı da maç ekranını açar ve kişi maçı oradan siler. |
 | 10 | Oyuncu istatistikleri | TEST EDİLDİ (JVM, gerçek sunucu) | Savunma sütunu ölçümsüzdür ve boş kalır. |
 | 11 | Ralli listesi | TEST EDİLDİ (JVM, gerçek sunucu) | Ralliler, aralarındaki boşluklar, set başlıkları, maç kuralı, skor denetimi ve liste onayı. UI Tasarım V1 paketinde yoktur (ADR-0114). `RallyMarkRealServerTest` kişinin işaretlediği bir listeyi ekrandan gerçek sunucuda onaylar. Analizörün bulduğu bir listenin onayını testler ekrandan yalnız betikli sunucuyla dener, çünkü gerçek sunucu deneme analizörünün listesini onaylamaz. |
 | 12 | Ralli düzenleyici | TEST EDİLDİ (JVM, gerçek sunucu) | Video, konum çubuğu, adım düğmeleri ve işaretler. JVM testlerinde oynatıcının yerinde bir vekil durur. Gerçek oynatıcıyı yalnız CI emülatöründeki cihaz testi dener. |
@@ -62,7 +62,7 @@ Depoda eğitilmiş model yok. Geliştirici ralli baseline'ını iki eski televiz
 | 17 | Takım ve Forma Numaran | TEST EDİLDİ (JVM, uygulamanın istemcisi gerçek sunucuyla) | Takım ekranı üyeleri Aslar ve Yedekler başlıkları altında gösterir. Kaptan bir üyeyi takımdan çıkarır, kaptanlığı devreder ve takımı siler. Kaptan olmayan üye takımdan ayrılır. Her üye kendi forma numarasını Forma Numaran ekranında değiştirir. |
 | 18 | Takım Ayarları, As ve Yedek Yerleri, Çıkarılanlar | TEST EDİLDİ (JVM, uygulamanın istemcisi gerçek sunucuyla) | Takım Ayarları takımın adını, maç gününü, maç saatini ve logosunu değiştirir. Uygulama logoyu telefonda iki kayıplı WebP dosyasına çevirir. As ve Yedek Yerleri yedek yeri sayısını ve üyelerin yerini değiştirir. Çıkarılanlar kaptanın çıkardığı hesapları gösterir ve kaptan engeli bu ekrandan kaldırır. Testler bu ekranları JVM'de çizer. Gerçek sunucuya karşı yalnız uygulamanın istemcisi çalışır. |
 | 19 | Ralli işaretleme | TEST EDİLDİ (JVM, gerçek sunucu) | Kişi maçı baştan sona izler, servis atılınca "Servis" düğmesine, ralli bitince kazanan takımın adına basar. İşaretler sunucu alana kadar telefonda durur ve sırayla gider. Kişi son işareti geri alır, kazananı değiştirir ya da kazananı sonraya bırakır. Ekran analiz hata verince analiz ekranından, ralli listesinden, kişinin kurduğu listenin raporundan ve düzenleyicideki uzun bir boşluktan açılır. Kişi maçı yarıda bıraktıysa analiz ekranı, ana sayfa ve Maçlar listesi "İşaretleme sürüyor" yazar ve kişi kaldığı yere döner. Uygulama sunucuya ulaşamazsa kişi telefondaki son listeyle devam eder. JVM testlerinde oynatıcının yerinde bir vekil durur ve hiçbir cihaz testi bu ekranı açmaz. UI Tasarım V1 paketinde yoktur (ADR-0124). |
-| | Maçlar, Profil, Çekim rehberi | TEST EDİLDİ (JVM) | Profil her kaydın gününü, süresini, boyutunu ve kimin kullandığını yazar. Kişi oradan kayıtla maç kurar, kaydın kopyasını kaydeder ve kaydı siler (ADR-0122). |
+| | Maçlar, Profil, Çekim rehberi | TEST EDİLDİ (JVM, Maçlar gerçek sunucuyla) | Maçlar hesabın bütün kişisel maçlarını listeler. Sunucu yanıt vermezse liste bunu ve Yeniden Dene düğmesini gösterir. Profil her kaydın gününü, süresini, boyutunu ve kimin kullandığını yazar. Kişi oradan kayıtla maç kurar, kaydın kopyasını kaydeder ve kaydı siler (ADR-0122). |
 
 V4 raporundaki şu ekranlar yok: hesap ve gizlilik onayı (S01), saha bölgesi seçimi (S07'nin dört nokta adımı), oyuncu eşleştirme (S12), paylaşım (S14).
 
@@ -70,7 +70,7 @@ V4 raporundaki şu ekranlar yok: hesap ve gizlilik onayı (S01), saha bölgesi s
 
 | Rota | Durum |
 |---|---|
-| `GET /matches` | TEST EDİLDİ (sürüm 0.14, ADR-0126). Uygulama 0.10.3 bu ucu çağırmaz. |
+| `GET /matches` | TEST EDİLDİ (sürüm 0.14, ADR-0126). Uygulama bu ucu 0.11.0 sürümünden beri çağırır. |
 | `POST /matches`, `PUT /matches/{id}`, `GET /matches/{id}`, `PUT /matches/{id}/rules`, `DELETE /matches/{id}` | TEST EDİLDİ |
 | `POST /matches/{id}/uploads`, `PUT /uploads/{id}/chunks`, `GET /uploads/{id}`, `POST /uploads/{id}/complete`, `DELETE /uploads/{id}` | TEST EDİLDİ |
 | `GET /videos/{id}`, `GET` ve `POST /videos/{id}/quality`, `DELETE /videos/{id}` | TEST EDİLDİ. Sahne ölçümleri `NOT_MEASURED`. |
@@ -346,7 +346,11 @@ Sunucunun 0.13.0 sürümüne kadar hiçbir yedeği yoktu ve bu belge bu boşluğ
 - **Windows, macOS ve USB disk:** Kimse kopyayı bu sistemlerde ve gerçek bir USB diskle denemedi.
 - **Uygulamanın silme cümleleri:** Takılı olmayan bir diskteki eski kopya silinen bilgiyi tutarken uygulama kişiye sunucunun bilgiyi sildiğini yazar. ADR-0125 bu metinleri ve durumları listeler. Ürün sahibi bu metinlerin değişip değişmeyeceğine karar verir.
 
-Yeni bir telefon hesabın sunucudaki maçlarını gösteremiyordu, çünkü sunucunun hiçbir ucu bu maçları listelemiyordu. Sunucunun 0.14.0 sürümü listeyi verir (ADR-0126). Uygulama 0.10.3 listeyi sormaz ve boşluk kişi için hâlâ açıktır.
+Yeni bir telefon hesabın sunucudaki maçlarını gösteremiyordu, çünkü sunucunun hiçbir ucu bu maçları listelemiyordu. Sunucunun 0.14.0 sürümü listeyi verir ve uygulamanın 0.11.0 sürümü listeyi okur (ADR-0126). Şu işler açık kaldı:
+
+- **Kadrolar ve oyuncu adları:** Bunlar yalnız yazıldıkları telefonda durur. Yeni telefon raporu forma numaralarıyla gösterir.
+- **Yarım kalan yükleme:** Kişi yüklemeyi yeni telefonda yeniden seçtiği dosyayla sürdüremez. Maçı siler ve videoyu yeni bir maçla gönderir.
+- **Gerçek telefon:** Kimse iki telefonlu yolu gerçek telefonda denemedi.
 
 Doğrulayıcılar iki adayı reddetti. Önceki rallinin kazananından çıkarılan side-out ve break sayımı, bölümleme bir ralliyi kaçırdığında sonraki bütün rallileri yanlış sınıfa koyar. "Kullanıcı yalnız emin olunmayan ralliyi doğrular" diyen bir tanıtım metni de bugün doğru değildir, çünkü kullanıcı her ralliyi kendisi doğruluyor.
 

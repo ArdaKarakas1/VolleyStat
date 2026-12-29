@@ -507,7 +507,7 @@ Kararlar:
 - **Kıpırdamayan yazma kopan bağlantıdır.** Android'in HTTP istemcisi yazma için süre tanımaz. Kendi hattını kaybeden bir yönlendiricinin arkasında bir parça TCP vazgeçene kadar yolda kalır ve duraklatma da o kadar beklerdi. `ApiClient` bir dakika boyunca hiç ilerlemeyen büyük bir gövdenin bağlantısını kapatır.
 - **Ekranı tek yer açık tutar.** `VolleyStatApp` kamera ekranı açıkken ve yükleme sürerken ekranı bütün sayfalarda açık tutar (`screenNeeded`). Yükleme bitince, duraklayınca ya da kesin olarak durunca uygulama ekranı bırakır. On dakika boyunca hiçbir adım geçmezse uygulama ekranı yine bırakır ve denemeyi sürdürür. Yönlendiricinin ya da sunucunun yeniden başlaması bu süreye sığar. On dakikadan sonra kimse bağlantının ne zaman geleceğini bilemez ve bütün gece açık kalan ekran pili bitirirdi. Bir adım geçince uygulama ekranı yeniden açık tutar.
 - **Analiz yüklemeyle başlar.** Yükleme işi sunucunun dosyayı kabul ettiğini duyurmadan önce analizi ister. Analiz ekranı bu yüzden hazır bir iş bulur ve ikinci bir iş istemez. Uygulamada işi bulan ya da açan tek bir fonksiyon vardır (`jobOf`). Bir videonun ilk işi her yerden aynı `Idempotency-Key` ile gider ve sunucu anahtarı video başına sakladığı için hepsine aynı işi döner. İstek başarısız olursa yükleme yine bitmiş sayılır ve Analiz ekranı ya da listelerin sonraki sorusu işi açar. Analizörü olmayan sunucuda davranış değişmez.
-- **Ana sayfa ve Maçlar sunucuya bir kez sorar.** Uygulama bu iki ekran açılınca ve uygulama öne gelince sırada, işlenen ya da analizi olmayan her maçı bir kez sorar ve işi olmayan maça iş açar. Uygulama arka planda hiçbir şey sormaz. Başarısız bir soru ekranda hiçbir şey göstermez. Yanıt yalnız soruyu soran hesap hâlâ girişliyse ve maçın durumu soru gittiğinden beri değişmediyse geçerlidir. Silinen maç bu yüzden geri gelmez. Analizi olmayan maç artık "Devam edenler" bölümünde durur. İptal edilen analiz başlamış ve durmuştur. Maç bu yüzden "Analiz durdu" etiketini hata rengi olmadan taşır. Uygulama o maçı listelerden bir daha sormaz ve kişi yeni analizi Analiz ekranından başlatır.
+- **Ana sayfa ve Maçlar sunucuya bir kez sorar.** Uygulama bu iki ekran açılınca ve uygulama öne gelince sırada, işlenen ya da analizi olmayan her maçı bir kez sorar ve işi olmayan maça iş açar. Uygulama arka planda hiçbir şey sormaz. Başarısız bir soru ekranda hiçbir şey göstermez. Yanıt yalnız soruyu soran hesap hâlâ girişliyse ve maçın durumu soru gittiğinden beri değişmediyse geçerlidir. Silinen maç bu yüzden geri gelmez. Analizi olmayan maç artık "Devam edenler" bölümünde durur. İptal edilen analiz başlamış ve durmuştur. Maç bu yüzden "Analiz durdu" etiketini hata rengi olmadan taşır. Uygulama o maçı listelerden bir daha sormaz ve kişi yeni analizi Analiz ekranından başlatır. ADR-0126 bu turun başına hesabın maç listesini koydu: Uygulama 0.11.0 listeyi okuduktan sonra yalnız analizi olmayan dosyaları sorar.
 
 Sonuçlar ve sınırlar:
 
@@ -688,9 +688,19 @@ Sunucunun kararları (sürüm 0.14.0):
 - **Liste kayıp bir dosyayı bildirmez.** Bir geri yüklemeden sonra videonun kaydı kalır ve dosyası eksik olabilir (ADR-0125). Liste bu videoyu kaydın yazdığı durumla gösterir. Kişi videoyu oynatmak isteyince sunucu `409 VIDEO_FILE_MISSING` döner. Sunucu yeni bir analiz isteğini `202` ile kabul eder ve o iş `VIDEO_UNREADABLE` koduyla biter.
 - **Öbür uçlar ve veritabanı değişmez.** Uygulamanın 0.10 sürümleri bu sunucuyla eskisi gibi çalışır. Daha eski bir sunucu listeyi soran uygulamaya `405 METHOD_NOT_ALLOWED` döner.
 
-Uygulamanın kararları:
+Uygulamanın kararları (sürüm 0.11.0):
 
-- Uygulamanın 0.10 sürümleri bu listeyi sormaz. Listeyi okuyan ilk sürüm 0.11.0 olacak ve o sürümün kararları burada duracak.
+- **Ana sayfa ve Maçlar önce listeyi okur.** Uygulama listeyi bu iki ekran açılınca ve uygulama öne gelince bir kez okur. Liste her maçın videosunu ve analizini de taşır. Uygulama iyi bir yanıttan sonra bu yüzden yalnız analizi olmayan dosyalar için analiz ister. Listeyi vermeyen eski bir sunucuda uygulama 0.10 sürümlerinin turunu sürdürür ve bekleyen maçları tek tek sorar.
+- **Birleştirme tek bir saf fonksiyondur.** `mergeServerMatches` telefondaki kayıtları, soru gittiği andaki kayıtları ve sunucunun yanıtını alır, yeni listeyi döner (`model/ServerMatches.kt`). Aynı yanıt ikinci kez gelince hiçbir şey değişmez.
+- **Videosu bu telefonda olmayan kayıt sunucudaki maçın kopyasıdır.** Her iyi yanıt kopyanın bütün alanlarını yeniler. Maç sunucudan silindiyse kopya da listeden çıkar. İki durumda kopya kalır: Kayıtta sunucunun almadığı bir işaret vardır ya da kişi o maçın bir ekranındadır.
+- **Videosu bu telefonda olan kayıt kişinindir.** Uygulama videonun yolunu, maç bilgilerini, kadro bağını ve işaretleri yerinde bırakır. Kayıt yanıttan eksik dosya kontrolünü ve aynı videonun analizini alır. Uygulama böyle bir kaydı kendiliğinden silmez.
+- **Uygulama soru yoldayken değişen kayda dokunmaz.** O sırada değişen ya da videosu giden kayıt sonraki tura kalır. Kişinin o sırada sildiği maç geri gelmez.
+- **Uygulama listede olmayan maçı adıyla sorar.** Sunucu maçı bir kez doğruladıysa ve kayıt telefonda kaldıysa uygulama turda bir kez `GET /v1/matches/{id}` çağırır. `403 NOT_A_MEMBER` maça Erişim yok etiketini koyar. API'nin kendi `404 MATCH_NOT_FOUND` yanıtı kayda sunucunun maçı artık tutmadığını yazar. Başka bir yanıt hiçbir şeyi değiştirmez.
+- **Uygulama silinen maçı kendiliğinden yeniden açmaz.** Bir telefon maçı gönderirken kişi maçı başka bir telefondan silebilir. Sunucu yüklemeyi tanımadığını söyleyince yükleme durur, uygulama yüklemenin kimliğini ve gönderilen miktarı kayıttan siler. Yüklemesi olmayan doğrulanmış bir kayıtta uygulama maçı açmadan önce sunucuya sorar. Maçı sunucuda yalnız kişinin sonraki dokunuşu yeniden açar.
+- **Bir sunucu maçının telefonda tek kaydı kalır.** Eski sürümün hesapsız verisi hesaba taşınınca videolu kayıt kopyanın yerini alır ve kopyadaki işaretler ona geçer. Uygulama bu verinin sorusu açıkken listeyi okumaz. İki videolu kayıt aynı maçı gösterirse ikisi de kalır.
+- **Kopyalar hesap dosyasında kendi anahtarında durur** (`serverMatches`). Uygulamanın 0.10.3 sürümü her kayıtta bir video bekler ve bu anahtarı okumaz. O sürüm aynı dosyadan videosu telefonda olan maçları işaretleriyle, kadroları ve ayarları eksiksiz okur. Videosu telefonda olmayan maçları ve o maçların gönderilmemiş işaretlerini göremez. Testler dosyayı o sürümün okuyucusunun bir kopyasıyla açar.
+- **"Henüz maç yok" yalnız sunucunun yanıtından sonra çıkar.** "Henüz rapor yok" cümlesi ve çekim rehberi kartı da yanıtı bekler. Maçlar listesi okuma sürerken bunu, okuma başarısız olunca hatayı ve Yeniden Dene düğmesini gösterir.
+- **Raporun "Analiz" satırı maçın ekranını açar.** Listeler raporu olan maçı raporda açar ve silme düğmesi maçın ekranındadır. Önceki sürümlerde bu iki ekran arasında yol yoktu ve kişi raporu olan bir maçı listeden açıp silemiyordu.
 
 Reddedilen yollar:
 
@@ -703,6 +713,7 @@ Reddedilen yollar:
 Sonuçlar ve sınırlar:
 
 - Sunucu her işin ralli ve kart sayılarını ayrı sorgularla okur. Yanıtın süresi bu yüzden hesabın maç sayısıyla uzar. Kimse 200 maçtan büyük bir hesabı ölçmedi.
-- Sunucu kişinin telefonda yazdığı kadroları bilmez. Liste onları ve telefondaki video dosyasını geri getirmez.
+- Sunucu kişinin telefonda yazdığı kadroları bilmez. Liste onları ve telefondaki video dosyasını geri getirmez. Yeni telefondaki rapor oyuncuları forma numarasıyla gösterir.
+- Uygulama başka bir telefonda yarım kalan yüklemeyi sürdüremez. Kişi maçı siler ve videoyu yeni bir maçla gönderir.
 - Liste sunucunun o anki durumudur. Bir telefon listeyi okuduktan sonra başka bir telefon maçı silebilir. O maçı okuyan istek bundan sonra `404 MATCH_NOT_FOUND` alır.
-- Kimse bu ucu gerçek bir telefondan çağırmadı. API'nin sürümü 0.14'tür.
+- Uygulamanın kendi ekranları listeyi JVM testlerinde gerçek sunucudan okudu (`NewPhoneE2eTest`). Kimse bunu gerçek bir telefonda denemedi. API'nin sürümü 0.14'tür.

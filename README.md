@@ -6,7 +6,7 @@ Hedef: Kullanıcı maçı telefonla kaydeder ya da galeriden seçer. Sunucu vide
 
 Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi ayrı bir depodadır (`voleybolveveleybol`) ve bu projeyle kod paylaşmaz.
 
-## Bugünkü durum (uygulama 0.10.3, sunucu 0.14.0)
+## Bugünkü durum (uygulama 0.11.0, sunucu 0.14.0)
 
 | Parça | Durum |
 | --- | --- |
@@ -21,7 +21,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Sabit kamera bulucusu (`ml/`) | Deney. Sürüm 0.1 tek bir maçın geliştiricinin ayarda kullanmadığı iki setindeki 87 rallinin görüntü ve sesle 76'sını, yalnız görüntüyle 60'ını buldu. Uygulamanın kamerası bugün ses kaydetmez. Kimse paketteki 0.3 sürümünü temiz bir testte ölçmedi, bu yüzden o sürümün temiz sayısı yok. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. **Kimse bulucuyu ikinci bir salonda ölçmedi ve sunucu onu kullanmaz.** |
 | Eğitilmiş yapay zekâ modeli | **Yok.** Uygulama bugün kendiliğinden istatistik çıkarmaz. Kullanıcı her rallinin kazananını kendisi seçer. |
 | Hesaplar ve takımlar (uygulama 0.10, sunucu 0.11) | Var, testli: kayıt, giriş, çıkış, görünen ad, şifre değişikliği ve hesap silme. Uygulama giriş yapmamış kişiye yalnız karşılama, başlangıç, giriş ve kayıt ekranlarını gösterir. Telefon her hesabın maçlarını, kadrolarını ve kayıtlarını ayrı klasörde tutar ve oturumu telefonun anahtar deposundaki bir anahtarla şifreler. Sunucu kayıt kodu olmadan da hesap açar. Operatör kodsuz kaydı `VOLLEYSTAT_SIGNUP=link` ayarıyla kapatabilir. Sunucu sağlık, kayıt, giriş ve bağlantıyı okuma dışındaki her uçta oturum ister ve her maçı yalnız sahibi olan hesaba gösterir. Sunucu kayıt koduyla açılan bir hesabın kişisel videolarına 8 GiB, kodsuz açılan bir hesabınkine 4 GiB ve bütün hesaplarınkine 40 GiB ayırır. Sunucu açık kaldığı bir gün boyunca parça almayan yüklemeyi siler. Uygulama bu retleri sunucunun gönderdiği sayılarla yazar. Sunucu bir maçı hesaba göstermezse uygulama maçı silinmiş saymaz ve kişi maçı yalnız telefondan kaldırabilir. Hesabı olan herkes takım kurar ve takımın kaptanı olur. Bir takımda her zaman 6 as yeri ve 0 ile 6 arasında yedek yeri olur. Kaptan takımın adını, maç gününü, logosunu, yedek yeri sayısını ve üyelerin yerini değiştirir, kaptanlığı devreder ve takımı siler. Sunucu takıma davetle katılmayı ve davetle kaydı kabul eder. Uygulama daveti henüz göstermez ve katılma ekranı taşımaz. Ekip bu ekranları sonraki dilimle ekler. Kimse giriş ve takım ekranlarını gerçek telefonda denemedi. |
-| Hesabın maç listesi (sunucu 0.14) | Sunucuda var, testli. Sunucu hesabın kişisel maçlarını yüklemeleri, videoları ve son analizleriyle listeler (ADR-0126). Uygulama 0.10.3 listeyi sormaz, bu yüzden yeni bir telefon hesabın eski maçlarını henüz göstermez. |
+| Hesabın maçları yeni bir telefonda (uygulama 0.11, sunucu 0.14) | Var, testli. Kişi başka bir telefonda giriş yapınca ya da uygulamayı yeniden kurunca uygulama hesabın maçlarını ve raporlarını sunucudan alır (ADR-0126). Kişi o telefondan maçı silip kotada yer açar. Kadrolar, oyuncu adları ve telefondaki video dosyaları geri gelmez. Uygulama başka bir telefonda yarım kalan yüklemeyi sürdüremez. Kimse bunu gerçek telefonda denemedi. |
 | Veritabanının kopyası ve geri yükleme (sunucu 0.13) | Var, testli. Operatör bir klasör gösterince sunucu her gün bir kopya alır. Kopya videoları içermez. Kimse kopyayı Windows'ta, macOS'ta ve gerçek bir USB diskle denemedi (ADR-0125). |
 | HTTPS, bulut | Yok. Sunucu yalnızca geliştirme bilgisayarında çalışır. |
 
