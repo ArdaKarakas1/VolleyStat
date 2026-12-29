@@ -1853,7 +1853,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 resolver.dropAccess(running.target)
                 RecordingCopy(running.name, size, if (whole) size else 0, result)
             }
-            if (ended != null) _state.update { it.copy(recordingCopy = ended) }
+            // "Saved" would be read as the answer to a tap that came meanwhile, and nothing lies at the place that tap named.
+            if (ended != null) _state.update { if (ended.result?.end == CopyEnd.DONE && it.recordingCopy != null) it else it.copy(recordingCopy = ended) }
         }
     }
 

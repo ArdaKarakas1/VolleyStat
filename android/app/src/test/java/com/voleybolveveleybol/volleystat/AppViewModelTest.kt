@@ -1018,6 +1018,27 @@ class AppViewModelTest {
         assertEquals("the next try works", CopyResult(CopyEnd.DONE), ended(vm))
     }
 
+    @Test fun aWholeCopyOfAClosedAppDoesNotAnswerForTheTapThatCameAfterIt() {
+        val storage = storage()
+        val file = recording()
+        // The app was closed at the last step of a copy, and the storage answers slowly after the next start.
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), file.name, opened = true))
+        val first = File(storage.folder, "mac.mp4").apply { writeBytes(videoBytes) }
+        storage.lookGate = CountDownLatch(1)
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals(CopyResult(CopyEnd.FAILED), ended(vm))
+        await("the end of the empty file") { !File(storage.folder, "ikinci.mp4").exists() }
+
+        storage.lookGate!!.countDown()
+        await("the end of the mark") { copyMark().read() == null }
+        settle()
+        assertEquals("nothing lies at the place the person named last", CopyResult(CopyEnd.FAILED), vm.state.value.recordingCopy?.result)
+        assertTrue("the first copy is whole and stays", videoBytes.contentEquals(first.readBytes()))
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals("the next try works", CopyResult(CopyEnd.DONE), ended(vm))
+    }
+
     @Test fun aPlaceNamedAfterTheSessionEndedKeepsNoEmptyFile() {
         val file = recording()
         val storage = storage()
