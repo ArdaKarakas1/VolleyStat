@@ -179,15 +179,29 @@ def test_a_deletion_during_a_copy_is_in_the_next_one(client, storage, folder, co
     monkeypatch.setattr(backup, "STEP_PAGES", 1)
     match_id = create_match(client)
     during = During(lambda: client.delete(f"/v1/matches/{match_id}"))
-    first = backup.Backups(storage, connector(storage / backup.DATABASE), VERSION, fake_clock, during).keep(
-        folder, at_once=True).made
-    assert read(first.path, "SELECT id FROM matches") == [{"id": match_id}]
-    # The deletion could not empty the log while the copy read it. The copy does it at its end.
-    assert match_id.encode() not in database_bytes(storage)
+    # A server has other connections open. Without one, SQLite empties the log when the last one closes.
+    with closing(sqlite3.connect(storage / backup.DATABASE)) as other:
+        other.execute("SELECT COUNT(*) FROM matches").fetchone()
+        first = backup.Backups(storage, connector(storage / backup.DATABASE), VERSION, fake_clock, during).keep(
+            folder, at_once=True).made
+        assert read(first.path, "SELECT id FROM matches") == [{"id": match_id}]
+        # The deletion could not empty the log while the copy read it. The copy does it at its end.
+        assert match_id.encode() not in database_bytes(storage)
     fake_clock.advance(1)
     second = copies.keep(folder)
     assert second.outdated == 1 and names(folder) == [second.made.name]
     assert match_id.encode() not in all_bytes(folder)
+
+
+def test_a_deletion_just_before_a_copy_takes_the_older_ones_at_once(storage, folder, copies, fake_clock, monkeypatch):
+    execute(storage, "INSERT INTO matches(id, home_team, away_team) VALUES('m1','A','B')")
+    copies.keep(folder, at_once=True)
+    fake_clock.advance(1)
+    # The deletion comes after the look at the older copies and before the first page is read.
+    real = copies._make
+    monkeypatch.setattr(copies, "_make", lambda *args: (execute(storage, "DELETE FROM matches"), real(*args))[1])
+    kept = copies.keep(folder, at_once=True)
+    assert kept.outdated == 1 and names(folder) == [kept.made.name]
 
 
 def test_a_stop_ends_a_copy_and_leaves_no_file(folder, storage, fake_clock, copies):
@@ -275,11 +289,13 @@ def test_old_copies_stay_until_the_fresh_one_is_whole(storage, folder, copies, f
     assert "in order again" in said(caplog)[-1]
 
 
-def test_a_damaged_database_makes_no_copy_and_costs_none(storage, folder, copies, fake_clock):
+@pytest.mark.parametrize("damaged", ["matches", "matches_status"])
+def test_a_damaged_database_makes_no_copy_and_costs_none(storage, folder, copies, fake_clock, damaged):
+    """A table, and an index: SQLite writes a copy without a word when only an index is damaged."""
     first = copies.keep(folder, at_once=True).made
     size = (storage / backup.DATABASE).stat().st_size
     with closing(sqlite3.connect(storage / backup.DATABASE)) as db:
-        page = db.execute("SELECT rootpage FROM sqlite_master WHERE name='matches'").fetchone()[0]
+        page = db.execute("SELECT rootpage FROM sqlite_master WHERE name=?", (damaged,)).fetchone()[0]
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
     with (storage / backup.DATABASE).open("r+b") as file:
         file.seek((page - 1) * page_size)
@@ -448,6 +464,16 @@ def test_seven_days_keep_one_copy_each(storage, folder, copies, fake_clock):
     # Two more on one day, by hand: the newest one of the day stays.
     made = [copies.keep(folder, at_once=True).made.name for _ in (fake_clock.advance(60), fake_clock.advance(60))]
     assert names(folder)[-1] == made[-1] and len(names(folder)) == backup.KEEP_DAYS
+    assert len({name[11:19] for name in names(folder)}) == backup.KEEP_DAYS
+
+
+def test_the_copy_of_now_stays_beside_a_week_from_a_wrong_clock(storage, folder, copies, fake_clock):
+    fake_clock.advance(1000 * DAY)
+    for _day in range(backup.KEEP_DAYS):
+        copies.keep(folder, at_once=True)
+        fake_clock.advance(DAY)
+    fake_clock.set_back(1100 * DAY)
+    assert copies.keep(folder, at_once=True).made.name in names(folder)
 
 
 def test_a_clock_that_was_wrong_does_not_stop_the_daily_copies(storage, folder, copies, fake_clock):
@@ -530,6 +556,8 @@ def test_the_log_says_once_that_both_lie_on_one_disk(storage, folder, copies, fa
         looking.run_once()
         fake_clock.advance(DAY)
     assert len([line for line in said(caplog) if "same disk" in line]) == int(same)
+    # And once at each start what no copy brings back.
+    assert len([line for line in said(caplog) if "the videos are lost, and the captains renew their invites" in line]) == 1
 
 
 def test_a_full_disk_is_said_before_a_byte_is_written(storage, folder, copies, fake_clock, monkeypatch):

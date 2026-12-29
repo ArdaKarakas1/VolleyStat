@@ -63,7 +63,8 @@ def test_a_new_server_goes_on_from_the_copy(storage, folder, after, make_clip):
         team = create_team(client, "Kuzey Spor")
         assert client.put(f"/v1/teams/{team['id']}/logo", json=logo_body()).status_code == 200
         video, job = reviewed_job(client, make_clip)
-        report = client.get(f"/v1/analyses/{job['id']}/report").json()
+        report = client.get(f"/v1/matches/{video['matchId']}/report")
+        assert report.status_code == 200 and report.json()["jobId"] == job["id"], report.text
         waiting = store(client, tiny_clip(make_clip))
         job_that_waited = request_job(client, waiting["id"])["id"]
         half = create_upload(client, create_match(client), size=10).json()["uploadId"]
@@ -87,7 +88,8 @@ def test_a_new_server_goes_on_from_the_copy(storage, folder, after, make_clip):
         assert client.get(f"/v1/teams/{team['id']}/logo?size=large").content == LARGE
         assert client.post(f"/v1/teams/{team['id']}/invite").status_code in (200, 201)
         # The report stays, and the video says what is true.
-        assert client.get(f"/v1/analyses/{job['id']}/report").json() == report
+        kept = client.get(f"/v1/matches/{video['matchId']}/report")
+        assert (kept.status_code, kept.json()) == (200, report.json())
         gone = client.get(f"/v1/videos/{video['id']}/content")
         assert (gone.status_code, gone.json()["error"]["code"]) == (409, "VIDEO_FILE_MISSING")
         # The job that waited ends with the code of a lost file.

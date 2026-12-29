@@ -243,8 +243,9 @@ def restore(source: Path, storage: Path) -> int:
         print(f"Kopyanın zamanı: {found.copied_at} (UTC). Kişilerin daha sonra ekledikleri kopyada yok. Kişilerin daha"
               " sonra sildikleri kopyada duruyor olabilir.")
     if found.missing_videos:
-        print(f"Komut {found.missing_videos} videonun dosyasını bu klasörde bulamadı. Uygulama bu videoları oynatamaz ve"
-              " analiz sonuçlarını göstermeyi sürdürür.")
+        # A phone may still hold its own recording, so nobody can say here that the app plays none of them.
+        print(f"Komut {found.missing_videos} videonun dosyasını bu klasörde bulamadı. Sunucu bu videoları artık"
+              " gönderemez. Analiz sonuçları veritabanında duruyor.")
     if found.unknown_files:
         print(f"media klasöründe kopyanın tanımadığı {found.unknown_files} dosya var. Komut bu dosyalara dokunmadı.")
     print("Herkes yeniden giriş yapar. Kopyadan sonra şifresini değiştiren kişi eski şifresiyle girer.")

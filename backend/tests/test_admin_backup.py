@@ -168,8 +168,8 @@ def test_a_restore_says_what_is_missing(storage, folder, tmp_path, command):
         "Veritabanında 1 hesap, 1 maç ve 1 video kaydı var.",
         f"Kopyanın zamanı: {copied_at:%Y-%m-%dT%H:%M:%SZ} (UTC). Kişilerin daha sonra ekledikleri kopyada yok."
         " Kişilerin daha sonra sildikleri kopyada duruyor olabilir.",
-        "Komut 1 videonun dosyasını bu klasörde bulamadı. Uygulama bu videoları oynatamaz ve analiz sonuçlarını göstermeyi"
-        " sürdürür.",
+        "Komut 1 videonun dosyasını bu klasörde bulamadı. Sunucu bu videoları artık gönderemez. Analiz sonuçları"
+        " veritabanında duruyor.",
         "media klasöründe kopyanın tanımadığı 1 dosya var. Komut bu dosyalara dokunmadı.",
         "Herkes yeniden giriş yapar. Kopyadan sonra şifresini değiştiren kişi eski şifresiyle girer.",
         "Kaptanlar davetlerini yeniler. Kullanılmamış kayıt kodları artık geçmez."]

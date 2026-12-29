@@ -88,7 +88,7 @@ V4 raporundaki şu ekranlar yok: hesap ve gizlilik onayı (S01), saha bölgesi s
 
 Sözleşme `docs/API_V1.md` dosyasındadır ve `docs/openapi-local-dev.json` anlık görüntüsü bir testle korunur.
 
-Altyapı: Sunucuda hesaplar, oturumlar, erişim denetimi ve depolama sınırları (sürüm 0.9), takımlar (sürüm 0.10) ve takıma davetle katılma (sürüm 0.11) var. Kiracı sınırı, HTTPS, PostgreSQL, nesne depolama, dağıtık iş kuyruğu ve GPU işçisi **YOK**. Ekip bu kodu yazabilir. Çalıştırmak bulut hesabı ve bütçe ister (DIŞ BAĞIMLILIK).
+Altyapı: Sunucuda hesaplar, oturumlar, erişim denetimi ve depolama sınırları (sürüm 0.9), takımlar (sürüm 0.10), takıma davetle katılma (sürüm 0.11) ve veritabanının kopyaları (sürüm 0.13) var. Kopyalar videoları içermez. Kiracı sınırı, HTTPS, PostgreSQL, nesne depolama, dağıtık iş kuyruğu ve GPU işçisi **YOK**. Ekip bu kodu yazabilir. Çalıştırmak bulut hesabı ve bütçe ister (DIŞ BAĞIMLILIK).
 
 ## 4. Yapay zekâ bileşenleri
 
@@ -319,6 +319,12 @@ Hesap dilimlerinden B4'ün bilerek sonraki dilimlere bıraktıkları şunlardır
 
 Hesap dilimlerinden B5'in bilerek sonraki dilimlere bıraktıkları şunlardır. Ekip uygulamanın katılma ekranlarını, davet kartını ve Bağlantıyı da Yenile düğmesini B6 ile ekler. Ekip davetin internet adresini (`url` alanı bugün `null` taşır) ve internet adresi başına deneme sınırlarını B6a ile, telefon ağıyla yapılan denemeleri B6b ile, açık maçların uçlarını B6c ile ekler. Ekip maç isteği bağlantılarını ve `storage --top` komutunun takım sütunlarını B7 ile ekler. Sunucu yeni üyelerin sayısında bir kişiyi atlayabilir. Kaptan takım ekranını açınca uygulama bunu sunucuya bildirir. Bu bildirimle aynı saniyede katılan kişi sayıya girmez, çünkü sunucu iki zamanı da saniye duyarlığında tutar.
 
+Sunucunun 0.13.0 sürümüne kadar hiçbir yedeği yoktu ve bu belge bu boşluğu yazmıyordu. Bir disk arızası bütün hesapları, takımları ve maçları götürürdü. Sunucu artık veritabanını operatörün gösterdiği klasöre kopyalar ve `restore` komutu onu geri yükler (ADR-0125). Şu işler açık kaldı:
+
+- **Videolar:** Kopya videoları içermez. Disk bozulursa videolar kaybolur.
+- **Asıl veritabanındaki parçalar:** SQLite bir satırı başka bir sayfaya taşıyınca eski yerinde silinmiş metin kalabilir. Kopyalarda bu metin yoktur. Asıl dosyayı düzenli olarak yeniden yazmak (`VACUUM`) ayrı bir iştir.
+- **Windows, macOS ve USB disk:** Kimse kopyayı bu sistemlerde ve gerçek bir USB diskle denemedi.
+
 Doğrulayıcılar iki adayı reddetti. Önceki rallinin kazananından çıkarılan side-out ve break sayımı, bölümleme bir ralliyi kaçırdığında sonraki bütün rallileri yanlış sınıfa koyar. "Kullanıcı yalnız emin olunmayan ralliyi doğrular" diyen bir tanıtım metni de bugün doğru değildir, çünkü kullanıcı her ralliyi kendisi doğruluyor.
 
 ## 8. Ürün sahibinden beklenenler
@@ -329,6 +335,7 @@ Doğrulayıcılar iki adayı reddetti. Önceki rallinin kazananından çıkarıl
 | Voleybol bilen ikinci bir etiketçi | Gold etiket iki bağımsız etiketçi ister (B0). |
 | Gerçek telefonda bir deneme | Emülatör gerçek salonu, tripodu ve uzun kaydı temsil etmez. |
 | Depo görünürlüğü | Depo herkese açık. Kod kapalı ticari ürün olarak kalacağı için ekip deponun gizli olmasını önerir. Ayarı GitHub'da sen değiştirirsin. |
+| Kopyalar için başka bir diskte bir klasör | Sunucu bu klasör olmadan kopya almaz. Klasörü `VOLLEYSTAT_BACKUP_DIR` ayarıyla gösterirsin (README, Yedek ve geri yükleme). Buluta eşitlenen bir klasör kişilerin bilgisini internete gönderir. |
 | İzin cümlesinin hukuki onayı (ürün sahibi sonraya bıraktı) | Uygulama 14 Kasım kararınla şu cümleyi gösterir: "Bu videoyu yükleme hakkım var. Sahadaki oyuncular çekimi biliyor ve analiz için izin verdi." Hiçbir KVKK uzmanı bu cümleyi okumadı. Cümle kişisel veri konusudur ve son hâlini bir uzman onaylar. |
 
 16 Kasım 2026'da verilen kararlar (ADR-0117): Kod kapalı ticari ürün olarak kalır ve ürün yalnız serbest lisanslı modelleri kullanır. Suluboya logo simge olarak kalır. Kural değerleri 25, 21 ve 15 olarak kalır. Bir video birden çok maç taşıyabilir ve maç bir takım gereken sete ulaşınca biter. Geri bildirim `voleybolveveleybol@gmail.com` adresine gider. Ürün sahibinin GPU'su yok ve analiz yerelde işlemcide çalışır.

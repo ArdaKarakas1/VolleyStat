@@ -546,3 +546,58 @@ Sonuçlar ve sınırlar:
 - Uygulama arka plandayken Android kopyayı durdurabilir. Uygulama kapanırsa kişi kopyayı yeniden başlatır.
 - Uygulamanın yarım dosyayı silebilmesi seçilen yere bağlıdır. Testler bunu vekil bir depolama sağlayıcısıyla dener. Kimse gerçek bir hafıza kartıyla, USB bellekle ya da çevrimiçi bir depolamayla denemedi.
 - Uygulamanın sürümü 0.10.2'dir (sürüm kodu 15). Sunucu değişmedi.
+
+## ADR-0125: Sunucu veritabanını operatörün gösterdiği klasöre kopyalar ve silmeyi kopyalara da uygular
+
+**Tarih:** 29 Aralık 2026 · **Durum:** Kabul edildi
+
+**Bağlam:** Sunucu tek bir bilgisayarda çalışır ve operatör onu her gece kapatır. Sunucunun hiçbir yedeği yoktu. O bilgisayarın diski bozulursa bütün hesaplar, takımlar, maçlar ve raporlar kaybolurdu. Varsayılan depolama klasörü deponun içindedir (`backend/storage`), bu yüzden depoyu silen kişi veritabanını da siler. SQLite son yazmaları ayrı bir günlük dosyasında (`volleystat.sqlite3-wal`) tutar. Yalnız `volleystat.sqlite3` dosyasını elle kopyalayan kişi bu yazmaları kaçırır. Uygulama kişiye şunu söyler: "Sen hesabını silince sunucu hesabın için sakladığı bütün bilgileri siler." Eski bir kopya bu sözü bozar.
+
+Kararlar:
+
+- **Operatör klasörü göstermeden sunucu hiçbir kopya almaz.** Operatör klasörü `VOLLEYSTAT_BACKUP_DIR` ayarıyla ya da `python -m app.admin backup --to <klasör>` komutuyla gösterir. Sunucu bu özellikle ağa hiçbir şey göndermez. Klasör depolama klasörünün içinde olamaz. Sunucu iki klasörü aynı diskte görürse bunu günlüğe yazar.
+- **Kopya tek bir ana aittir ve kimse onu beklemez.** Sunucu SQLite'ın yedekleme işlevini açık bir okuma işlemi içinde çalıştırır. Yazmalar bu sırada günlük dosyasında sürer ve yazma kilidi boş kalır.
+- **Kopyada yalnız canlı satırlar kalır.** Sunucu ilk dosyayı denetler, saklamayacağı satırları siler ve kalanını `VACUUM INTO` ile ikinci bir dosyaya yazar. Bir ölçüm bu adımın gerekli olduğunu gösterdi. SQLite bir satırı başka bir sayfaya taşıyınca eski yerinde metin kalabilir ve `secure_delete` o parçayı temizlemez. Rastgele yazma ve silmeyle yapılan dört denemede ham kopyalarda silinmiş 2, 0, 9 ve 2 metin kaldı. `VACUUM INTO` dosyalarında hiç kalmadı.
+- **Her silme veritabanına yeni bir işaret yazar.** Bir tetikleyici işareti silmeyle aynı işlemde değiştirir (`db.DELETIONS`). Kopyanın adı kopyanın alındığı andaki işareti taşır. İşareti farklı olan kopya bir silmeden öncesine aittir. Bir test her tabloyu tek tek sayar, bu yüzden yeni bir tablo ekleyen kişi o tablonun kararını da verir.
+- **Sunucu silmeden sonra yeni bir kopya alır ve eskilerin hepsini siler.** Sunucu 15 saniyede bir bakar. Sunucu eski kopyaları ancak yeni kopya denetimden geçip diske yazıldıktan sonra siler. Klasör yerinde yoksa sunucu bunu günlüğe bir kez yazar ve `status` komutu eski kopyaların sayısını gösterir. Sunucu her kopyayı veritabanındaki `backup_copies` tablosunda tutar, bu yüzden yeniden başladıktan sonra da borcunu bilir. Klasör geri gelince sunucu işi tamamlar. Sunucu `--to` ile gösterilen klasörleri de silmeden sonra günceller, ama onlara her gün kopya almaz.
+- **Silmeler arasında yedi günün birer kopyası kalır.** Takımlar her hafta oynar. Bir sonraki maça kadar kimsenin fark etmediği bir hatadan önceki kopya bu sayede durur. En yeni kopya 20 saatlik olunca sunucu yenisini alır. Bu yaş takvim saatine göredir, çünkü sunucu her gece kapanır ve kendi çalışma süresiyle saysaydı birkaç akşamda bir kopya alırdı. Süre bir günden kısadır, bu yüzden sunucu dünden biraz erken açılınca da o günün kopyasını alır.
+- **Kopya oturumları, telefon anahtarlarını, tek kullanımlık kodları, davetleri ve katılma denemelerini içermez.** Çıkış yapan ya da şifresini değiştiren kişinin eski oturumu bir geri yüklemeyle yeniden açılmaz. Davet kodlarının anahtarı (`link.key`) hiçbir kopyada yoktur, bu yüzden kaptanlar geri yüklemeden sonra davetlerini zaten yeniler. Dakikalık tarama katılma kayıtlarını siler ve bu satırlar kopyada olmadığı için o silme yeni bir kopya istemez.
+- **Kopya videoları içermez.** Bir hesabın videoları 8 GiB'a, bütün hesapların videoları 40 GiB'a kadar çıkar. Disk bozulursa videolar kaybolur. Komut, sunucunun günlüğü ve README bunu açıkça yazar. Logolar veritabanında durur ve kopyayla birlikte gelir.
+- **Sunucu eksik bir klasörü oluşturmaz.** Takılı olmayan bir diskin klasörü ile yeni bir klasör aynı görünür. Sunucu klasörü oluştursaydı kopyayı sistemin diskine yazardı ve kimse bunu fark etmezdi. Operatör yeni klasörü bir kez kendisi oluşturur. Bazı sistemler takılı olmayan diskin yerinde boş bir klasör bırakır. Sunucunun daha önce kopya yazdığı bir klasör hiçbir kopya göstermiyorsa sunucu oraya yazmaz. Operatör kopyaların kaybolduğunu biliyorsa `backup --forget <klasör>` komutunu çalıştırır.
+- **`restore` yalnız boş bir yere yükler.** Komut içinde bir veritabanı ya da onun günlük dosyası olan klasörü ve çalışan bir sunucunun klasörünü reddeder. Komut önce dosyayı denetler ve daha yeni bir sunucunun kopyasını kabul etmez. Eski bir kopya eski bir depolama klasörü gibi yeni tablolarını alır. Klasörde videolar duruyorsa sunucu onları yeniden kullanır.
+- **`restore` kaydı yeni duruma uydurur.** Herkes yeniden giriş yapar. Dosyası olmayan video kaydını, rallilerini ve raporunu korur ve sunucu o video için `VIDEO_FILE_MISSING` döner. Bu video artık hesabın kotasında yer tutmaz. Yarım yükleme kapanır ve uygulama onu baştan başlatır. Bekleyen analiz kuyrukta kalır ve dosyası yoksa `VIDEO_UNREADABLE` koduyla biter.
+- **`status` operatörün uygulamada göremediğini yazar:** depolama klasörü, sunucu sürümü, çalışan sunucu, boş disk alanı, ffprobe, analizör ayarı, bekleyen ve süren analizler, son başarısız analizlerin kodları, en yeni kopya ve silinen bilgileri hâlâ tutan kopyalar. Komut kişi, takım ve video adı yazmaz. `python -m app` ffprobe'u bulamazsa ya da kopya klasörü ayarı boşsa açılışta birer satırlık uyarı yazar.
+
+Olayların sırası ve her adımdaki bir çökmenin bıraktığı:
+
+| Adım | Sunucu çökerse | Sonraki açılış |
+|---|---|---|
+| 1. Silme, satırları ve yeni işareti tek işlemde yazar. Kişi yanıtını alır. | İşlem bitmediyse hiçbir şey silinmemiştir. Bittiyse eski kopyalar eski işareti taşır. | Sunucu eski kopyaları ilk bakışta bulur. |
+| 2. Sunucu veritabanını klasördeki geçici bir dosyaya kopyalar. | Kopya adı taşımayan yarım bir dosya kalır. | Sunucu yarım dosyayı siler ve 2'den başlar. |
+| 3. Sunucu dosyayı denetler, saklamayacağı satırları siler ve ikinci dosyayı yazıp denetler. | Kopya adı taşımayan iki dosya kalır. | Sunucu ikisini de siler ve 2'den başlar. |
+| 4. Sunucu ikinci dosyayı diske yazdırır, kopyayı tablosuna yazar ve dosyaya adını verir. | Dosyası olmayan bir satır ya da tam bir kopya kalır. | Sunucu tabloyu klasördeki adlara göre düzeltir. |
+| 5. Sunucu eski kopyaları siler: önce dosyayı, sonra satırını. | Eski kopyaların bir bölümü ve satırları kalır. | Sunucu kalanları siler. |
+
+Disk 2 ile 5 arasında çıkarsa sunucu hatayı günlüğe yazar ve 10 dakika sonra yeniden dener.
+
+Reddedilen yollar:
+
+- **Yalnız dosya kopyası:** Çalışan bir sunucuda yarım bir an verir ve günlük dosyasını kaçırır.
+- **Kopyaların içinden silinen kişiyi temizlemek:** Sunucu her kopyayı açıp her silme kuralını yeniden uygulardı. Yarım kalan bir temizlik kopyayı bozardı ve sayfalarda metin kalabilirdi. Yeni bir kopya almak daha kısadır.
+- **Kopyaları şifreleyip silmede anahtarı atmak:** Tek bir kişinin silinmesi yine bütün kopyaları okunmaz yapardı ve operatör ikinci bir anahtarı saklamak zorunda kalırdı.
+- **Silmeyi klasör yerine gelene kadar bekletmek:** Kişinin silme isteği operatörün diskine bağlı olurdu.
+- **Videoları da kopyalamak:** Kişisel videolar 40 GiB'a kadar çıkar ve yedi kopya 280 GiB tutardı. Operatör `media` klasörünü isterse kendisi kopyalar. O zaman silinen videolar o kopyada kalır ve sunucu bunu bilemez.
+- **Çevrimiçi bir depolamaya yedek göndermek:** Bu yol kişilerin bilgisini bilgisayarın dışına çıkarır ve ayrı bir karar ister.
+
+Ölçüm (Linux, 4 işlemci, makinede başka bir derleme de çalışıyordu): 217,7 MB'lık bir veritabanının kopyası on denemede ortanca 1,78 saniye sürdü. Aynı süreçteki bir iş parçacığı 5 milisaniyede bir yazdı. Yazmanın ortanca süresi kopya yokken 1,52 ms, kopya sürerken 1,61 ms oldu. En uzun yazma kopya yokken 44 ms, kopya sürerken 191 ms bekledi. Kopya veritabanını okurken gelen bir silme yanıtını 0,15 saniyede verdi, çünkü silme günlüğü boşaltmak için okumanın bitmesini bekler. Bu bekleme yaklaşık 3 saniyede biter ve sunucu o zaman da yanıtını verir.
+
+Sonuçlar ve sınırlar:
+
+- Sunucu bir dosyayı işletim sisteminin silme çağrısıyla siler. SSD silinen baytları bir süre tutabilir. Buluta eşitlenen bir klasörde sağlayıcı eski sürümleri saklayabilir. Sunucu ikisini de denetleyemez. Buluta eşitlenen bir klasör kişilerin bilgisini bilgisayarın dışına da çıkarır. Operatör bu yüzden kendi diskindeki bir klasörü gösterir.
+- Silmeden sonraki ilk saniyelerde ve klasör yerinde yokken eski kopyalar durur. Kapanan sunucu borcunu sonraki açılışta öder.
+- Geri yüklenen veritabanı kopyanın anına döner. Kopyadan sonra silinen hesap ve maç bu yüzden geri gelebilir. Bu yalnız operatör silmeden önceki bir kopyayı seçince ya da disk silmeyle yeni kopya arasında bozulunca olur. `restore` bunu yazar ve klasörde daha yeni bir kopya varsa adını verir. Kopyadan sonra şifresini değiştiren kişi eski şifresiyle girer.
+- Sunucu geri yüklemeden sonra yalnız gösterilen klasördeki kopyaları tanır. Kaybolan sunucunun `--to` ile yazdığı başka klasörleri operatör kendisi temizler.
+- Asıl veritabanı dosyasında da `secure_delete` kuralının temizlemediği metin parçaları kalabilir. Bu sınır kopyalardan önce de vardı ve bu dilim onu değiştirmez.
+- Sunucu aynı diskin iki bölümünü iki disk sanar.
+- Testler ve elle deneme Linux'ta çalıştı. Kimse kopyayı Windows'ta, macOS'ta ve gerçek bir USB diskle denemedi.
+- Uygulama ve API uçları değişmedi. Sunucunun sürümü 0.13.0'dır.

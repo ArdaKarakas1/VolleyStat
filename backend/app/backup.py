@@ -615,14 +615,17 @@ class Keeper:
             log.exception("The copies in the backup folder %s could not be looked after", folder)
             return
         self._retry.pop(folder, None)
-        if self._said.pop(folder, None) is not None:
-            log.warning("The backup folder %s is in order again. Copies from before a deletion that the server"
-                        " removed: %d.", folder, kept.outdated)
         if daily and not self._seen:
             self._seen = True
+            log.warning("The server copies its database into the backup folder %s. The copies hold no videos and no"
+                        " invites: if the disk of the server fails, the videos are lost, and the captains renew their"
+                        " invites.", folder)
             if same_disk(folder, self._backups.storage):
                 log.warning("The backup folder %s seems to be on the same disk as the storage folder. If that disk"
                             " fails, the copies are lost with it.", folder)
+        if self._said.pop(folder, None) is not None:
+            log.warning("The backup folder %s is in order again. Copies from before a deletion that the server"
+                        " removed: %d.", folder, kept.outdated)
 
     def _say(self, folder: Path, text: str) -> None:
         # The same problem comes back at every pass. The log hears of it once, and again when it changes.

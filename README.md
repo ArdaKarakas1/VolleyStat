@@ -6,7 +6,7 @@ Hedef: Kullanıcı maçı telefonla kaydeder ya da galeriden seçer. Sunucu vide
 
 Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi ayrı bir depodadır (`voleybolveveleybol`) ve bu projeyle kod paylaşmaz.
 
-## Bugünkü durum (uygulama 0.10.2, sunucu 0.11.0)
+## Bugünkü durum (uygulama 0.10.2, sunucu 0.13.0)
 
 | Parça | Durum |
 | --- | --- |
@@ -21,6 +21,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Sabit kamera bulucusu (`ml/`) | Deney. Sürüm 0.1 tek bir maçın geliştiricinin ayarda kullanmadığı iki setindeki 87 rallinin görüntü ve sesle 76'sını, yalnız görüntüyle 60'ını buldu. Uygulamanın kamerası bugün ses kaydetmez. Kimse paketteki 0.3 sürümünü temiz bir testte ölçmedi, bu yüzden o sürümün temiz sayısı yok. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. **Kimse bulucuyu ikinci bir salonda ölçmedi ve sunucu onu kullanmaz.** |
 | Eğitilmiş yapay zekâ modeli | **Yok.** Uygulama bugün kendiliğinden istatistik çıkarmaz. Kullanıcı her rallinin kazananını kendisi seçer. |
 | Hesaplar ve takımlar (uygulama 0.10, sunucu 0.11) | Var, testli: kayıt, giriş, çıkış, görünen ad, şifre değişikliği ve hesap silme. Uygulama giriş yapmamış kişiye yalnız karşılama, başlangıç, giriş ve kayıt ekranlarını gösterir. Telefon her hesabın maçlarını, kadrolarını ve kayıtlarını ayrı klasörde tutar ve oturumu telefonun anahtar deposundaki bir anahtarla şifreler. Sunucu kayıt kodu olmadan da hesap açar. Operatör kodsuz kaydı `VOLLEYSTAT_SIGNUP=link` ayarıyla kapatabilir. Sunucu sağlık, kayıt, giriş ve bağlantıyı okuma dışındaki her uçta oturum ister ve her maçı yalnız sahibi olan hesaba gösterir. Sunucu kayıt koduyla açılan bir hesabın kişisel videolarına 8 GiB, kodsuz açılan bir hesabınkine 4 GiB ve bütün hesaplarınkine 40 GiB ayırır. Sunucu açık kaldığı bir gün boyunca parça almayan yüklemeyi siler. Uygulama bu retleri sunucunun gönderdiği sayılarla yazar. Sunucu bir maçı hesaba göstermezse uygulama maçı silinmiş saymaz ve kişi maçı yalnız telefondan kaldırabilir. Hesabı olan herkes takım kurar ve takımın kaptanı olur. Bir takımda her zaman 6 as yeri ve 0 ile 6 arasında yedek yeri olur. Kaptan takımın adını, maç gününü, logosunu, yedek yeri sayısını ve üyelerin yerini değiştirir, kaptanlığı devreder ve takımı siler. Sunucu takıma davetle katılmayı ve davetle kaydı kabul eder. Uygulama daveti henüz göstermez ve katılma ekranı taşımaz. Ekip bu ekranları sonraki dilimle ekler. Kimse giriş ve takım ekranlarını gerçek telefonda denemedi. |
+| Veritabanının kopyası ve geri yükleme (sunucu 0.13) | Var, testli. Operatör bir klasör gösterince sunucu her gün bir kopya alır. Kopya videoları içermez. Kimse kopyayı Windows'ta, macOS'ta ve gerçek bir USB diskle denemedi (ADR-0125). |
 | HTTPS, bulut | Yok. Sunucu yalnızca geliştirme bilgisayarında çalışır. |
 
 Özellik bazında tam döküm: [docs/GAP_ANALYSIS.md](docs/GAP_ANALYSIS.md). Yapay zekâ planı: [docs/AI_PLAN.md](docs/AI_PLAN.md). Mimari kararlar: [docs/ADR.md](docs/ADR.md).
@@ -48,6 +49,39 @@ Sunucu davet kodlarının özetini bir anahtarla hesaplar. Anahtar depolama klas
 
 `python -m app.admin storage --top` komutu en çok video tutan on hesabı ve sınırlarını listeler. `--top 25` gibi bir sayıyla listeyi uzatabilirsiniz.
 
+#### Yedek ve geri yükleme
+
+Sunucu siz bir klasör gösterene kadar veritabanının kopyasını almaz. O bilgisayarın diski bozulursa bütün hesaplar, takımlar ve maçlar kaybolur. Başka bir diskte bir klasör oluşturun ve sunucuyu bu klasörün tam yoluyla başlatın:
+
+```bash
+VOLLEYSTAT_BACKUP_DIR="/Volumes/Yedek/volleystat" python -m app      # macOS
+$env:VOLLEYSTAT_BACKUP_DIR = "D:\volleystat"; python -m app           # Windows PowerShell
+```
+
+Sunucu her gün bir kopya alır ve son yedi günün birer kopyasını tutar. Sunucu kopya alırken çalışmayı sürdürür. Sunucu klasörü kendisi oluşturmaz, çünkü takılı olmayan bir diskin klasörü de yok görünür. Disk takılı değilse sunucu bunu günlüğe yazar ve disk gelince kopyayı alır.
+
+- **Kopyada olanlar:** Hesaplar, takımlar, logolar, maçlar, ralliler, kararlar ve raporların verisi.
+- **Kopyada olmayanlar:** Videolar, davetler ve davet kodlarının anahtarı (`link.key`). Disk bozulursa videolar kaybolur ve kaptanlar davetlerini yeniler.
+- **Silme:** Bir kişi hesabını ya da maçını silince sunucu yeni bir kopya alır ve eski kopyaların hepsini siler. Klasör o anda yoksa sunucu bunu unutmaz ve klasör gelince tamamlar. Kopyayı başka bir yere elle taşırsanız sunucu o dosyayı silemez.
+- **Klasörün yeri:** Buluta eşitlenen bir klasör göstermeyin. Böyle bir klasör kişilerin bilgisini internete gönderir ve silinen dosyaların eski sürümlerini saklayabilir. SSD de silinen baytları bir süre tutabilir.
+
+```bash
+python -m app.admin status                       # sunucu çalışıyor mu, ne eksik, en yeni kopya kaç saatlik
+python -m app.admin backup                       # ayardaki klasöre hemen bir kopya alır
+python -m app.admin backup --to /yol/klasor      # başka bir klasöre kopya alır
+python -m app.admin backup --forget /yol/klasor  # kaybolan bir diskteki kopyaları izlemeyi bırakır
+```
+
+Sunucunun diski bozulduysa sunucuyu yeni bilgisayara kurun ve ilk açılıştan önce veritabanını geri yükleyin:
+
+```bash
+python -m app.admin restore --from /yol/klasor/volleystat-<tarih>-<kimlik>-<işaret>.sqlite3
+```
+
+Komut veritabanını sunucunun depolama klasörüne yükler: `VOLLEYSTAT_STORAGE` klasörüne, ayar boşsa `backend/storage` klasörüne. Komut önce dosyayı denetler ve içinde veritabanı olan bir klasöre dokunmaz. Komut sonunda neyin eksik olduğunu yazar. Herkes yeniden giriş yapar. Videosu kaybolan maçın rallileri ve raporu kalır. Yalnız veritabanı bozulduysa `volleystat.sqlite3` ile başlayan dosyaları depolama klasöründen başka bir yere taşıyın ve aynı komutu çalıştırın. Sunucu `media` klasöründeki videoları yeniden kullanır.
+
+#### Disk sınırı ve eski maçlar
+
 Sunucu yeni bir yüklemenin boyutunu ve bitmemiş yüklemelerin henüz gelmeyen baytlarını diskteki boş yerden düşer. Kalan yer 20 GiB'ın altına inecekse sunucu yüklemeyi `507 STORAGE_FULL` ile reddeder. Bir parça boş yeri bu sınırın yarısının altına indirecekse sunucu o parçayı yazmaz. Diskiniz küçükse sınırı GiB olarak değiştirin: `VOLLEYSTAT_DISK_FLOOR_GIB=5 python -m app`.
 
 Sunucuyu 0.8'den 0.9'a yükselttiyseniz önceki maçların hiçbiri bir hesaba bağlı değildir. Uygulama 0.8'in giriş yapmış bir hesapla yüklediği maçlar da buna dahildir. Uygulama bu maçlara erişemez. Uygulama 0.9 böyle bir maçın ekranında hesabın maça erişimi olmadığını yazar ve kişiye maçı yalnız telefondan kaldırmayı önerir. Kişi hesabını silince sunucu bu maçları silmez. Uygulamanın hesap silme ekranı bunu yazar ve kişiye maçın takım adlarını ve tarihini not almasını söyler. Önce `python -m app.admin legacy --list` ile maçları listeleyin. Liste her maçın kimliğini, tarihlerini ve takım adlarını gösterir. Sunucu 0.8 hangi hesabın hangi maçı yüklediğini kaydetmiyordu, bu yüzden maçın kime ait olduğunu takım adlarından ve tarihten siz bulursunuz. Sonra her maçı `python -m app.admin legacy --assign <kullanıcı adı> --match <maç kimliği>` ile o kişinin hesabına bağlayın ya da `python -m app.admin legacy --delete --match <maç kimliği>` ile silin. Sunucuda tek hesap varsa `python -m app.admin legacy --assign <kullanıcı adı> --all` bütün maçları o hesaba bağlar. Birden çok hesap varsa komut `--all` ile hiçbir şeyi değiştirmez. `legacy --delete` komutu `--match` olmadan hiçbir hesaba bağlı olmayan bütün maçları siler.
@@ -70,7 +104,7 @@ ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 5 -c:v libx264 -pix_fmt yuv
 
 1. `android/` klasörünü Android Studio ile açın (JDK 17, Android SDK 36).
 2. Arka ucu `python -m app --analyzer demo` komutuyla başlatın. Emülatör bu sunucuya `10.0.2.2:8000` adresinden ulaşır. USB ile bağlı telefon için önce `adb reverse tcp:8000 tcp:8000` komutunu çalıştırın ve giriş ya da kayıt ekranının altındaki "USB ile bağlı telefon" seçeneğini seçin.
-3. Uygulama 0.10 açılışta bir hesap ister ve sunucunun 0.10 ve 0.11 sürümleriyle çalışır. Takım uçları 0.10 sürümüyle geldi ve uygulamanın hesap silme ve gizlilik metinleri daha eski bir sunucu için doğru değildir. Sunucu kayıt kodu olmadan da hesap açar. Kayıt koduyla açılan hesap kişisel videoları için 4 GiB yerine 8 GiB alır. Bu hesap için `python -m app.admin signup-code` komutuyla bir kayıt kodu çıkarın, kayıt ekranında Kayıt Kodum Var düğmesine dokunun ve kodu "Kayıt kodu" alanına yazın.
+3. Uygulama 0.10 açılışta bir hesap ister ve sunucunun 0.10 sürümüyle ve sonraki sürümleriyle çalışır. Takım uçları 0.10 sürümüyle geldi ve uygulamanın hesap silme ve gizlilik metinleri daha eski bir sunucu için doğru değildir. Sunucu kayıt kodu olmadan da hesap açar. Kayıt koduyla açılan hesap kişisel videoları için 4 GiB yerine 8 GiB alır. Bu hesap için `python -m app.admin signup-code` komutuyla bir kayıt kodu çıkarın, kayıt ekranında Kayıt Kodum Var düğmesine dokunun ve kodu "Kayıt kodu" alanına yazın.
 4. `app` modülünün **debug** sürümünü çalıştırın. Release sürümünde sunucu adresi bilerek boştur. Bu yüzden kişi release sürümünde hesap açamaz, giriş yapamaz ve başlangıç ekranını geçemez. Ekip sunucuyu internete açan dilimde release sürümüne bir sunucu adresi verene kadar bu sınır sürer. Uygulama 0.7'nin release sürümü maçları, kadroları ve kamera kayıtlarını telefonda hesapsız tutuyordu. Bu veri telefonda kalır, ama kişi 0.8'den beri release sürümünde veriye uygulamadan ulaşamaz.
 
 Demo analizörle gördüğünüz ralli aralıkları uydurmadır. Uygulama bu veriyi her ekranda DEMO etiketiyle gösterir.
