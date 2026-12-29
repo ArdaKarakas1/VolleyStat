@@ -102,7 +102,7 @@ class JourneyTest {
     @Test fun tabsOpenTheirScreens() {
         passWelcome()
         tap(R.string.nav_teams)
-        // Slice B4: the tab lists the server's teams, which arrive from GET /teams off the main thread (plan C4).
+        // Slice B4: the tab lists the server's teams, which arrive from GET /teams off the main thread.
         waitFor(text(R.string.teams_empty_title))
         app.onNodeWithText(text(R.string.teams_empty_title)).assertIsDisplayed()
         app.onNode(hasClickAction() and hasText(text(R.string.action_create_team))).assertIsDisplayed()

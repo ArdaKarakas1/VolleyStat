@@ -1,18 +1,22 @@
 """The seats of a team: 6 starter seats always, 0 to 6 substitute seats, and the captain's moves (docs/API_V1.md,
-section 10, Takımlar; design v5.1 sections 2.3, 4.1, 4.3 and 8.2).
+section 10, Takımlar).
 
-B4 has no join and no queue, so the engine checks the holders only (plan U33). Members are seeded straight into
-SQLite (tests.helpers.seed_member). Every name below is made up by the tests.
+The captain's route also asks the join engine who decides on a seat right now. The rules of the queue have tests of
+their own (test_join_state_machine.py). Members are seeded straight into SQLite (tests.helpers.seed_member). Every
+name below is made up by the tests.
 """
 import sqlite3
+import time
 import uuid
 from contextlib import closing
 
 import pytest
 
-from app import accounts
-from app.db import new_id
-from tests.helpers import as_account, create_team, rows, seed_member, user_id_of
+from app import accounts, links
+from app.db import connector, new_id
+from app.jointypes import JoinSettings, Moment
+from app.seats import claim
+from tests.helpers import as_account, create_team, join_rows, rows, seed_member, session_for, user_id_of
 from tests.test_access import refused_as, snapshot
 from tests.test_api import create_match
 
@@ -39,6 +43,16 @@ def insert(storage, statement, *parameters):
     with closing(sqlite3.connect(storage / "volleystat.sqlite3")) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute(statement, parameters)
+
+
+def claim_seat(storage, pool_id, username, ago=0.0):
+    """The account claimed a seat of the pool through its live link `ago` seconds ago, and has not decided yet."""
+    session_for(storage, username)
+    with connector(storage / "volleystat.sqlite3")(write=True) as db:
+        pool = db.execute("SELECT * FROM seat_pools WHERE id=?", (pool_id,)).fetchone()
+        moment = Moment(time.time() - ago, JoinSettings())
+        claim(db, pool, links.live_of_pool(db, pool_id), user_id_of(storage, username), "telefon", moment.now, moment)
+    return join_rows(storage, pool_id)[-1]
 
 
 def insert_pool(storage, kind, starters, substitutes, team_id=None, match_id=None):
@@ -104,7 +118,7 @@ def test_the_schema_refuses_another_starter_count(client, storage):
     for starters in (6, 13):
         with pytest.raises(sqlite3.IntegrityError):
             insert_pool(storage, "OPEN_MATCH", starters, 2, match_id=match_id)
-    # The counts the design fixes pass: 6 for a team and 12 for an open match.
+    # The one count of each kind passes: 6 for a team and 12 for an open match.
     insert_pool(storage, "TEAM", 6, 2, team_id=insert_team(storage))
     insert_pool(storage, "OPEN_MATCH", 12, 2, match_id=match_id)
 
@@ -118,7 +132,7 @@ def test_the_schema_refuses_a_negative_substitute_count(client, storage):
 
 
 def test_the_schema_takes_a_substitute_count_above_the_route_bound(client, storage):
-    # The bound of 6 lives in the code, so a later owner decision on it needs no rebuild of seat_pools (S9).
+    # The bound of 6 lives in the code, so a later owner decision on it needs no rebuild of seat_pools.
     insert_pool(storage, "TEAM", 6, 7, team_id=insert_team(storage))
     team = create_team(client, name="Kuzey Spor")
     insert(storage, "UPDATE seat_pools SET substitute_seats=12 WHERE id=?", team["poolId"])
@@ -240,6 +254,28 @@ def test_lowering_the_substitute_count_below_its_holders_answers_seats_below_hol
         "seats": 2, "taken": 2, "left": 0, "deciding": 0}
 
 
+def test_a_seat_somebody_decides_on_can_not_be_taken_away(client, storage):
+    team, _starting, waiting = team_with(client, storage, starters=5, substitutes=1, substitute_seats=3)
+    assert claim_seat(storage, team["poolId"], "test.karar")["seat"] == "SUBSTITUTE"
+    before = snapshot(storage)
+    error = refused_as(seats_of(client, team["id"], 1), 409, "SEATS_IN_USE")
+    assert error["details"] == {"seat": "SUBSTITUTE", "holders": 1, "deciding": 1, "seats": 1}
+    # Fewer seats than holders stays the other refusal.
+    error = refused_as(seats_of(client, team["id"], 0), 409, "SEATS_BELOW_HOLDERS")
+    assert error["details"] == {"seat": "SUBSTITUTE", "holders": 1, "seats": 0}
+    assert snapshot(storage) == before
+    assert seats_of(client, team["id"], 2).json()["seats"]["substitute"]["seats"] == 2
+    assert [row["state"] for row in join_rows(storage, team["poolId"])] == ["HOLDING"]
+
+
+def test_a_decision_whose_time_is_over_no_longer_keeps_the_seat(client, storage):
+    team, _starting, _waiting = team_with(client, storage, starters=5, substitutes=1)
+    claim_seat(storage, team["poolId"], "test.karar", ago=60.0)
+    assert seats_of(client, team["id"], 1).status_code == 200
+    [attempt] = join_rows(storage, team["poolId"])
+    assert (attempt["state"], attempt["reason"]) == ("EXPIRED", "NO_DECISION")
+
+
 def test_a_move_of_someone_who_is_not_a_member_answers_not_a_team_member(client, storage, stranger):
     team, starting, _waiting = team_with(client, storage, starters=1)
     other = create_team(stranger, name="Güney Spor")
@@ -306,7 +342,9 @@ def test_a_seat_change_writes_only_the_seats_and_the_count(client, storage):
     # The other team keeps its seats and its count: the move and the count write this team's rows only.
     assert holders(storage, other["id"]) == {other["members"][0]["userId"]: "STARTER", starting[0]: "STARTER",
                                              waiting[0]: "SUBSTITUTE"}
-    assert after["seat_pools"] == [{**row, "substitute_seats": 5 if row["team_id"] == team["id"] else 2}
+    # A change moves the version of its pool by one: with it the server publishes the new numbers.
+    changed = {"substitute_seats": 5, "queue_version": 1}
+    assert after["seat_pools"] == [{**row, **(changed if row["team_id"] == team["id"] else {})}
                                    for row in before["seat_pools"]]
     for table in ("teams", "users", "matches"):
         assert after[table] == before[table], table

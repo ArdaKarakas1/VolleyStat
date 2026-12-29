@@ -165,7 +165,7 @@ class AccountE2eTest {
     }
 
     /**
-     * The third review's A1 against the real server. A stand-in between the app and the server passes
+     * A lost answer against the real server. A stand-in between the app and the server passes
      * every request on and drops the first answer of the registration and of the login after the
      * server acted on them. The registration opens the account and its answer is lost. The repeat
      * meets the taken username, and the login that looks for the account loses its answer too. That

@@ -98,11 +98,11 @@
     <string name="roster_delete_title">Bu takımı sileyim mi?</string>
     <string name="roster_delete_body">Uygulama %1$s takımını ve kadrosunu bu telefondan siler. Eski maçlar listede kalır.</string>
 
-    <!-- The server's teams (slice B4; design 2.12 F, 10.1 and 10.7; plan P6). The texts from the design are verbatim: team_new_seats_body,
+    <!-- The server's teams (slice B4). The wording of these texts was settled before the screens: team_new_seats_body,
          team_new_my_seat with seat_starter and seat_substitute, team_limit_captain, team_wait_create, seats_title, team_seats_body (its
-         first three sentences, plan U5), lineup_body, seats_invalid, seats_invalid_captain, seats_below_starter, seats_below_substitute,
+         first three sentences), lineup_body, seats_invalid, seats_invalid_captain, seats_below_starter, seats_below_substitute,
          seats_raise_or_swap_hint, seats_swap_hint, team_starter_free_hint, team_recent_joins, team_starters, team_substitutes and
-         action_create_team. The others are new proposals of the plan (U7). The numbers 6, 2 and 0 to 6 are the server's (TeamRules). -->
+         action_create_team. The others came with the screens. The numbers 6, 2 and 0 to 6 are the server's (TeamRules). -->
     <string name="action_create_team">Takım Kur</string>
     <string name="action_save">Kaydet</string>
     <string name="teams_loading">Uygulama takımları alıyor</string>
@@ -128,7 +128,7 @@
     <string name="team_new_my_seat">Senin yerin</string>
     <string name="seat_starter">As</string>
     <string name="seat_substitute">Yedek</string>
-    <!-- 422 NAME_INVALID. %1$d and %2$d are TeamRules.NAME_MIN and NAME_MAX, the bounds the server checks (plan U9, D6). The server
+    <!-- 422 NAME_INVALID. %1$d and %2$d are TeamRules.NAME_MIN and NAME_MAX, the bounds the server checks. The server
          takes any other character, so the text names no character class as the only allowed one. -->
     <string name="team_name_invalid">Takım adı %1$d ile %2$d karakter arasında olmalı, en az bir harf ya da rakam içermeli ve satır sonu, sekme ya da görünmez bir karakter içermemeli.</string>
     <!-- 409 TEAM_LIMIT_REACHED on Takım Kur. %1$d is details.limit. -->
@@ -149,18 +149,18 @@
     <string name="team_seats_body">Bir takımda her zaman 6 as yeri olur. Yedek yeri sayısını 0 ile 6 arasında seçebilirsin. Bu sayılar senin yerini de içerir.</string>
     <string name="lineup_body">Bir oyuncuyu as ya da yedek yapabilirsin. %1$s düğmesine dokununca sunucu yeni dağılımı yer sayılarıyla birlikte kontrol eder.</string>
     <!-- 422 SEATS_INVALID by details.reason; 409 SEATS_BELOW_HOLDERS by details.seat (%1$d holders after the change, %2$d seats). A hint
-         follows a substitute refusal of a call that moved a starter down: raise or swap while details.holders fits 6, else swap (S8). -->
+         follows a substitute refusal of a call that moved a starter down: raise or swap while details.holders fits 6, else swap. -->
     <string name="seats_invalid">Bir takımda yedek yeri sayısı 0 ile 6 arasında olur.</string>
     <string name="seats_invalid_captain">Yedek yeri yokken sen yedek olamazsın. Yedek yeri sayısını artırabilir ya da as yerini seçebilirsin.</string>
     <string name="seats_below_starter">Bu değişiklikle takımda %1$d as oyuncu olur ama yalnız %2$d as yeri var. Bir yedeği as yapmak için bir as oyuncuyu da yedek yapıp birlikte kaydedebilirsin.</string>
     <string name="seats_below_substitute">Bu değişiklikle takımda %1$d yedek oyuncu olur ama yalnız %2$d yedek yeri var. Yedek yeri sayısı yedek oyuncu sayısından az olamaz.</string>
     <string name="seats_raise_or_swap_hint">Bir as oyuncuyu yedek yapmak için yedek yeri sayısını artırabilir ya da bir yedeği as yapıp birlikte kaydedebilirsin.</string>
     <string name="seats_swap_hint">Bir as oyuncuyu yedek yapmak için bir yedeği as yapıp birlikte kaydedebilirsin.</string>
-    <!-- Slice B4, plan P7: the team settings and the logo, member management and Çıkarılanlar (design 2.12 E and F, 4.2, 4.3, 10.1).
-         Verbatim from the design: transfer_captain_limit, blocked_title, action_unblock, jersey_title, jersey_taken, action_not_now (2.12 E's
-         button), action_leave_team, action_transfer_captain. Shortened from the design (plan §11.2, each a subset of its sentences, word for
-         word): member_remove_body_no_invite (sentences 1 and 4 of member_remove_body: no invite exists before slice B5, U4) and
-         team_jersey_body (sentence 1 of jersey_body: match rosters come with B8, U6). The others are new proposals of the plan (U7). -->
+    <!-- Slice B4: the team settings and the logo, member management and Çıkarılanlar.
+         The wording of these texts was settled before the screens: transfer_captain_limit, blocked_title, action_unblock, jersey_title,
+         jersey_taken, action_not_now, action_leave_team, action_transfer_captain. Two are shorter than the settled text, because this app
+         version lacks what the rest speaks of: member_remove_body_no_invite (no screen shows an invite) and team_jersey_body (match
+         rosters come with B8). The others came with the screens. -->
     <string name="action_team_settings">Takım Ayarları</string>
     <string name="field_logo">Logo</string>
     <string name="action_pick_logo">Logo Seç</string>
@@ -187,14 +187,14 @@
     <string name="member_remove_body_no_invite">Bir üyeyi çıkarınca sunucu bu hesabın takıma yeniden katılmasını engeller. Engeli Çıkarılanlar listesinden kaldırabilirsin.</string>
     <string name="action_transfer_captain">Kaptanlığı Devret</string>
     <string name="transfer_title">Kaptanlığı devretmek istiyor musun?</string>
-    <!-- %1$s is the member's display name. The server moves no seat with the captaincy (design 4.3). -->
+    <!-- %1$s is the member's display name. The server moves no seat with the captaincy. -->
     <string name="transfer_body">%1$s takımın kaptanı olur ve sen takımda üye olarak kalırsın. Sunucu kimsenin as ya da yedek yerini değiştirmez.</string>
     <!-- 409 TEAM_LIMIT_REACHED (CAPTAIN) on Kaptanlığı Devret. %1$s is the member's display name, %2$d is details.limit. -->
     <string name="transfer_captain_limit">%1$s şu an en az %2$d takımın kaptanı. Sunucu bir kişiye en çok %2$d takımın kaptanlığını verir.</string>
     <string name="action_leave_team">Takımdan Ayrıl</string>
     <string name="team_leave_title">Takımdan ayrılmak istiyor musun?</string>
     <string name="team_leave_body">Sunucu bu takımdaki üyeliğini, yerini ve forma numaranı siler. Sunucu kendi isteğiyle ayrılan üyeyi engellemez.</string>
-    <!-- 409 CAPTAIN_MUST_TRANSFER. The app shows no Takımdan Ayrıl to a captain (plan U8), so this answer is defensive. -->
+    <!-- 409 CAPTAIN_MUST_TRANSFER. The app shows no Takımdan Ayrıl to a captain, so this answer is defensive. -->
     <string name="team_must_transfer">Sunucu takımda başka üyeler varken kaptanın takımdan ayrılmasını kabul etmez. Önce kaptanlığı başka bir üyeye devredebilirsin.</string>
     <string name="action_delete_team">Takımı Sil</string>
     <string name="team_delete_title">Takımı silmek istiyor musun?</string>
@@ -365,7 +365,7 @@
     <!-- Slice B3: the server's limits, worded with the numbers the server sent (docs/API_V1.md, Depolama sınırları). -->
     <string name="upload_quota_personal">Sunucu bu hesabın kişisel maç videolarına %1$s yer ayırdı. Sunucu bu hesaba en çok %2$s yer ayırır. Yeni video için önce eski bir maçı silebilirsin.</string>
     <string name="upload_quota_server">Sunucu bütün hesapların kişisel maç videolarına en çok %1$s yer ayırır. Bu video kalan yere sığmadı. Video telefonunda kalır. Yüklemeyi sonra yeniden deneyebilirsin.</string>
-    <!-- Slice B4 (design 10.8): 409 QUOTA_EXCEEDED, scope PERSONAL, reason UNFINISHED_UPLOAD. Every account opened without an operator code meets it. -->
+    <!-- Slice B4: 409 QUOTA_EXCEEDED, scope PERSONAL, reason UNFINISHED_UPLOAD. Every account opened without an operator code meets it. -->
     <string name="upload_one_unfinished">Bu hesabın bitmemiş bir kişisel video yüklemesi var. Sunucu bu hesaptan aynı anda tek bir bitmemiş kişisel yükleme kabul eder. O yükleme bitince ya da sunucu onu silince bu videoyu yeniden gönderebilirsin. Sunucu bir gün boyunca parça almayan yüklemeyi siler.</string>
     <string name="upload_storage_full">Bu videonun yüklemesi ve varsa süren öteki yüklemeler bitince sunucunun diskindeki boş yer %1$s sınırının altına inerdi. Sunucu bu yüzden yüklemeyi durdurdu. Video telefonunda kalır. Yüklemeyi sonra yeniden deneyebilirsin.</string>
     <string name="upload_error_checksum">Sunucuya ulaşan dosya telefondaki dosyayla iki kez uyuşmadı.</string>
@@ -377,7 +377,7 @@
     <string name="cancel_title">Yüklemeyi iptal edeyim mi?</string>
     <string name="cancel_body">Sunucu aldığı kısmı ve maç bilgilerini siler. Uygulama bu maçı listeden kaldırır. Video telefonunda kalır.</string>
     <string name="cancel_confirm">İptal Et</string>
-    <!-- Slice B3: a match the server does not show to this account (403 NOT_A_MEMBER, design 10.7). -->
+    <!-- Slice B3: a match the server does not show to this account (403 NOT_A_MEMBER). -->
     <string name="match_no_access_title">Bu hesabın bu maça erişimi yok</string>
     <string name="match_no_access">Sunucu bu maçı bu hesaba göstermiyor. Sunucunun eski sürümleri maçları hiçbir hesaba bağlamıyordu. Uygulama bu maçı o sürümlerden birine yüklediyse Voleybol Ve Veleybol maçı hesabına bağlayabilir. Maçı telefondan da kaldırabilirsin.</string>
     <string name="action_remove_from_phone">Telefondan Kaldır</string>
@@ -478,7 +478,7 @@
     <string name="rallies_loading">Uygulama ralli listesini alıyor</string>
     <string name="rallies_load_failed">Uygulama ralli listesini sunucudan alamadı.</string>
     <!-- A 2xx the app can not read as a rally list: an older server sends it, but so may something else at that address (an empty
-         2xx, another service's JSON), so the text does not name the server as its sender (eighth checker, S2). The same for the report. -->
+         2xx, another service's JSON), so the text does not name the server as its sender. The same for the report. -->
     <string name="rallies_outdated_server">Uygulama isteğe gelen yanıtı ralli listesi olarak okuyamadı. Sunucunun güncel sürümle çalıştığını denetle.</string>
     <string name="rallies_help">Bir ralliyi düzeltmek için o ralliye dokun. Kaçan bir ralliyi eklemek için iki ralli arasındaki boşluğa dokun.</string>
     <string name="rallies_count">Listede %1$d ralli var.</string>
@@ -634,15 +634,15 @@
     <string name="privacy_server">Uygulama videoyu, maç bilgilerini, takım bilgilerini, takım logosunu ve hesap bilgilerini yalnızca geliştirme bilgisayarındaki yerel sunucuya gönderir.</string>
     <string name="privacy_picker">Uygulama yalnızca senin seçtiğin videoyu ve logo için seçtiğin resmi okur ve depolama izni istemez.</string>
     <string name="privacy_training">Uygulama videoyu model eğitimi için göndermez.</string>
-    <!-- What the users, sessions and login_devices tables of the server hold (review finding T1). -->
+    <!-- What the users, sessions and login_devices tables of the server hold. -->
     <string name="privacy_accounts">Sunucu hesabın için kullanıcı adını, görünen adını ve şifrenin özetini saklar. Sunucu hesabın ne zaman ve nasıl açıldığını ve şifrenin son değiştiği zamanı da kaydeder. Her oturum ve giriş yaptığın her telefon için sunucu bir anahtar özetini ve kullanım zamanlarını saklar. Uygulama e-posta adresini ve telefon numaranı sormaz.</string>
     <!-- B3: the server shows a match only to its owner. A match stored before server 0.9 (LEGACY) belongs to no account,
-         and only the operator binds it to one or deletes it (review finding F1). -->
+         and only the operator binds it to one or deletes it. -->
     <string name="privacy_matches">Sunucu hesabına bağladığı maçları ve videolarını yalnız bu hesapla giriş yapan kişiye gösterir. Sunucunun eski sürümleri maçları hiçbir hesaba bağlamıyordu. Voleybol Ve Veleybol bu maçlardan birini bir hesaba bağlayana kadar sunucu o maçı hiçbir hesaba göstermez. Sunucunun çalıştığı bilgisayarı kullanan kişi sunucunun dosyalarındaki videoları yine de açabilir. Oyuncuların izin vermediği videoları ve telifli yayınları yükleme.</string>
     <string name="privacy_phone_accounts">Uygulama bu telefonda her hesabın maçlarını, kadrolarını ve kamera kayıtlarını ayrı tutar. Bu telefonda başka bir hesapla giriş yapan kişi uygulamada senin maçlarını görmez.</string>
     <string name="privacy_session">Uygulama şifreni telefona yazmaz ve oturum bilgisini telefonun anahtar deposundaki bir anahtarla şifreleyip saklar.</string>
     <string name="privacy_retention">Sunucu hesabını, takımlarını ve maçlarını sen silene kadar saklar. Sunucu hesabına bağladığı maçların videolarını ve bilgilerini sen maçı ya da hesabını silene kadar saklar. Sunucu hiçbir hesaba bağlı olmayan maçları Voleybol Ve Veleybol silene ya da bir hesaba bağlayana kadar saklar. Sen hesabını silince sunucu bu maçları silmez. Sunucunun açık kaldığı bir gün boyunca yükleme sürmezse sunucu yarım kalan videonun aldığı kısmını siler.</string>
-    <!-- Slice B4 (plan §11.3, U25): the part of the design's privacy_teammates that holds in B4; reports and statistics come with B7 to B9. -->
+    <!-- Slice B4: what teammates see of a person today. Reports and statistics come with B7 to B9 and add to it. -->
     <string name="privacy_teams">Takım arkadaşların görünen adını, forma numaranı, kaptan olup olmadığını, as ya da yedek olduğunu ve takıma ne zaman katıldığını görür. Kaptan seni takımdan çıkarırsa engeli kaldırana kadar görünen adını Çıkarılanlar listesinde görür.</string>
     <string name="privacy_delete">Sen maçı silince sunucu o maçın videosunu, analiz sonuçlarını, verdiğin kararları, yaptığın düzeltmeleri ve maç bilgilerini siler. Telefonundaki video dosyası kalır. Sen hesabını silince sunucu hesabın için sakladığı bütün bilgileri siler.</string>
     <string name="privacy_faces">Uygulama ve sunucu yüz tanımaz. Rapor bir sayıyı oyuncuya yalnızca sen forma numarasını seçince yazar.</string>
@@ -717,10 +717,10 @@
     <!-- %1$s: the whole rule the server has now, as the rule card writes it (rule_detail). The user checks the choice against it. -->
     <string name="rule_stale">Sunucudaki kural değişmiş. Sunucu şimdi \"%1$s\" kuralıyla sayıyor. Seçimini denetle ve yeniden kaydet.</string>
 
-    <!-- Accounts (slice B2; design 3, 10.1, 10.7 and 10.8; docs/API_V1.md section 10). A text says that someone
-         is signed in, registered, renamed or logged out only after the server confirmed it. Texts of design 10.8
-         and 2.12 that speak of teams, invites or open matches are adapted: this app version has none of them. -->
-    <!-- Slice B4 (design v5.1, D4 and F3): the start screen follows health's accounts.signup. start_body after health said
+    <!-- Accounts (slice B2; docs/API_V1.md section 10). A text says that someone is signed in, registered, renamed
+         or logged out only after the server confirmed it. No text speaks of an invite or an open match: no screen
+         of this app version shows one. -->
+    <!-- Slice B4: the start screen follows health's accounts.signup. start_body after health said
          OPEN, start_body_link after LINK, start_body_any while health is unread: a text that holds under only one mode
          shows only after health named it. %1$s of start_body_any is the label of Hesap Oluştur. -->
     <string name="start_body">Uygulamayı kullanmak için bir hesabın olmalı. Hesabın yoksa yeni bir hesap oluşturabilirsin. Hesabın varsa giriş yapabilirsin.</string>
@@ -743,15 +743,15 @@
     <string name="password_show">Şifreyi göster</string>
     <string name="password_hide">Şifreyi gizle</string>
     <string name="account_waiting">Uygulama sunucunun yanıtını bekliyor.</string>
-    <!-- 503 SERVER_BUSY while the app waits out the server's Retry-After (at most 10 s) before its next try (design 2.12, R10).
-         The design's text is adapted: the app knows only what the server answered. -->
+    <!-- 503 SERVER_BUSY while the app waits out the server's Retry-After (at most 10 s) before its next try.
+         The text says no more than that answer, because the app knows no more. -->
     <string name="server_busy">Sunucu çok sayıda istek işlediğini bildirdi. Uygulama birkaç saniye sonra yeniden dener.</string>
     <!-- 401 AUTH_REQUIRED. The app keeps an upload's place, and the user resumes it after the next login. -->
     <string name="session_ended">Sunucu oturumunu kapattı. Yeniden giriş yapınca yarım kalan bir yüklemeyi sürdürebilirsin. Sunucunun açık kaldığı bir gün boyunca yükleme sürmezse sunucu aldığı kısmı siler ve yükleme baştan başlar.</string>
     <string name="account_deleted">Sunucu hesabını sildi. Uygulama bu telefondaki maç kayıtlarını, kadroları ve kamerayla çektiğin videoları da sildi.</string>
     <!-- A deletion got no answer, a 5xx or an answer the app can not read (or the process ended while it was on its way), and the
          session then left the phone without a sign that the account is still there. The text holds in each of these states, so it
-         does not say that no answer came (fifth check, P2). %1$s is the username, %2$s the label of action_delete_from_phone. -->
+         does not say that no answer came. %1$s is the username, %2$s the label of action_delete_from_phone. -->
     <string name="deletion_unconfirmed">Uygulama sunucunun %1$s hesabını silip silmediğini bilmiyor. Sunucu hesabı silmediyse giriş yapınca maçlarını yeniden görürsün. Sunucu hesabı sildiyse bu telefondaki verilerini %2$s düğmesiyle silebilirsin.</string>
     <!-- The same offer when the phone can no longer read the username (a new keystore key, a damaged deletions.bin).
          %1$s is the label of action_delete_from_phone. -->
@@ -775,14 +775,14 @@
     <string name="register_password_hint">Şifre en az 10 karakter olmalı ve kullanıcı adını içermemeli. Sunucu çok yaygın şifreleri kabul etmez.</string>
     <string name="register_code_hint">Kayıt kodunu Voleybol Ve Veleybol verir. Kodu büyük ya da küçük harfle, tireli ya da tiresiz yazabilirsin.</string>
     <!-- Slice B4: under OPEN and while health is unread the code field hides behind this text button. register_code_empty_ok
-         and privacy_signup_open show only after health said OPEN (F3 of the v5.1 checker). -->
+         and privacy_signup_open show only after health said OPEN. -->
     <string name="action_have_signup_code">Kayıt Kodum Var</string>
     <string name="register_code_empty_ok">Kodun yoksa bu alanı boş bırakabilirsin.</string>
     <string name="privacy_signup_open">Sunucu kayıt kodu olmayan kişinin de hesap açmasına izin verir ve hesap açan kişinin kim olduğunu denetlemez.</string>
     <string name="username_invalid">Kullanıcı adı 3 ile 30 karakter arasında olmalı, bir harfle başlamalı ve yalnız a-z harfleri, rakam, nokta ve alt çizgi taşımalı.</string>
-    <!-- The server's whole rule (API_V1 section 10): ".." meets length and characters and is refused for want of a letter or digit (T3). -->
+    <!-- The server's whole rule (API_V1 section 10): ".." meets length and characters and is refused for want of a letter or digit. -->
     <string name="display_name_invalid">Görünen ad 2 ile 40 karakter arasında olmalı ve en az bir harf ya da rakam içermeli. Görünen ad harf ve rakamın yanında yalnız boşluk, nokta, kesme işareti ve kısa çizgi taşıyabilir.</string>
-    <!-- 403 SIGNUP_CLOSED. Invite links come with a later slice, so this app can open an account with a code only. -->
+    <!-- 403 SIGNUP_CLOSED. No screen takes an invite yet, so a person opens an account here with a code only. -->
     <string name="register_gate">Sunucu şimdilik yalnızca kayıt koduyla hesap açar. Kayıt kodunu Voleybol Ve Veleybol verir. Kodu kayıt kodu alanına yazıp yeniden deneyebilirsin.</string>
     <string name="register_code_invalid">Sunucu bu kayıt kodunu kabul etmedi. Kodu kontrol edebilir ya da Voleybol Ve Veleybol\'dan yeni bir kod isteyebilirsin.</string>
     <!-- 403 SIGNUP_CODE_INVALID after health said OPEN (slice B4): a registration without a code opens an account there. -->
@@ -803,7 +803,7 @@
     <string name="password_too_short">Şifre en az 10 karakter olmalı. Sunucu daha kısa bir şifreyi kabul etmez.</string>
     <string name="password_too_long">Şifre en çok 128 karakter olmalı. Sunucu daha uzun bir şifreyi kabul etmez.</string>
     <string name="password_contains_username">Şifre kullanıcı adını içeriyor. Sunucu kullanıcı adını içeren bir şifreyi kabul etmez. Başka bir şifre seçebilirsin.</string>
-    <!-- The server counts after folding case and dropping marks, so "AaBbAaBbAaBb" is refused: the text says what the server counted (T2). -->
+    <!-- The server counts after folding case and dropping marks, so "AaBbAaBbAaBb" is refused: the text says what the server counted. -->
     <string name="password_repetitive">Sunucu bu şifrede dörtten az farklı karakter saydı ve şifreyi kabul etmedi. Sunucu A ile a, ş ile s ve ı ile i gibi harf çiftlerini aynı karakter sayar. Başka bir şifre seçebilirsin.</string>
     <string name="password_common">Bu şifre çok yaygın şifreler listesinde var. Sunucu bu şifreyi kabul etmez. Başka bir şifre seçebilirsin.</string>
     <string name="password_rejected">Sunucu bu şifreyi kabul etmedi. Başka bir şifre seçebilirsin.</string>
@@ -811,7 +811,7 @@
     <!-- No answer arrived: the request may have reached the server, so the text says no more than that. -->
     <string name="net_no_answer">Uygulama sunucudan yanıt alamadı. Biraz sonra yeniden deneyebilirsin.</string>
     <!-- An answer the app can not read (a 3xx, a 4xx without the API's envelope, a gateway's Bearer 401, a 2xx HTML page) may come
-         from something on the way, so this text and the two below do not name the server as its sender (eighth checker, S2). -->
+         from something on the way, so this text and the two below do not name the server as its sender. -->
     <string name="account_unexpected">Uygulama isteğe gelen yanıtı okuyamadı. Sunucu seçimini kontrol edip yeniden deneyebilirsin.</string>
     <string name="account_server_changed">Uygulama bu isteği şu an seçili olmayan bir sunucuya gönderdi ve gelen yanıtla oturum açmadı. Yeniden deneyebilirsin.</string>
     <string name="account_server_older">Sunucunun sürümü bu uygulamadan eski. Uygulama bu sunucuda hesap açamaz ve giriş yapamaz.</string>
@@ -850,11 +850,11 @@
     <string name="password_changed">Sunucu şifreni değiştirdi ve bu hesabın öteki bütün oturumlarını kapattı.</string>
     <string name="password_not_handed_over">Android şifre değiştirme ekranını sunucunun yanıtı gelmeden yeniden kurdu. Bu yüzden uygulama yeni şifreni şifre yöneticisine iletemedi. Şifre yöneticin bu hesabın eski şifresini tutuyorsa yeni şifreyi oraya sen yazabilirsin.</string>
     <string name="password_not_handed_over_left">Şifre değiştirme ekranından sunucunun yanıtı gelmeden çıktın. Bu yüzden uygulama yeni şifreni şifre yöneticisine iletemedi. Şifre yöneticin bu hesabın eski şifresini tutuyorsa yeni şifreyi oraya sen yazabilirsin.</string>
-    <!-- The change goes from the button or from the keyboard's Done key, so the text names the sending, not the button (fourth review, D3). -->
+    <!-- The change goes from the button or from the keyboard's Done key, so the text names the sending, not the button. -->
     <string name="password_not_handed_over_edited">Uygulama sunucunun yanıtını beklerken sen yeni şifre alanındaki yazıyı değiştirdin. Sen değişikliği gönderdiğinde sunucu alanda o an yazan şifreyi yeni şifre olarak kaydetti. Alanda artık bu şifre yazmadığı için uygulama şifre yöneticisine hiçbir şifre iletmedi. Şifre yöneticin bu hesabın eski şifresini tutuyorsa sunucunun kaydettiği şifreyi oraya sen yazabilirsin.</string>
     <!-- The user left Şifreyi Değiştir while the change was on its way, and the answer leaves the outcome open (no answer, a 5xx,
          an unreadable answer). The profile shows it below the text of that answer. A screen that stays hands nothing over either:
-         the missing confirmation is the reason, not the leaving (fifth check, P3). An unreadable answer may have been the server's
+         the missing confirmation is the reason, not the leaving. An unreadable answer may have been the server's
          confirmation, so the text says that the app got none it could read, not that none came. -->
     <string name="password_left_outcome_unknown">Şifre değiştirme ekranından sunucunun yanıtı gelmeden çıktın. Uygulama sunucunun şifreni değiştirip değiştirmediğini bilmiyor. Uygulama sunucudan okuyabildiği bir onay almadığı için şifre yöneticisine hiçbir şifre iletmedi. Sunucu şifreni değiştirdiyse şifre yöneticin bu hesabın eski şifresini tutuyor olabilir.</string>
     <string name="action_logout">Çıkış Yap</string>
@@ -866,12 +866,11 @@
     <string name="action_logout_anyway">Yine de Çıkış Yap</string>
     <string name="action_delete_account">Hesabı Sil</string>
     <string name="delete_account_title">Hesabını silmek istiyor musun?</string>
-    <!-- Slice B4 (plan U24): the design's first sentence, B3's sentences, and the team step of the server (design 3.7 without the
-         team matches of B7: a team without another member goes, a captaincy moves to the earliest-joined other member). -->
+    <!-- Slice B4 added what the server does with the teams: a team without another member goes, and a captaincy moves to
+         the earliest-joined other member. The team matches of B7 will need a sentence of their own. -->
     <string name="delete_account_body">Sunucu kullanıcı adını, görünen adını, şifre özetini, oturumlarını ve takım üyeliklerini siler. Sunucu bu hesaba bağladığı maçları, videolarını ve analizlerini de siler. Takımında senden başka üye yoksa sunucu takımı da siler. Başka üyesi olan bir takımın kaptanıysan sunucu kaptanlığı takıma en önce katılan öteki üyeye verir. Uygulama bu telefondaki maç kayıtlarını, kadroları ve kamerayla çektiğin videoları da siler. Galeriden seçtiğin videolar galeride kalır.</string>
     <!-- Shown while the list holds a match the app started to send to a server (it has a server id). The app can not tell
          whether an older server stored it, so the text is a condition that holds for every such match. The app deletes its
-         match records with the account, so the last sentence names what the operator finds the match by in its legacy list
-         (review finding ACC-1). -->
+         match records with the account, so the last sentence names what the operator finds the match by in its legacy list. -->
     <string name="delete_account_legacy">Sunucunun eski sürümleri maçları hiçbir hesaba bağlamıyordu. Uygulama bir maçı o sürümlerden birine yüklediyse ve Voleybol Ve Veleybol o maçı hesabına bağlamadıysa sunucu maçı hesabınla birlikte silmez. Voleybol Ve Veleybol böyle bir maçı silebilir. Silmesini isteyeceksen hesabını silmeden önce maçın takım adlarını ve tarihini not al.</string>
 </resources>

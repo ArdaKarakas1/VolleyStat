@@ -3,14 +3,14 @@ package com.voleybolveveleybol.volleystat.data
 import com.voleybolveveleybol.volleystat.model.Seat
 import java.io.IOException
 
-/** Which limit a 409 TEAM_LIMIT_REACHED names (design 4.1): the teams a person joins, or the teams a person captains. */
+/** Which limit a 409 TEAM_LIMIT_REACHED names: the teams a person joins, or the teams a person captains. */
 enum class TeamLimitScope { MEMBER, CAPTAIN, UNKNOWN }
 
 /** Why a substitute count was refused (422 SEATS_INVALID, `details.reason`). */
 enum class SeatsInvalidReason { SUBSTITUTES_RANGE, CAPTAIN_SEAT, UNKNOWN }
 
 /**
- * What went wrong with a team call (docs/API_V1.md section 10, Takımlar; design 10.7), one case per answer the screens
+ * What went wrong with a team call (docs/API_V1.md section 10, Takımlar), one case per answer the screens
  * word differently. Every number here came from the server's answer. A 401 AUTH_REQUIRED ends the session before a
  * screen sees anything (AppViewModel), so it has no case of its own.
  */
@@ -27,7 +27,7 @@ sealed interface TeamProblem {
     data object IdTaken : TeamProblem
     /**
      * 409 TEAM_LIMIT_REACHED. [limit] is null when the answer named none; [userId] names the member of a transfer, and
-     * [memberName] is that member's display name as the team the app showed lists it (Kaptanlığı Devret, P7).
+     * [memberName] is that member's display name as the team the app showed lists it (Kaptanlığı Devret).
      */
     data class Limit(val scope: TeamLimitScope, val limit: Int?, val userId: String? = null, val memberName: String? = null) : TeamProblem
     /** 429 TOO_MANY_ATTEMPTS (scope TEAMS): the server stopped new teams of this account for [retryAfterSeconds]. */
@@ -37,7 +37,7 @@ sealed interface TeamProblem {
     /**
      * 409 SEATS_BELOW_HOLDERS: after the change [holders] members would hold a seat of the type [seat] that has only
      * [seats]. [movedStarterDown] says that the refused call moved a starter to a substitute seat, which the app knows
-     * because it sent the call (S8 of the design's v5 checkers): the screen then adds a hint.
+     * because it sent the call: the screen then adds a hint.
      */
     data class SeatsBelowHolders(val seat: Seat, val holders: Int, val seats: Int, val movedStarterDown: Boolean = false) : TeamProblem
     /** 422 NOT_A_TEAM_MEMBER: the account the call named is no longer a member. */
@@ -50,7 +50,7 @@ sealed interface TeamProblem {
     data class LogoInvalid(val image: String?) : TeamProblem
     /** The app could not open or decode the picture the user picked, and sent nothing. */
     data object LogoUnreadable : TeamProblem
-    /** The app could not make the picture's files as small as the server takes them (design 4.2), and sent nothing. */
+    /** The app could not make the picture's files as small as the server takes them, and sent nothing. */
     data object LogoTooLarge : TeamProblem
     /** 404 NOT_FOUND or 405 on a team route: the server is older than 0.10 and has no teams. */
     data object ServerOutdated : TeamProblem

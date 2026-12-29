@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 
 /**
  * The players of the review clip and of the range editor read the video with the session in a
- * header (design 10.5). The address stays the video's own: no token ever stands in a URL.
+ * header. The address stays the video's own: no token ever stands in a URL.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)

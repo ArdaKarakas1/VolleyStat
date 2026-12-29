@@ -253,7 +253,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * Review finding T5. Between a SERVER_BUSY answer and the next try the app has the server's answer
+     * Between a SERVER_BUSY answer and the next try the app has the server's answer
      * and waits out its Retry-After, so the state says so; the next try waits for an answer again.
      */
     @Test fun whileTheAppWaitsOutABusyServerTheStateSaysSoUntilTheNextTryGoesOut() {
@@ -280,7 +280,7 @@ class AppViewModelAccountTest {
         assertFalse(vm.state.value.account.retryingAfterBusy)
     }
 
-    /** T5: a session that ends while an account call waits out SERVER_BUSY does not change what the waiting form says. */
+    /** A session that ends while an account call waits out SERVER_BUSY does not change what the waiting form says. */
     @Test fun aSessionThatEndsWhileACallWaitsOutABusyServerLeavesTheWaitAsItIs() {
         TestAccounts.seed(context, StoredState(matches = listOf(accepted("A"))))
         var names = 0
@@ -307,7 +307,7 @@ class AppViewModelAccountTest {
         await("the answer") { !vm.state.value.account.busy }
         assertEquals(AuthProblem.ServerBusy(0), vm.state.value.account.problem)
         assertEquals(AppViewModel.BUSY_TRIES, calls)
-        // The last answer ended the call: no next try is coming (T5).
+        // The last answer ended the call: no next try is coming.
         assertFalse(vm.state.value.account.retryingAfterBusy)
     }
 
@@ -321,7 +321,7 @@ class AppViewModelAccountTest {
         await("the wait after the busy answer") { vm.state.value.account.retryingAfterBusy }
         vm.cancelAccountCall()
         await("the end of the call") { !vm.state.value.account.busy }
-        // The wait ended with the call, and the form says nothing more about a next try (T5).
+        // The wait ended with the call, and the form says nothing more about a next try.
         assertFalse(vm.state.value.account.retryingAfterBusy)
         Thread.sleep(1_300)
         settle()
@@ -330,7 +330,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * The third review's A4: the app waits the Retry-After the server names, but never more than 10
+     * The app waits the Retry-After the server names, but never more than 10
      * seconds (ADR-0119). The test counts each wait on a clock of its own instead of waiting it out.
      */
     private fun AppViewModel.loginAfterBusyAnswers(vararg retryAfter: String?): List<Long> {
@@ -474,7 +474,7 @@ class AppViewModelAccountTest {
         assertEquals("Yeni Ad", storedSession()!!.displayName)
     }
 
-    // The third review's A2: a temporary password outlives a restart, as the display name does.
+    // A temporary password outlives a restart, as the display name does.
 
     private fun seededUser(temporary: Boolean) = JSONObject().put("id", TestAccounts.SESSION.userId).put("username", TestAccounts.SESSION.username)
         .put("displayName", TestAccounts.SESSION.displayName).put("createdAt", "2026-11-17T10:00:00Z").put("passwordTemporary", temporary)
@@ -726,7 +726,7 @@ class AppViewModelAccountTest {
         assertNull(vm.state.value.account.user)
     }
 
-    // The third review's A1: the mark of a registration without an answer stays until a login gives a definite answer.
+    // The mark of a registration without an answer stays until a login gives a definite answer.
 
     private val code = "ABCD-EFGH-JKMN-PQRS"
     private fun lost() = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
@@ -820,7 +820,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * The third review's B3: a 5xx, or an answer the app can not read, may come after the server opened the
+     * A 5xx, or an answer the app can not read, may come after the server opened the
      * account, as a lost answer may. The registration is marked, and the next try looks for the account.
      */
     private fun aRegistrationLooksForItsAccountAfter(first: MockResponse, problem: AuthProblem) {
@@ -842,7 +842,7 @@ class AppViewModelAccountTest {
     @Test fun aRegistrationThatMeetsAServerErrorWithoutTheEnvelopeIsLookedForAtTheNextTry() =
         aRegistrationLooksForItsAccountAfter(MockResponse().setResponseCode(502).setBody("Bad Gateway"), AuthProblem.ServerFailed(502))
 
-    /** The API's own 201 comes as JSON. One without "user" may still come after the server opened the account (eighth checker, S3). */
+    /** The API's own 201 comes as JSON. One without "user" may still come after the server opened the account. */
     @Test fun aRegistrationWhoseSuccessTheAppCanNotReadIsLookedForAtTheNextTry() =
         aRegistrationLooksForItsAccountAfter(
             ok(JSONObject().put("session", JSONObject().put("token", "t").put("expiresAt", "2026-12-17T10:00:00Z")), status = 201), AuthProblem.UnexpectedAnswer,
@@ -875,7 +875,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * The sixth checker's Q2: a 4xx without the API's envelope marks no registration, though the form says that the app does
+     * A 4xx without the API's envelope marks no registration, though the form says that the app does
      * not know the outcome. Such an answer most likely comes from a gateway that never passed the request on, and a mark would
      * send the typed password as a login to the account that holds the username.
      */
@@ -899,7 +899,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * The seventh checker's R1 (probe p9c): the API never answers a registration with a redirect. A 3xx (a captive portal's
+     * The API never answers a registration with a redirect. A 3xx (a captive portal's
      * 302, say) most likely comes from something on the way that never passed the request on, so it marks no username: the
      * mark would send the typed password as a login to the account that holds the username.
      */
@@ -927,7 +927,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * The seventh checker's R3 (probe p9d): a gateway's 401 that names the Bearer scheme answers a registration, which carried
+     * A gateway's 401 that names the Bearer scheme answers a registration, which carried
      * no session. The app reads it as an answer it can not read, not as an ended session: the form says so, and no username
      * is marked.
      */
@@ -954,7 +954,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * The eighth checker's S3: a captive portal answers in two more ways than a redirect. RFC 6585's 511 Network Authentication
+     * A captive portal answers in two more ways than a redirect. RFC 6585's 511 Network Authentication
      * Required and a 2xx whose Content-Type is not JSON (a portal's HTML page, a 204 without a body) never come from the API,
      * which answers a registration with JSON or a 5xx. They mark no username, and the repeat sends no login to the account that
      * holds it. The form still says that the app does not know the outcome.
@@ -984,7 +984,7 @@ class AppViewModelAccountTest {
     }
 
     /**
-     * The eighth checker's S1: the API never sends the code UNEXPECTED_ANSWER. A 4xx envelope that names it is a 4xx all the
+     * The API never sends the code UNEXPECTED_ANSWER. A 4xx envelope that names it is a 4xx all the
      * same, which comes before the server changes anything or from something on the way, so it marks no username.
      */
     @Test fun aRegistrationAnsweredByA4xxEnvelopeThatNamesUnexpectedAnswerIsNotLookedFor() {
@@ -1108,7 +1108,7 @@ class AppViewModelAccountTest {
         assertFalse(File(files, "registrations.bin").exists())
     }
 
-    // The fourth review's D2: a mark lasts a day. After that a taken username sends no login: the account it names may be
+    // A mark lasts a day. After that a taken username sends no login: the account it names may be
     // someone else's by then, and the user can still log in from the login screen.
 
     private val marks get() = File(files, "registrations.bin")
@@ -1165,7 +1165,7 @@ class AppViewModelAccountTest {
         assertEquals(listOf("POST /auth/register"), seen.map { it.key })
     }
 
-    // ----- the sign-up mode (slice B4, design 10.1 and D4): the start and register screens read it from health -----
+    // ----- the sign-up mode (slice B4): the start and register screens read it from health -----
 
     private fun healthAnswer(signup: String) = ok(
         JSONObject().put("status", "ok").put("mediaProbe", "available").put("maxVideoBytes", 100).put("accounts", JSONObject().put("signup", signup)),
@@ -1219,7 +1219,7 @@ class AppViewModelAccountTest {
         vm.registerAndWait(operatorCode = "ABCD-EFGH-JKMN-PQRS")
         assertEquals(AuthProblem.SignupCodeInvalid, vm.state.value.account.problem)
         assertEquals(com.voleybolveveleybol.volleystat.data.SignupMode.OPEN, vm.state.value.account.signup)
-        // The operator closed open sign-up after the screen read health (design 10.1).
+        // The operator closed open sign-up after the screen read health.
         on("POST /auth/register") { refuse(403, "SIGNUP_CLOSED", JSONObject().put("reason", "NO_LINK")) }
         vm.registerAndWait(operatorCode = null)
         assertEquals(AuthProblem.SignupClosed(com.voleybolveveleybol.volleystat.data.SignupClosedReason.NO_LINK), vm.state.value.account.problem)
@@ -1284,7 +1284,7 @@ class AppViewModelAccountTest {
         vm.awaitSignup(com.voleybolveveleybol.volleystat.data.SignupMode.LINK)
     }
 
-    /** C4 of the plan's critics: a flow test sets the address after the start screen's first read went to the build's address. */
+    /** A flow test sets the address after the start screen's first read went to the build's address. */
     @Test fun aNewTestAddressReadsTheSignupModeAgain() {
         TestAccounts.device(context, Settings(welcomeSeen = true))
         signupIs("OPEN")
@@ -1495,7 +1495,7 @@ class AppViewModelAccountTest {
         assertNull("the next call ends the note with the confirmation", vm.state.value.account.newPasswordNotHandedOver)
     }
 
-    // ----- the third review's B1: the password screen was left while its change was on its way -----
+    // ----- the password screen was left while its change was on its way -----
 
     private fun passwordAnswer() = ok(
         JSONObject().put("user", JSONObject().put("id", TestAccounts.SESSION.userId).put("username", TestAccounts.SESSION.username)
@@ -1546,7 +1546,7 @@ class AppViewModelAccountTest {
         assertNull("the left screen speaks only for its own call", vm.state.value.account.newPasswordNotHandedOver)
     }
 
-    // ----- the fourth review's D1: a change whose screen was left keeps the outcome of its request -----
+    // ----- a change whose screen was left keeps the outcome of its request -----
 
     /** Sends a change through [send], leaves its screen while the request is on its way, and lets [answer] end it. */
     private fun AppViewModel.leaveWhileOnItsWay(route: String, answer: () -> MockResponse, send: AppViewModel.() -> Unit) {
@@ -1607,7 +1607,7 @@ class AppViewModelAccountTest {
     private fun page(status: Int) = MockResponse().setResponseCode(status).setHeader("Content-Type", "text/html").setBody("<html>$status</html>")
 
     /**
-     * The sixth checker's Q2: a 4xx without the API's envelope is an answer the app can not read. A password change touches
+     * A 4xx without the API's envelope is an answer the app can not read. A password change touches
      * only the user's own account, so the outcome stays open and the profile adds the password note. A 401 without the Bearer
      * scheme is not the API's either, and ends no session.
      */
@@ -1771,7 +1771,7 @@ class AppViewModelAccountTest {
         assertEquals(listOf("A Takımı"), TestAccounts.space(context).store.load().teams.map { it.name })
     }
 
-    // ----- review findings F2, F3, F6 and F7: what one account leaves behind never reaches the next -----
+    // ----- what one account leaves behind never reaches the next -----
 
     private fun processing(video: String) = JSONObject().put("id", "job-$video").put("videoId", video).put("state", "PROCESSING")
         .put("analyzer", JSONObject().put("id", "demo").put("kind", "MOCK")).put("mock", true)

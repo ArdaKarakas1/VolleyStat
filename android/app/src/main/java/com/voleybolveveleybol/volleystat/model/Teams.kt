@@ -1,12 +1,12 @@
 package com.voleybolveveleybol.volleystat.model
 
 /**
- * The teams the server keeps (slice B4; docs/API_V1.md section 10, Takımlar; design 9.3). They live in memory only:
- * the view model reads them from the server and forgets them when the session ends (design 10.3, plan U20). The
+ * The teams the server keeps (slice B4; docs/API_V1.md section 10, Takımlar). They live in memory only:
+ * the view model reads them from the server and forgets them when the session ends. The
  * local rosters of the personal flow are [Team] and stay on the phone.
  */
 
-/** The two seat types of a team's pool (design 2.3). */
+/** The two seat types of a team's pool. */
 enum class Seat { STARTER, SUBSTITUTE }
 
 /** A member's role in a team. */
@@ -15,7 +15,7 @@ enum class TeamRole { CAPTAIN, MEMBER }
 /** The team's usual match day and time: [weekday] 1 for Monday to 7 for Sunday, [time] as HH:MM. */
 data class Schedule(val weekday: Int, val time: String)
 
-/** One seat type: its seats, the members who hold one, the seats left, and the seats held while somebody decides (0 until slice B5). */
+/** One seat type: its seats, the members who hold one, the seats left, and the seats the server keeps for people who decide right now. */
 data class SeatCount(val seats: Int, val taken: Int, val left: Int, val deciding: Int)
 
 data class SeatCounts(val starter: SeatCount, val substitute: SeatCount)
@@ -27,8 +27,10 @@ data class TeamMember(val userId: String, val displayName: String, val jersey: I
 data class BlockedMember(val userId: String, val displayName: String, val blockedAt: String)
 
 /**
- * A team as the server shows it to the signed-in account (design 9.3, B4 form). [newJoins] and [waiting] are the
- * captain's only and null for every other member. [logoVersion] is null while the team has no logo.
+ * A team as the server shows it to the signed-in account (docs/API_V1.md section 10, Takımlar). [newJoins], [waiting]
+ * and [invite] are the captain's only and null for every other member. [invite] is also null while the server knows no
+ * invite of the team, as for one made by a server before 0.11. No screen shows it yet. [logoVersion] is null while the
+ * team has no logo.
  */
 data class TeamInfo(
     val id: String,
@@ -44,6 +46,7 @@ data class TeamInfo(
     val members: List<TeamMember>,
     val seats: SeatCounts,
     val waiting: Int?,
+    val invite: InviteInfo? = null,
 ) {
     val captain: Boolean get() = myRole == TeamRole.CAPTAIN
 }

@@ -25,12 +25,12 @@ import java.io.File
 import java.util.UUID
 
 /**
- * The logo the app makes on this device's own encoder, against the backend on the development computer (design 4.2 and
- * 10.5, plan P7): the app encodes a synthetic test pattern with LogoCodec, a team the test creates takes both files with
+ * The logo the app makes on this device's own encoder, against the backend on the development
+ * computer: the app encodes a synthetic test pattern with LogoCodec, a team the test creates takes both files with
  * 200, and the server sends the same bytes back. CI runs it on API 34 in the device job and on API 26, where the app
  * encodes with CompressFormat.WEBP instead of WEBP_LOSSY, in a job of its own. Skipped when the backend does not answer.
  * The test opens an e2e_ account (VOLLEYSTAT_SIGNUP=open) and deletes it, which deletes its team with the logo. A second
- * test, which needs no backend, turns a camera photo by its EXIF orientation on this device's decoder (P7-C1).
+ * test, which needs no backend, turns a camera photo by its EXIF orientation on this device's decoder.
  */
 @RunWith(AndroidJUnit4::class)
 class LogoDeviceTest {
@@ -91,7 +91,7 @@ class LogoDeviceTest {
     }
 
     /**
-     * P7-C1: a portrait camera photo that the camera stored as landscape pixels with EXIF orientation 6. ImageDecoder
+     * A portrait camera photo that the camera stored as landscape pixels with EXIF orientation 6. ImageDecoder
      * turns it from API 28; on API 26 and 27 the app turns it itself. On both, the picked picture and the logo the app
      * sends stand upright. The photo is synthetic: a red bar along the stored top edge, a green one along the stored left
      * edge, blue elsewhere.

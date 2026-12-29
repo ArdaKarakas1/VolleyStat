@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * What lives where on the phone (design 10.3): device.json for the phone, one folder per account
+ * What lives where on the phone: device.json for the phone, one folder per account
  * for its matches, rosters, draft and recordings, and the single-account files of app 0.7 that
  * the first login offers to move into an account.
  */

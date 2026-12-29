@@ -12,8 +12,9 @@ import pytest
 from app import admin, deletion, sweep
 from app.quotas import GIB
 from tests.helpers import (
-    OWNER, STRANGER, ScriptedAnalyzer, card_of, create_team, decide, forget_sessions, ready_video, request_job, rows,
-    run_pending, serve, user_id_of, wait_for,
+    JOIN_TABLES, OWNER, STRANGER, ScriptedAnalyzer, card_of, create_team, decide, drop_join_tables, execute,
+    forget_sessions, ready_video, request_job, rows, run_pending, seed_link, seed_member, seed_open_match, serve,
+    session_for, user_id_of, wait_for,
 )
 from tests.test_api import create_match, create_upload, set_upload
 
@@ -24,6 +25,12 @@ ACCOUNT_TABLES = ("sessions", "login_devices", "operator_codes", "users")
 # The tables of B4 (server 0.10), children first: they reference users, and storage before accounts had none of them.
 TEAM_TABLES = ("pool_blocks", "memberships", "seat_pools", "teams")
 TEAM_INDEXES = ("memberships_one_captain", "memberships_jersey", "memberships_user")
+# The indexes of server 0.11 (its tables are tests.helpers.JOIN_TABLES).
+JOIN_INDEXES = (
+    "open_matches_organiser", "open_match_players_user", "share_links_creator", "share_links_one_join",
+    "share_links_one_request", "share_links_live_expiry", "share_links_pool", "share_links_closed",
+    "share_links_closed_code", "link_signups_creator", "link_signups_user", "join_attempts_one_open",
+    "join_attempts_queue", "join_attempts_due", "join_attempts_user", "join_attempts_closed")
 DAY = 24 * 3600
 STALE = deletion.FINALIZE_STALE_SECONDS
 
@@ -42,10 +49,11 @@ def database(storage):
 
 
 def back_to_before_accounts(storage):
-    """Turn the storage into what server 0.7 and 0.8 wrote (design 8.6): the indexes first, because SQLite
-    refuses to drop an indexed column, then the columns, then the team tables and the account tables, children
-    first, and the uptime of the sweep."""
+    """Turn the storage into what server 0.7 and 0.8 wrote: the view and the tables of joining first, then the
+    indexes, because SQLite refuses to drop an indexed column, then the columns, then the team tables and the
+    account tables, children first, and the uptime of the sweep."""
     with database(storage) as db, db:
+        drop_join_tables(db)
         for index in NEW_INDEXES:
             db.execute(f"DROP INDEX {index}")
         for table, column in NEW_COLUMNS:
@@ -192,6 +200,7 @@ def test_storage_of_b3_opens_with_the_team_tables_and_keeps_every_row(storage):
         assert client.get("/v1/me").status_code == 200
     moment, later = "2026-11-20T10:00:00Z", "2026-11-27T10:00:00Z"
     with database(storage) as db, db:
+        drop_join_tables(db)
         for table in TEAM_TABLES:
             db.execute(f"DROP TABLE {table}")
         db.execute("INSERT INTO operator_codes(code_hash, kind, signup_used, used_by_user_id, team_name, created_at,"
@@ -231,6 +240,194 @@ def test_storage_of_b3_opens_with_the_team_tables_and_keeps_every_row(storage):
     with serve(storage, None):
         pass
     assert dump(storage) == first, "a second start changed the storage"
+
+
+def test_storage_of_b4_opens_with_the_join_tables_and_keeps_every_row(storage):
+    """Server 0.10 (B4) had teams and nobody could join one. A start adds the tables of joining, their indexes and
+    the view, and rebuilds nothing: a team keeps its pool, its members and its blocks and has no link yet. The view
+    counts the holders of teams and of open matches. A second start changes nothing."""
+    with serve(storage, None) as client:
+        team = create_team(client, name="Kuzey Spor", jersey=7)
+        member_id = seed_member(storage, team["id"], "test.uye", seat="SUBSTITUTE", joined_at="2099-01-02T03:04:05Z")
+        removed_id = seed_member(storage, team["id"], "test.cikarilan")
+        assert client.delete(f"/v1/teams/{team['id']}/members/{removed_id}").status_code == 204
+        match_id = create_match(client)
+    with database(storage) as db, db:
+        drop_join_tables(db)
+        # Server 0.10 had the counters of the queue and never moved them. The removal above ran on this server.
+        db.execute("UPDATE seat_pools SET queue_seq=0, queue_version=0")
+    kept_tables = (*ACCOUNT_TABLES, *TEAM_TABLES, "matches")
+
+    def kept():
+        with database(storage) as db:
+            return {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in kept_tables}
+
+    def schema():
+        with database(storage) as db:
+            return {name: (kind, sql) for kind, name, sql in db.execute("SELECT type, name, sql FROM sqlite_master")}
+
+    before, earlier_schema = kept(), schema()
+    assert all(before[table] for table in ("users", "sessions", *TEAM_TABLES, "matches"))
+    assert not set(earlier_schema) & {*JOIN_TABLES, *JOIN_INDEXES, "pool_holders"}
+
+    with serve(storage, None) as client:
+        found = schema()
+        added = {name: kind for name, (kind, sql) in found.items() if name not in earlier_schema and sql is not None}
+        assert added == {**dict.fromkeys(JOIN_TABLES, "table"), **dict.fromkeys(JOIN_INDEXES, "index"), "pool_holders": "view"}
+        assert {name: entry for name, entry in found.items() if name in earlier_schema} == earlier_schema
+        assert kept() == before
+        assert client.get(f"/v1/matches/{match_id}").status_code == 200
+        read = client.get(f"/v1/teams/{team['id']}").json()
+        assert [entry["userId"] for entry in read["members"]] == [team["members"][0]["userId"], member_id]
+        assert read["invite"] is None
+        assert rows(storage, "SELECT queue_seq, queue_version FROM seat_pools") == [{"queue_seq": 0, "queue_version": 0}]
+        assert rows(storage, "SELECT user_id, seat, joined_at FROM pool_holders WHERE pool_id=? ORDER BY seat",
+                    team["poolId"]) == [
+            {"user_id": team["members"][0]["userId"], "seat": "STARTER", "joined_at": team["members"][0]["joinedAt"]},
+            {"user_id": member_id, "seat": "SUBSTITUTE", "joined_at": "2099-01-02T03:04:05Z"}]
+        opened = seed_open_match(storage, "test.duzenleyen")
+        assert rows(storage, "SELECT user_id, seat FROM pool_holders WHERE pool_id=?", opened["pool_id"]) == [
+            {"user_id": opened["organiser_id"], "seat": "STARTER"}]
+    first = dump(storage)
+    with serve(storage, None):
+        pass
+    assert dump(storage) == first, "a second start changed the storage"
+
+
+def test_links_and_attempts_go_with_their_team_or_match_and_forget_a_deleted_account(storage):
+    """What the foreign keys of the join tables do, because no route deletes these rows itself."""
+    with serve(storage, None) as client:
+        team, opened = create_team(client), seed_open_match(storage, "test.duzenleyen")
+    session_for(storage, "test.yeni")
+    creator, joiner = user_id_of(storage), user_id_of(storage, "test.yeni")
+    # A pool has one live link at most, and a new team can come with one. The two links here are the only ones.
+    execute(storage, "DELETE FROM share_links")
+    links = {pool_id: seed_link(storage, pool_id, created_by=creator)["token_hash"]
+             for pool_id in (team["poolId"], opened["pool_id"])}
+
+    def attempts():
+        return rows(storage, "SELECT pool_id, user_id FROM join_attempts ORDER BY id")
+
+    with database(storage) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        for number, pool_id in enumerate(links):
+            db.execute("INSERT INTO join_attempts(id, pool_id, user_id, link_hash, state, queue_no, arrived_at, seen_at,"
+                       " opened_session) VALUES(?,?,?,?,'WAITING',1,1.0,1.0,'s')", (str(number), pool_id, joiner, links[pool_id]))
+        db.execute("INSERT INTO link_signups(creator_id, user_id, at) VALUES(?,?,1.0)", (creator, joiner))
+        # One open attempt for each person and pool.
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO join_attempts(id, pool_id, user_id, link_hash, state, queue_no, arrived_at, seen_at,"
+                       " opened_session) SELECT 'x', pool_id, user_id, link_hash, 'HOLDING', 2, 1.0, 1.0, 's'"
+                       " FROM join_attempts WHERE id='0'")
+    assert len(attempts()) == 2
+
+    def delete(table, column, value):
+        with database(storage) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute(f"DELETE FROM {table} WHERE {column}=?", (value,))
+
+    delete("teams", "id", team["id"])
+    assert attempts() == [{"pool_id": opened["pool_id"], "user_id": joiner}]
+    assert rows(storage, "SELECT pool_id, created_by FROM share_links") == [
+        {"pool_id": opened["pool_id"], "created_by": creator}]
+    # The new account goes: its attempts go with it, and its registration still counts for the creator.
+    delete("users", "id", joiner)
+    assert attempts() == []
+    assert rows(storage, "SELECT creator_id, user_id FROM link_signups") == [{"creator_id": creator, "user_id": None}]
+    # The creator goes: the link stays and names nobody, and the count of the creator's sign-ups goes.
+    delete("users", "id", creator)
+    assert rows(storage, "SELECT created_by FROM share_links") == [{"created_by": None}]
+    assert rows(storage, "SELECT * FROM link_signups") == []
+    delete("matches", "id", opened["match_id"])
+    for table in (*JOIN_TABLES, "seat_pools"):
+        assert rows(storage, f"SELECT * FROM {table}") == [], table
+
+
+def test_the_players_of_an_open_match_hold_its_seats_and_the_match_outlives_their_accounts(storage):
+    """The view counts each player with the seat type of the row. A player who deletes the account leaves the seat.
+    The match stays without its organiser and without the player the role was offered to."""
+    opened = seed_open_match(storage, "test.duzenleyen")
+    session_for(storage, "test.yedek")
+    substitute = user_id_of(storage, "test.yedek")
+
+    def play(seat, side):
+        with database(storage) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("INSERT INTO open_match_players(match_id, user_id, seat, proposed_side, joined_at)"
+                       " VALUES(?,?,?,?,'2026-11-17T12:00:00Z')", (opened["match_id"], substitute, seat, side))
+
+    # The two columns take only the words that the server reads.
+    for seat, side in (("YEDEK", "B"), ("SUBSTITUTE", "C"), (None, "B"), ("SUBSTITUTE", None)):
+        with pytest.raises(sqlite3.IntegrityError):
+            play(seat, side)
+    play("SUBSTITUTE", "B")
+
+    def holders():
+        return {row["user_id"]: row["seat"] for row in rows(
+            storage, "SELECT user_id, seat FROM pool_holders WHERE pool_id=?", opened["pool_id"])}
+
+    assert holders() == {opened["organiser_id"]: "STARTER", substitute: "SUBSTITUTE"}
+    with database(storage) as db, db:
+        db.execute("UPDATE open_matches SET transfer_to_user_id=?", (substitute,))
+
+    def delete_account(user_id):
+        with database(storage) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("DELETE FROM users WHERE id=?", (user_id,))
+        return rows(storage, "SELECT match_id, organiser_user_id, transfer_to_user_id FROM open_matches")
+
+    assert delete_account(substitute) == [
+        {"match_id": opened["match_id"], "organiser_user_id": opened["organiser_id"], "transfer_to_user_id": None}]
+    assert holders() == {opened["organiser_id"]: "STARTER"}
+    assert delete_account(opened["organiser_id"]) == [
+        {"match_id": opened["match_id"], "organiser_user_id": None, "transfer_to_user_id": None}]
+    assert holders() == {} and len(rows(storage, "SELECT id FROM matches")) == 1
+
+
+def test_a_match_has_one_live_request_and_any_number_of_closed_ones(storage):
+    match_id = seed_open_match(storage, "test.duzenleyen")["match_id"]
+
+    def request(token_hash, closed_at):
+        with database(storage) as db, db:
+            db.execute("INSERT INTO share_links(token_hash, kind, match_id, created_at, expires_at, closed_at)"
+                       " VALUES(?,'MATCH_REQUEST',?,'2026-11-17T12:00:00Z',9.0,?)", (token_hash, match_id, closed_at))
+
+    request("a", 1.0)
+    request("b", 1.0)
+    request("c", None)
+    with pytest.raises(sqlite3.IntegrityError):
+        request("d", None)
+
+
+# The question each index of joining is there for. The unique ones are asked by a second row in other tests.
+JOIN_QUESTIONS = {
+    "open_matches_organiser": "SELECT 1 FROM open_matches WHERE organiser_user_id=?",
+    "open_match_players_user": "SELECT 1 FROM open_match_players WHERE user_id=?",
+    "share_links_creator": "SELECT 1 FROM share_links WHERE created_by=?",
+    # What the clock asks four times a second.
+    "share_links_live_expiry": "SELECT pool_id FROM share_links WHERE pool_id IS NOT NULL AND closed_at IS NULL"
+                               " AND expires_at <= ?",
+    "join_attempts_due": "SELECT pool_id FROM join_attempts WHERE due_at <= ?",
+    "share_links_pool": "SELECT * FROM share_links WHERE pool_id=? AND closed_at IS NOT NULL ORDER BY closed_at DESC",
+    "share_links_closed": "DELETE FROM share_links WHERE closed_at <= ?",
+    "share_links_closed_code": "SELECT * FROM share_links WHERE closed_code_hmac=?",
+    "link_signups_creator": "SELECT at FROM link_signups WHERE creator_id=? AND at > 1.0",
+    "link_signups_user": "SELECT 1 FROM link_signups WHERE user_id=?",
+    "join_attempts_queue": "SELECT * FROM join_attempts WHERE pool_id=? AND state='WAITING' ORDER BY queue_no",
+    "join_attempts_user": "SELECT 1 FROM join_attempts WHERE user_id=? AND state='WAITING'",
+    "join_attempts_closed": "SELECT *, MAX(closed_at) FROM join_attempts WHERE pool_id=? AND closed_at > 1.0 GROUP BY user_id",
+}
+
+
+def test_each_index_of_joining_answers_the_question_it_is_there_for(storage):
+    """The tables of joining grow with every try and every renewal. Without its index a question reads all of them."""
+    unique = {"share_links_one_join", "share_links_one_request", "join_attempts_one_open"}
+    assert {*JOIN_QUESTIONS, *unique} == set(JOIN_INDEXES)
+    session_for(storage)
+    with database(storage) as db:
+        for index, question in JOIN_QUESTIONS.items():
+            plan = " ".join(detail for *_ids, detail in db.execute("EXPLAIN QUERY PLAN " + question, (1,)))
+            assert f"INDEX {index} " in plan and "SCAN" not in plan, (index, plan)
 
 
 def test_an_unfinished_upload_stored_before_accounts_is_swept_at_the_first_pass(storage):
@@ -315,7 +512,7 @@ def test_storage_of_an_earlier_b3_build_opens_and_its_unfinished_uploads_count_f
         swept = Sweep(client)
         assert rows(storage, "SELECT finalize_token FROM uploads WHERE id IN (?, ?)", taken, left) == [
             {"finalize_token": None}] * 2
-        assert swept.swept.run_once() == {"uploads": 1}
+        assert swept.swept.run_once() == {"uploads": 1, "attempts": 0, "links": 0, "signups": 0}
         assert rows(storage, "SELECT status FROM uploads WHERE id=?", before_accounts) == [{"status": "ABORTED"}]
         assert client.post(f"/v1/uploads/{taken}/complete").status_code == 200
         assert swept.run(DAY - 1) == 0

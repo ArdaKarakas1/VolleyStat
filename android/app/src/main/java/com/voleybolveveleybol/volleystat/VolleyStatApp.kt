@@ -94,7 +94,7 @@ import java.time.LocalDate
 
 private object Routes {
     const val WELCOME = "welcome"
-    /** The first start without any account on this phone (design 10.1). */
+    /** The first start without any account on this phone. */
     const val START = "start"
     const val LOGIN = "login"
     const val REGISTER = "register"
@@ -107,7 +107,7 @@ private object Routes {
     const val MATCHES = "matches"
     const val TEAMS = "teams"
     const val PROFILE = "profile"
-    /** A team the server holds (slice B4, design 10.1). */
+    /** A team the server holds (slice B4). */
     const val TEAM = "team/{id}"
     /** Takım Kur. */
     const val NEW_TEAM = "teams/new"
@@ -119,7 +119,7 @@ private object Routes {
     const val TEAM_BLOCKED = "team/{id}/blocked"
     /** Forma Numaran: the account's own jersey in the team. */
     const val TEAM_JERSEY = "team/{id}/jersey"
-    /** A local roster of the personal flow, opened from New Match's team step (design 10.1). */
+    /** A local roster of the personal flow, opened from New Match's team step. */
     const val ROSTER = "roster/{id}"
     const val NEW_MATCH = "new/match"
     /** Screen 13 on the rule of the draft. Saving only changes the draft. */
@@ -162,7 +162,7 @@ private object Routes {
 /** The screens a phone shows while nobody is signed in. */
 private val signedOutRoutes = setOf(Routes.START, Routes.LOGIN, Routes.REGISTER)
 
-/** The screen the app opens on for [entry] (design 10.1). */
+/** The screen the app opens on for [entry]. */
 private fun routeOf(entry: Entry) = when (entry) {
     Entry.WELCOME -> Routes.WELCOME
     Entry.START -> Routes.START
@@ -220,7 +220,7 @@ fun VolleyStatApp(
         view.keepScreenOn = awake
         onDispose { view.keepScreenOn = false }
     }
-    // The screen the app opens on, fixed for this launch (design 10.1).
+    // The screen the app opens on, fixed for this launch.
     val start = remember { routeOf(state.entry) }
     // A login, a registration, the answer about the old data, a logout, a deletion or a session the server
     // ended moves the app to another part. The back stack starts afresh there, so back never leads from the
@@ -339,7 +339,7 @@ fun VolleyStatApp(
                 }
             },
             onBack = { nav.popBackStack() },
-            // The session goes with every request of the player, in a header (design 10.5).
+            // The session goes with every request of the player, in a header.
             clip = { card -> clipPlayer(url, card.clipStartMs, card.clipEndMs, viewModel.playbackHeaders()) },
             onRetry = { viewModel.retryReview(match.localId, atRally.takeIf { !opened }) },
             onFixRally = { card -> go(Routes.rally(match.localId, card.rallyId)) },
@@ -449,7 +449,7 @@ fun VolleyStatApp(
         navigationSuiteItems = {
             tabs.forEach { tab ->
                 val selected = route == tab.route
-                // The Teams tab carries the captain's new members, read on Home before the tab is ever opened (plan D2).
+                // The Teams tab carries the captain's new members, read on Home before the tab is ever opened.
                 val badge = if (tab.route == Routes.TEAMS) state.serverTeams.badge else 0
                 item(
                     selected = selected, onClick = { goTab(tab.route) },
@@ -464,8 +464,8 @@ fun VolleyStatApp(
             }
         },
     ) {
-        // A resume while signed in reads the teams again (design 10.3: on start and on resume), and the matches the server
-        // works on. Signed out it sends nothing.
+        // A resume while signed in reads the teams again, because they change while the app is away, and the matches the
+        // server works on. Signed out it sends nothing.
         LifecycleResumeEffect(Unit) {
             viewModel.loadTeams()
             viewModel.refreshMatches()
@@ -475,7 +475,7 @@ fun VolleyStatApp(
             // The entry moves on once the welcome was seen, and the navigation follows it.
             composable(Routes.WELCOME) { WelcomeScreen(onStart = viewModel::markWelcomeSeen) }
             composable(Routes.START) {
-                // The text follows the server's sign-up mode, which the screen reads when it opens (slice B4, design 10.1).
+                // The text follows the server's sign-up mode, which the screen reads when it opens (slice B4).
                 LaunchedEffect(Unit) { viewModel.readSignupMode() }
                 StartScreen(
                     onCreateAccount = { viewModel.clearAccountProblem(); go(Routes.REGISTER) },
@@ -503,7 +503,7 @@ fun VolleyStatApp(
             }
             composable(Routes.REGISTER) {
                 StopAccountCallOnLeave(viewModel)
-                // The form's code field follows the server's sign-up mode, read when the screen opens (slice B4, design 10.1).
+                // The form's code field follows the server's sign-up mode, read when the screen opens (slice B4).
                 // Its server choice switches the server, and the view model reads the mode of the new one.
                 LaunchedEffect(Unit) { viewModel.readSignupMode() }
                 RegisterScreen(
@@ -523,7 +523,7 @@ fun VolleyStatApp(
                 if (question != null) LegacyScreen(question, state.saveFailed, state.account.legacyMoving, viewModel::answerLegacy)
             }
             composable(Routes.HOME) {
-                // Every login and every start with a session ends here, so the badge is there before the Teams tab opens (plan D2).
+                // Every login and every start with a session ends here, so the badge is there before the Teams tab opens.
                 LaunchedEffect(Unit) {
                     viewModel.loadTeams()
                     viewModel.refreshMatches()
@@ -545,11 +545,11 @@ fun VolleyStatApp(
                 )
             }
             composable(Routes.NEW_TEAM) { entry ->
-                // The photo picker needs no permission (design 4.2); a dismissed picker returns null and changes nothing.
+                // The photo picker needs no permission; a dismissed picker returns null and changes nothing.
                 val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(viewModel::pickDraftLogo) }
                 val draftLogo = state.serverTeams.draftLogo?.image
                 val back = teamBack(state.serverTeams.busy) { viewModel.clearTeamProblem(); viewModel.clearDraftLogo(); nav.popBackStack() }
-                // Takım Kur ends on the team screen (plan U36), unless the user left the form meanwhile.
+                // Takım Kur ends on the team screen, unless the user left the form meanwhile.
                 WhenTeamDone(entry.id) { id ->
                     if (nav.currentDestination?.route == Routes.NEW_TEAM) nav.navigate(Routes.team(id)) { popUpTo(Routes.NEW_TEAM) { inclusive = true } }
                 }
@@ -565,8 +565,7 @@ fun VolleyStatApp(
             composable(Routes.TEAM) { entry ->
                 val id = entry.arguments?.getString("id").orEmpty()
                 // The screen's own read of the team, bound to its back stack entry: a rotation and a return from As ve Yedek
-                // Yerleri keep it, another visit reads afresh. A read of the list and an earlier screen's answer leave it
-                // alone (P6-C1, P6-C2).
+                // Yerleri keep it, another visit reads afresh. A read of the list and an earlier screen's answer leave it alone.
                 val screen = entry.id
                 val team = state.serverTeams.teamOf(id)
                 val read = state.serverTeams.opened?.takeIf { it.screen == screen && it.id == id }
@@ -579,7 +578,7 @@ fun VolleyStatApp(
                     team, loading = team == null && read?.problem == null, problem = read?.problem,
                     onSeats = { viewModel.clearTeamProblem(); go(Routes.teamSeats(id)) }, onRetry = { viewModel.openTeam(id, screen) },
                     onBack = back,
-                    // The new members of the screen's first answer, which the app marks seen; the mark keeps the line (P6-C3).
+                    // The new members of the screen's first answer, which the app marks seen; the mark keeps the line.
                     recentJoins = read?.recentJoins,
                     myUserId = state.account.user?.id, logo = remember(logo) { logo?.asImageBitmap() }, busy = state.serverTeams.busy,
                     actionProblem = state.serverTeams.problem,
@@ -689,8 +688,8 @@ fun VolleyStatApp(
                 PasswordChangeScreen(
                     state.account, viewModel::changePassword, onBack = { viewModel.clearAccountProblem(); nav.popBackStack() },
                     onNewPasswordNotHandedOver = viewModel::newPasswordNotHandedOver,
-                    // A screen Android rebuilds comes back and speaks for itself at the confirmation (R2-D). A screen the user
-                    // left does not, so the view model names the change when it is confirmed (third review, B1).
+                    // A screen Android rebuilds comes back and speaks for itself at the confirmation. A screen the user
+                    // left does not, so the view model names the change when it is confirmed.
                     onGoneWithoutHandingOver = { reason -> if (activity?.isChangingConfigurations != true) viewModel.newPasswordNotHandedOver(reason) },
                 )
             }
@@ -859,7 +858,7 @@ fun VolleyStatApp(
 /**
  * Runs [then] once for a [mark] that the view model left in its state, after [clear] took the mark out. A callback given to the
  * view model holds the navigation of the activity it came from. Android may have rebuilt that activity (for a text size or a
- * language) by the time the call ends. A mark in the state reaches the navigation that is on the screen now (AP-2).
+ * language) by the time the call ends. A mark in the state reaches the navigation that is on the screen now.
  */
 @Composable
 private fun <T : Any> OnMark(mark: T?, clear: () -> Unit, then: (T) -> Unit) {
@@ -872,9 +871,9 @@ private fun <T : Any> OnMark(mark: T?, clear: () -> Unit, then: (T) -> Unit) {
 }
 
 /**
- * Stops the account call of a screen the user leaves: a busy server's repeats end there (design
- * 10.7, R10). A screen the system recreates for a language or a font size is not
- * left. Its call goes on, and the answer reaches the screen that comes back (review finding F8).
+ * Stops the account call of a screen the user leaves: a busy server's repeats end
+ * there. A screen the system recreates for a language or a font size is not
+ * left. Its call goes on, and the answer reaches the screen that comes back.
  */
 @Composable
 private fun StopAccountCallOnLeave(viewModel: AppViewModel) {
@@ -883,9 +882,9 @@ private fun StopAccountCallOnLeave(viewModel: AppViewModel) {
 }
 
 /**
- * A team screen's way back (P7-C2): the system back gesture or key does what the top bar's arrow does. Both clear the
+ * A team screen's way back: the system back gesture or key does what the top bar's arrow does. Both clear the
  * screen's refusal, and Takım Kur's also its logo, so neither shows on the screen the user returns to or on the next form.
- * While a team call is [busy] the arrow is off, and the system back does nothing either (APP-1 of the B4 review): the
+ * While a team call is [busy] the arrow is off, and the system back does nothing either: the
  * screen that sent the call stays and shows how it ended, as the app's other screens do while they wait, and for no longer
  * than they do (ApiClient.correctionTimeoutMs). A dialog that is open takes the system back first.
  */

@@ -187,7 +187,7 @@ class StandInKeystoreProvider : java.security.Provider("AndroidKeyStore", 1.0, "
 }
 
 /**
- * The keystore key that seals session.bin, device.bin and deletions.bin (review finding S3). A key
+ * The keystore key that seals session.bin, device.bin and deletions.bin. A key
  * the keystore reports as lost for good is replaced once, so the phone can keep a session again.
  * Any other keystore error keeps the key: the call is tried once more and otherwise fails alone.
  */
@@ -244,7 +244,7 @@ class KeystoreSessionCipherTest {
         }
     }
 
-    // The checker's regression of S3: Keystore2's getKey turns every keystore error but KEY_NOT_FOUND into an
+    // Keystore2's getKey turns every keystore error but KEY_NOT_FOUND into an
     // UnrecoverableKeyException, and Cipher.init turns every error of the operation into an InvalidKeyException.
     // One error that passes must not cost the key, and with it the session, the device tokens and the doubts.
 
@@ -320,7 +320,7 @@ class KeystoreSessionCipherTest {
         }
     }
 
-    // The second review's R2-C: AndroidKeyStore's doFinal wraps a keystore error in an IllegalBlockSizeException (an
+    // AndroidKeyStore's doFinal wraps a keystore error in an IllegalBlockSizeException (an
     // operation Keystore2 pruned, SYSTEM_ERROR, OPERATION_BUSY). Such an error may pass like any other keystore error.
 
     private val failingFinishes = listOf(KeystoreCode.INVALID_OPERATION_HANDLE, KeystoreCode.SYSTEM_ERROR, KeystoreCode.OPERATION_BUSY)
@@ -367,7 +367,7 @@ class KeystoreSessionCipherTest {
         assertReadable(files)
     }
 
-    // The second review's problem 4: a phone may refuse the reflective read of the internal code. On API 33 and later
+    // A phone may refuse the reflective read of the internal code. On API 33 and later
     // the public code alone must then name a corrupted or missing key; below API 33 only the internal code can.
 
     /** Runs [block] with the internal-code reader refusing, as a platform that hides getErrorCode() does. */
