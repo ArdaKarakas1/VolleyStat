@@ -11,7 +11,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Parça | Durum |
 | --- | --- |
 | Android uygulaması (UI Tasarım V1, on ekran) | Var. Ekran çizimleri, gezinme ve sunucuyla uçtan uca akış testli. Kimse uygulamayı gerçek telefonda denemedi. |
-| Kamera kaydı (CameraX) ve klip oynatma (Media3) | Var. CI emülatöründe testli. Klip maçı çeken telefonda telefondaki dosyadan, başka durumda sunucudan gelir (ADR-0122). Kişi kaydın kopyasını uygulamanın dışına kaydeder. Gerçek telefonda deneme yok. |
+| Kamera kaydı (CameraX) ve klip oynatma (Media3) | Var. Kamera kaydı ve sunucudan klip oynatma CI emülatöründe testli. Telefondaki dosyadan klip ve kaydın kopyası yalnız JVM testlerinde denendi (ADR-0122). Gerçek telefonda deneme yok. |
 | Video yükleme (parçalı, kaldığı yerden devam, SHA-256) | Çalışıyor, testli. Yükleme uygulama açıkken sürer. Bağlantı koparsa uygulama kendisi yeniden dener. Yükleme bitince analiz kendiliğinden başlar (ADR-0121). |
 | Video dosya doğrulaması (ffprobe) | Çalışıyor, sentetik kliplerle testli. Sunucu sahneyi ölçmez. |
 | Analiz işi, doğrulama kartları, rapor (API 0.7) | Çalışıyor, testli. Rapor yalnız kullanıcı kararlarından oluşur. |
