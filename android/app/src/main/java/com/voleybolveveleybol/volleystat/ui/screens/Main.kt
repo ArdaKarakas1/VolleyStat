@@ -205,7 +205,7 @@ fun HomeScreen(
     val name = state.account.user?.displayName?.trim().orEmpty()
     val reports = state.matches.count { it.status == MatchStatus.REPORT_READY || it.status == MatchStatus.NEEDS_REVIEW }
     // The teams the server holds (slice B4). While the list is unread, or its read failed, the row names no count: "Henüz
-    // takım yok" would be false for an account with teams (plan D2).
+    // takım yok" would be false for an account with teams.
     val serverTeams = state.serverTeams.teams
     // What needs the user now: unfinished uploads, rejected files, analysis in progress, open reviews.
     val attention = state.matches.filter { it.status != MatchStatus.REPORT_READY && it.status != MatchStatus.FILE_ACCEPTED }
@@ -216,7 +216,7 @@ fun HomeScreen(
         )
         if (state.saveFailed) Notice(stringResource(R.string.store_save_failed), Tone.NEGATIVE)
         if (state.account.sessionNotKept) Notice(stringResource(R.string.session_not_kept), Tone.CAUTION)
-        // The operator reset the password: the app suggests a new one (design 3.4).
+        // The operator reset the password: the app suggests a new one.
         if (state.account.user?.passwordTemporary == true) Notice(stringResource(R.string.password_temporary), Tone.CAUTION)
         NewMatchCard(onNewMatch)
         if (state.draft.started || attention.isNotEmpty()) {
@@ -410,8 +410,8 @@ fun ProfileScreen(
  * The server this debug build talks to, and a test of it. The login and register screens show it
  * too, so a phone on USB can reach its server before anyone is signed in. A build without a server
  * address says so. While someone is signed in the choice is read-only: the session belongs to the
- * server that opened it (review finding S5). It also waits while an account call is on its way, so
- * a login's answer comes back to the server it went to (second review, R2-B).
+ * server that opened it. It also waits while an account call is on its way, so
+ * a login's answer comes back to the server it went to.
  */
 @Composable
 fun ServerSection(state: AppUiState, onServerTarget: (ServerTarget) -> Unit, onTestServer: () -> Unit) {

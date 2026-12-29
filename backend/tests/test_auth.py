@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 
 from app import accounts
 from app.main import create_app
+from app.writerlock import WriterLock
+from tests.helpers import as_account, claim, create_team, invite_of, join_rows, seed_member, serve, session_for
 
 PASSWORD = "uzun-ve-tuhaf-bir-sifre"
 # Read when the module loads, before the fixture below lowers the cost for speed.
@@ -389,7 +391,8 @@ def test_the_operator_code_is_stored_as_a_digest(gated, storage):
     assert rows(storage, "SELECT code_hash, kind FROM operator_codes") == [(hashlib.sha256(plain.encode()).hexdigest(), "SIGNUP")]
 
 
-def test_a_link_finds_no_invite_before_invites_exist(gated):
+def test_a_link_that_no_invite_has_opens_no_account(gated):
+    # What an invite opens stands in test_signup_links.py.
     for link in ({"token": "x" * 22}, {"code": "K7QF-2M9X"}):
         response = register(gated, link=link)
         assert (response.status_code, error(response)["code"]) == (404, "LINK_NOT_FOUND")
@@ -644,6 +647,51 @@ def test_deleting_the_account_removes_every_trace(api, storage):
     for trace in ("silinecek.kisi", "Silinecek Kişi", body["user"]["id"]):
         assert trace.encode() not in files, trace
     assert login(api, username="silinecek.kisi").status_code == 401
+
+
+def test_a_deletion_gives_the_seat_and_the_places_of_the_account_to_the_people_who_wait(storage, fake_clock):
+    """The account has a seat in the first team, decides on one in the second team and gave one back in the third.
+    Nobody else sends a request, so what the pools show afterwards comes from the deletion itself."""
+    with serve(storage, "none", clock=fake_clock) as client:
+        session_for(storage, "silinecek.kisi", password=PASSWORD)
+        leaving = as_account(client, storage, "silinecek.kisi")
+        teams = [create_team(client, substituteSeats=0) for _ in range(3)]
+        for team in teams:
+            for member in ("silinecek.kisi" if team is teams[0] else "test.as0", "test.as1", "test.as2", "test.as3"):
+                seed_member(storage, team["id"], member)
+        # Five of six seats are taken in each team. The first person to claim decides on the sixth, the next one waits.
+        tokens = [invite_of(client, team["id"])["token"] for team in teams]
+        attempts = {}
+        for number, person in enumerate(("test.bir", "silinecek.kisi", "silinecek.kisi")):
+            for name in (person, f"test.sirada{number}"):
+                claimed = claim(as_account(client, storage, name), tokens[number])
+                assert claimed.status_code == 201, claimed.text
+                attempts[number, name] = claimed.json()["id"]
+        given_back = f"/v1/join-attempts/{attempts[2, 'silinecek.kisi']}"
+        assert leaving.delete(given_back).status_code == 204
+
+        def pools():
+            versions = dict(rows(storage, "SELECT id, queue_version FROM seat_pools"))
+            return [(versions[team["poolId"]],
+                     [(row["state"], row["seat"]) for row in join_rows(storage, team["poolId"])]) for team in teams]
+
+        holding, waiting, offered = ("HOLDING", "STARTER"), ("WAITING", None), ("OFFERED", "STARTER")
+        before = pools()
+        assert [states for _version, states in before] == [
+            [holding, waiting], [holding, waiting], [("REJECTED", "STARTER"), offered]]
+        assert client.get(given_back).json()["error"]["code"] == "NOT_YOUR_ATTEMPT"
+
+        assert leaving.post("/v1/me/delete", json={"password": PASSWORD}).status_code == 204
+        assert pools() == [(version + 1, states) for (version, _states), states in zip(
+            before, ([holding, offered], [offered], [offered]))]
+        # The person who waited polls the state that the deletion published.
+        for number in range(3):
+            shown = as_account(client, storage, f"test.sirada{number}").get(
+                f"/v1/join-attempts/{attempts[number, f'test.sirada{number}']}").json()
+            assert (shown["state"], shown["seat"]) == offered
+        # An attempt that had ended leaves the memory as well, not only the file.
+        gone = client.get(given_back)
+        assert (gone.status_code, error(gone)["code"]) == (404, "ATTEMPT_NOT_FOUND")
 
 
 # --- the hash pool ------------------------------------------------------------------------------
@@ -1330,6 +1378,23 @@ def test_an_ended_session_is_removed_when_it_is_shown(api, storage, clock):
     clock.advance(days=31)
     assert api.get("/v1/me", headers=bearer(token)).status_code == 401
     assert rows(storage, "SELECT COUNT(*) FROM sessions") == [(0,)]
+
+
+def test_a_made_up_token_takes_no_place_among_the_writers(api, storage, clock, monkeypatch):
+    """Every write of the server waits in one line, the joins too. A token that opens nothing must not stand in it,
+    because anybody can send as many of them as they like. A session that ended is removed once."""
+    token = token_of(register(api))
+    writes = []
+    held = WriterLock.held
+    monkeypatch.setattr(WriterLock, "held", lambda *arguments: writes.append(1) or held(*arguments))
+    for made_up in (api.get("/v1/me", headers=bearer("x" * 43)), api.post("/v1/auth/logout", headers=bearer("x" * 43)),
+                    api.post("/v1/links/resolve", headers=bearer("x" * 43), json={"token": "x" * 22})):
+        assert (made_up.status_code, error(made_up)["code"]) == (401, "AUTH_REQUIRED")
+    assert writes == []
+    clock.advance(days=31)
+    for _ in range(2):
+        assert api.get("/v1/me", headers=bearer(token)).status_code == 401
+    assert writes == [1] and rows(storage, "SELECT COUNT(*) FROM sessions") == [(0,)]
 
 
 def test_a_session_records_its_use_exactly_an_hour_later(api, storage, clock):

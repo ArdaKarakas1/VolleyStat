@@ -1,5 +1,5 @@
-"""The team logo check: a simple lossy WebP and nothing else (docs/API_V1.md, section 10, Takımlar; design v5.1
-section 4.2; ADR-0120).
+"""The team logo check: a simple lossy WebP and nothing else (docs/API_V1.md, section 10, Takımlar;
+ADR-0120).
 
 The app draws the logo on an opaque background and encodes two lossy WebP files: 256 px for members and 128 px for
 link views. The server keeps a file only when it is exactly this:
@@ -21,7 +21,7 @@ from __future__ import annotations
 import struct
 
 KIB = 1024
-# (largest side in pixels, largest file in bytes) of each image of a logo (design 4.2; plan U13).
+# (largest side in pixels, largest file in bytes) of each image of a logo.
 SIZES: dict[str, tuple[int, int]] = {"large": (256, 36 * KIB), "small": (128, 8 * KIB)}
 
 _RIFF_HEADER = 12  # "RIFF", the RIFF size, "WEBP"

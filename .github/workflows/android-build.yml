@@ -82,7 +82,7 @@ jobs:
           VOLLEYSTAT_E2E_VIDEO: ${{ runner.temp }}/clip.mp4
         run: ./gradlew --no-daemon :app:testDebugUnitTest --tests '*E2eTest*'
       - name: The end-to-end tests must have run, not skipped
-        run: python tools/require_tests_ran.py android/app/build/test-results/testDebugUnitTest 24
+        run: python tools/require_tests_ran.py android/app/build/test-results/testDebugUnitTest 25
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -152,9 +152,9 @@ jobs:
           if-no-files-found: warn
 
   device-api26:
-    # Design 10.5: on API 26 to 29 the app encodes the logo with CompressFormat.WEBP instead of WEBP_LOSSY. This job runs
-    # only LogoDeviceTest on an API 26 emulator, which sends the app's logo to the backend (plan U21) and turns a camera
-    # photo by its EXIF orientation, which BitmapFactory before API 28 does not do by itself (P7-C1).
+    # On API 26 to 29 the app encodes the logo with CompressFormat.WEBP instead of WEBP_LOSSY. This job runs
+    # only LogoDeviceTest on an API 26 emulator, which sends the app's logo to the backend and turns a camera
+    # photo by its EXIF orientation, which BitmapFactory before API 28 does not do by itself.
     name: The team logo on an API 26 emulator
     runs-on: ubuntu-latest
     timeout-minutes: 45

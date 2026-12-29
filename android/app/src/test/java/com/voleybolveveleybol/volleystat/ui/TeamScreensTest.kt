@@ -81,7 +81,7 @@ import androidx.compose.ui.unit.dp
 import com.voleybolveveleybol.volleystat.model.TeamRules
 import org.robolectric.annotation.GraphicsMode
 
-/** The team screens of slice B4 (plan P6): the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri. All names are invented. */
+/** The team screens of slice B4: the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri. All names are invented. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -140,7 +140,7 @@ class TeamScreensTest {
     }
 
     /**
-     * APP-2 of the B4 review: the server takes team names of up to 40 characters. A title that needs more than two lines
+     * The server takes team names of up to 40 characters. A title that needs more than two lines
      * shows two of them and ends with an ellipsis, so the user sees that the name goes on.
      */
     @Test fun aLongTeamNameEndsWithAnEllipsisInTheTitleOnASmallPhoneWithLargeText() {
@@ -153,7 +153,7 @@ class TeamScreensTest {
     }
 
     /**
-     * RE-2 and AP-5 of the last B4 check: large text needs more height for two lines than the bar's usual 64 dp. The bar
+     * Large text needs more height for two lines than the bar's usual 64 dp. The bar
      * grows for such a title, so a title of two lines shows both and none of its words is lost. A title of one line, and
      * two lines of the usual text, leave the bar as it is.
      */
@@ -185,7 +185,7 @@ class TeamScreensTest {
     }
 
     /**
-     * AP-4 of the last B4 check: the refusal of the substitute type and its hint are long. On a small phone with large text
+     * The refusal of the substitute type and its hint are long. On a small phone with large text
      * they scroll in their own part above Kaydet, so the user reaches the form and can follow the hint.
      */
     @Test fun theSeatsRefusalLeavesRoomForTheFormOnASmallPhoneWithLargeText() {
@@ -216,7 +216,7 @@ class TeamScreensTest {
     }
 
     /**
-     * AP-1 of the last B4 check: a keyboard sends one digit at a time. The colon that the field draws stays out of the way
+     * A keyboard sends one digit at a time. The colon that the field draws stays out of the way
      * of the next digit on Takım Kur and on Takım Ayarları, and the server gets the time as the user typed it.
      */
     @Test fun aTimeTypedDigitByDigitGoesOutAsTyped() {
@@ -329,7 +329,7 @@ class TeamScreensTest {
 
     /**
      * A day without a valid time is no schedule the server takes (it answers 422 VALIDATION_ERROR), so Takım Kur stays
-     * off until the time is complete and valid, or until the day goes back to Yok (P6 checker, M7).
+     * off until the time is complete and valid, or until the day goes back to Yok.
      */
     @Test fun takimKurStaysOffWhileADayHasNoValidTime() {
         val sent = mutableListOf<TeamDraft>()
@@ -464,7 +464,7 @@ class TeamScreensTest {
         assertEquals(4 to mapOf("u-2" to Seat.SUBSTITUTE), saved.last())
     }
 
-    @Test fun noTeamScreenOffersAnInviteOrACodeBeforeInvitesExist() {
+    @Test fun noTeamScreenOffersAnInviteOrACodeBeforeAScreenShowsAnInvite() {
         val screens: List<@Composable () -> Unit> = listOf(
             { TeamsScreen(TeamsUi(teams = listOf(team(members = squad, newJoins = 1))), {}, {}, {}) },
             { TeamsScreen(TeamsUi(teams = emptyList()), {}, {}, {}) },
@@ -481,13 +481,13 @@ class TeamScreensTest {
             assertTrue("the screen shows something", all.isNotEmpty())
             all.forEach { shown ->
                 listOf("Kod Gir", "davet", "bağlantı", "Paylaş", "kod").forEach { word ->
-                    assertFalse("'$shown' names $word before invites exist", shown.contains(word, ignoreCase = true))
+                    assertFalse("'$shown' names $word before a screen shows an invite", shown.contains(word, ignoreCase = true))
                 }
             }
         }
     }
 
-    // ----- P7: member management, Çıkarılanlar and the settings -----
+    // ----- member management, Çıkarılanlar and the settings -----
 
     private val me = "u-1"
 
@@ -497,7 +497,7 @@ class TeamScreensTest {
 
     private fun button(label: String) = compose.onNode(hasClickAction() and hasText(label))
 
-    @Test fun theRemovalDialogNamesTheBlockAndOffersNoLinkSwitchBeforeInvitesExist() {
+    @Test fun theRemovalDialogNamesTheBlockAndOffersNoLinkSwitchBeforeAScreenShowsAnInvite() {
         val removed = mutableListOf<String>()
         teamScreen(team(members = squad), TeamActions(onRemove = { id, done -> removed += id; done() }))
         // The captain's own row has no menu; another member's row has one.
@@ -506,7 +506,7 @@ class TeamScreensTest {
         compose.onNodeWithText(text(R.string.action_remove_member)).performClick()
         assertTrue(shown(text(R.string.member_remove_title, "Ece")))
         assertTrue(shown(text(R.string.member_remove_body_no_invite)))
-        // No Bağlantıyı da Yenile before invites exist (plan U2, U4): no switch and no word of a link.
+        // No Bağlantıyı da Yenile before a screen shows an invite: no switch and no word of a link.
         assertTrue(compose.onAllNodes(androidx.compose.ui.test.isToggleable()).fetchSemanticsNodes().isEmpty())
         everything().forEach { shown -> listOf("bağlantı", "Yenile", "davet").forEach { assertFalse("'$shown' names $it", shown.contains(it, ignoreCase = true)) } }
         // Vazgeç sends nothing; Takımdan Çıkar sends the member.
@@ -561,7 +561,7 @@ class TeamScreensTest {
 
     @Test fun aCaptainWithMembersSeesNoTakimdanAyrilEither() {
         teamScreen(team(members = squad))
-        assertFalse("a captain hands the captaincy on and never leaves (plan U8)", shown(text(R.string.action_leave_team)))
+        assertFalse("a captain hands the captaincy on and never leaves", shown(text(R.string.action_leave_team)))
         assertTrue(shown(text(R.string.action_delete_team)))
     }
 
@@ -590,7 +590,7 @@ class TeamScreensTest {
     }
 
     /**
-     * P7-C3: a question stays open only while the screen offers the button that asked it. The captain's transfer went
+     * A question stays open only while the screen offers the button that asked it. The captain's transfer went
      * through but its answer was lost; the repeat answers CAPTAIN_ONLY and the list read shows the member view. The
      * transfer, removal and deletion questions close, and the refusal stays on the screen. Takımdan Ayrıl's question
      * closes once the account became the captain.
@@ -699,7 +699,7 @@ class TeamScreensTest {
         assertEquals(2, compose.onAllNodes(hasClickAction() and hasText(text(R.string.action_unblock))).fetchSemanticsNodes().size)
         compose.onAllNodes(hasClickAction() and hasText(text(R.string.action_unblock)))[1].performClick()
         assertEquals(listOf("u-8"), unblocked)
-        // While Engeli Kaldır waits for the server the arrow is off, as on the other team screens (APP-1 of the B4 review):
+        // While Engeli Kaldır waits for the server the arrow is off, as on the other team screens:
         // the refusal that may come shows here, not on the team screen.
         busy = true
         compose.waitForIdle()
@@ -774,7 +774,7 @@ class TeamScreensTest {
     }
 
     /**
-     * AP-7 of the last B4 check: while the app prepares the picked picture it has sent nothing, so neither form says that it
+     * While the app prepares the picked picture it has sent nothing, so neither form says that it
      * waits for the server. The buttons that need the logo are off, and the way back is on.
      */
     @Test fun theFormsSayThatTheAppPreparesThePictureAndKeepTheWayBack() {
@@ -812,7 +812,7 @@ class TeamScreensTest {
     }
 
     /**
-     * AP-8 of the last B4 check: the server takes any character in a name that has a letter or a digit. A word's initial is
+     * The server takes any character in a name that has a letter or a digit. A word's initial is
      * its first letter or digit, so half an emoji or a bracket never stands in the circle.
      */
     @Test fun theInitialsAreLettersAndDigits() {

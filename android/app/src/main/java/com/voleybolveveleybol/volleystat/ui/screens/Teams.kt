@@ -95,7 +95,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
-// ----- Texts (design 2.12 F and 10.7; plan P6) -----
+// ----- Texts -----
 
 private val turkish = Locale.forLanguageTag("tr-TR")
 
@@ -113,7 +113,7 @@ fun teamProblemText(problem: TeamProblem): AccountText = when (problem) {
     TeamProblem.IdTaken -> AccountText(R.string.account_refused)
     is TeamProblem.Limit -> when {
         problem.limit == null -> AccountText(R.string.account_refused)
-        // Kaptanlığı Devret: the member's limit, named by the display name the team showed (P7).
+        // Kaptanlığı Devret: the member's limit, named by the display name the team showed.
         problem.scope == TeamLimitScope.CAPTAIN && problem.memberName != null -> AccountText(R.string.transfer_captain_limit, listOf(problem.memberName, problem.limit))
         // A transfer's refusal whose member the app can not name names no one.
         problem.userId != null -> AccountText(R.string.account_refused)
@@ -155,7 +155,7 @@ fun teamProblemText(problem: TeamProblem): AccountText = when (problem) {
 }
 
 /**
- * The hint below a refusal of the substitute type (S8 of the design's v5 checkers): only when the refused call moved a
+ * The hint below a refusal of the substitute type: only when the refused call moved a
  * starter to a substitute seat. While the substitutes the change needs fit the bound of 6, a higher count or a swap
  * helps; above it only a swap does.
  */
@@ -183,7 +183,7 @@ private fun seatName(seat: Seat) = stringResource(if (seat == Seat.STARTER) R.st
 
 /**
  * The first letter or digit of the first two words that have one. The server takes any character in a name, so a word can
- * start with a bracket or an emoji: neither is an initial, and an emoji is more than one UTF-16 unit (AP-8).
+ * start with a bracket or an emoji: neither is an initial, and an emoji is more than one UTF-16 unit.
  */
 internal fun teamInitials(name: String): String = name.split(' ').mapNotNull(::firstLetterOrDigit).take(2).joinToString("").uppercase(turkish)
 
@@ -197,7 +197,7 @@ private fun firstLetterOrDigit(word: String): String? {
     return null
 }
 
-/** The team's initials on a tinted circle. P7 puts the logo in its place. The name beside it says the same, so it is silent. */
+/** The team's initials on a tinted circle, for a team without a logo. The name beside it says the same, so it is silent. */
 @Composable
 private fun TeamInitials(name: String, size: Int = 48) {
     val initials = teamInitials(name)
@@ -252,7 +252,7 @@ private fun Waiting(text: String) {
 private fun formNotices(busy: Boolean, problem: TeamProblem?, preparingLogo: Boolean = false): (@Composable ColumnScope.() -> Unit)? {
     if (!busy && !preparingLogo && problem == null) return null
     return {
-        // The app has sent nothing while it prepares the picture, so it does not speak of the server's answer (AP-7).
+        // The app has sent nothing while it prepares the picture, so it does not speak of the server's answer.
         if (busy || preparingLogo) {
             Text(stringResource(if (busy) R.string.account_waiting else R.string.logo_preparing), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.announced())
         }
@@ -271,7 +271,7 @@ private fun ReadProblem(problem: TeamProblem, onRetry: () -> Unit) {
     if (!final) SecondaryButton(stringResource(R.string.action_retry), onRetry)
 }
 
-// ----- The Teams tab (design 10.1) -----
+// ----- The Teams tab -----
 
 /** Takımlar: the account's teams with the role, the seat line and the new-member badge; Takım Kur. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -282,7 +282,7 @@ fun TeamsScreen(ui: TeamsUi, onCreate: () -> Unit, onOpen: (String) -> Unit, onR
         ScreenTitle(stringResource(R.string.nav_teams))
         when {
             teams == null && ui.loadProblem != null && !ui.loading -> ReadProblem(ui.loadProblem, onRetry)
-            // Unread is no empty list: the app waits for the server's answer (plan D2).
+            // Unread is no empty list: the app waits for the server's answer.
             teams == null -> Waiting(stringResource(R.string.teams_loading))
             teams.isEmpty() -> {
                 ui.loadProblem?.let { Notice(teamProblemMessage(it), Tone.NEGATIVE, Modifier.announced()) }
@@ -349,7 +349,7 @@ fun TeamCreateScreen(
     var day by rememberSaveable { mutableStateOf(0) }
     var time by rememberSaveable { mutableStateOf("") }
     var jersey by rememberSaveable { mutableStateOf("") }
-    // A day needs a valid time: the server refuses any other schedule (422), so nothing goes before it holds (M7).
+    // A day needs a valid time: the server refuses any other schedule (422), so nothing goes before it holds.
     val ready = name.isNotBlank() && scheduleReady(day, time)
     val label = stringResource(R.string.action_create_team)
     FlowScaffold(
@@ -377,7 +377,7 @@ fun TeamCreateScreen(
                 (0..TeamRules.SUBSTITUTES_MAX).map { it.toString() }, substitutes,
                 onSelect = { count ->
                     substitutes = count
-                    // Without a substitute seat the creator takes a starter seat (design 2.12 F).
+                    // Without a substitute seat the creator takes a starter seat.
                     if (count == 0) mySeat = Seat.STARTER
                     onEdit()
                 },
@@ -411,7 +411,7 @@ private fun typedTime(typed: String): String {
 
 /**
  * Draws the colon of the time between the digits the field holds. The colon is no part of the field's text, so it never
- * moves the cursor away from the digit the user typed last (AP-1 of the last B4 check).
+ * moves the cursor away from the digit the user typed last.
  */
 private val timeColon = VisualTransformation { digits ->
     TransformedText(
@@ -468,7 +468,7 @@ private fun LogoSection(name: String, logo: ImageBitmap?, enabled: Boolean, remo
 // ----- The team screen (team/{id}) -----
 
 /**
- * The team screen's actions of plan P7. [onSettings], [onBlocked] and [onJersey] open their screens. [onRemove] and
+ * The team screen's actions. [onSettings], [onBlocked] and [onJersey] open their screens. [onRemove] and
  * [onTransfer] get a callback that closes their dialog once the server took the change; [onLeave] and [onDelete] end on
  * another screen. [onDismiss] runs when a dialog closes without a change, so the refusal it showed goes with it.
  */
@@ -492,8 +492,8 @@ fun memberMenuTag(userId: String) = "member-menu-$userId"
  * screen's first answer, which the app marks seen), the hint about a free starter seat, a menu on every other member's
  * row (Kaptanlığı Devret, Takımdan Çıkar), and As ve Yedek Yerleri, Takım Ayarları, Çıkarılanlar and Takımı Sil. Every
  * member sets their own jersey (Forma Numaran); a member who is not the captain can leave (Takımdan Ayrıl). A captain
- * never sees Takımdan Ayrıl: a sole captain deletes the team, and a captain with members hands the captaincy on first
- * (plan U8). [team] is null while the app reads it or after the read failed. [problem] is the screen's read;
+ * never sees Takımdan Ayrıl: a sole captain deletes the team, and a captain with members hands the captaincy on
+ * first. [team] is null while the app reads it or after the read failed. [problem] is the screen's read;
  * [actionProblem] the refusal of the last action, which a dialog shows while it is open.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -558,7 +558,7 @@ fun TeamScreen(
     if (team == null) return
     val open = dialog ?: return
     val member = team.members.firstOrNull { it.userId == open.substringAfter(':') }
-    // A question stays open only while the screen offers the button that asked it (P7-C3): the captain's questions close
+    // A question stays open only while the screen offers the button that asked it: the captain's questions close
     // once the account is no captain any more, and Takımdan Ayrıl's once it is the captain. The refusal that came with the
     // change stays on the screen.
     val offered = if (open == "leave") !team.captain else team.captain
@@ -767,7 +767,7 @@ private fun removalDay(at: String): String =
     runCatching { Instant.parse(at).atZone(ZoneId.systemDefault()).toLocalDate().format(dayFormat) }.getOrElse { at.take(10) }
 
 /**
- * Çıkarılanlar (captain, design 4.3): the accounts the captain removed, in the order of their removal, each with Engeli
+ * Çıkarılanlar (captain): the accounts the captain removed, in the order of their removal, each with Engeli
  * Kaldır. [read] is the screen's read of the list; [problem] the refusal of the last Engeli Kaldır.
  */
 @Composable
@@ -804,8 +804,8 @@ private fun BlockedRow(blocked: BlockedMember, enabled: Boolean, onUnblock: () -
 // ----- Forma Numaran (team/{id}/jersey) -----
 
 /**
- * Forma Numaran (design 2.12 E, plan U6): the account's own jersey in this team, 1 to 99. An empty field clears it. Kaydet
- * sends it; Şimdi Değil goes back. It is a screen, as the design's join flow has it (10.1 `join/{poolId}/jersey`).
+ * Forma Numaran: the account's own jersey in this team, 1 to 99. An empty field clears it. Kaydet
+ * sends it; Şimdi Değil goes back. It is a screen of its own, so that a person who just joined a team can be asked here too.
  */
 @Composable
 fun TeamJerseyScreen(current: Int?, busy: Boolean, problem: TeamProblem?, onSave: (Int?) -> Unit, onEdit: () -> Unit, onBack: () -> Unit) {

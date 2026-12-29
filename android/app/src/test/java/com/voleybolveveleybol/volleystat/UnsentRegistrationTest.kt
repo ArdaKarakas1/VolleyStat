@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The fourth review's D2 (the reader's probes): a registration that could not even connect never reached
+ * A registration that could not even connect never reached
  * the server, so the app does not mark it as one the server may have done. A later USERNAME_TAKEN for that
  * username then sends no login with the typed password to whoever owns the username.
  */

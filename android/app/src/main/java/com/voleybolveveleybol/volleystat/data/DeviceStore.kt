@@ -6,7 +6,7 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * device.json (design 10.3): what the phone remembers whoever is signed in. It holds no personal
+ * device.json: what the phone remembers whoever is signed in. It holds no personal
  * data and no secret, so it is plain JSON.
  *
  * Before its first save the store reads the settings of the single file app 0.7 kept

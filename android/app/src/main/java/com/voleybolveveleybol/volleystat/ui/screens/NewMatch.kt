@@ -130,7 +130,7 @@ fun FlowScaffold(
     /**
      * What the screen says right above its [actions]: that it waits, or why the server refused. Large text on a small phone
      * can make this longer than the screen, so it takes at most [NOTICES_SHARE] of the height and scrolls in it: the form and
-     * the buttons stay in reach (AP-4 of the last B4 check). Null when there is nothing to say.
+     * the buttons stay in reach. Null when there is nothing to say.
      */
     notices: (@Composable ColumnScope.() -> Unit)? = null,
     actions: (@Composable ColumnScope.() -> Unit)? = null,
@@ -140,7 +140,7 @@ fun FlowScaffold(
 ) {
     // The usual bar has room for two lines of the usual text. A title that needs a second line the bar has no room for, as
     // team names in large text do, makes the bar taller, so both lines show. A title longer than two lines ends with an
-    // ellipsis, so the user sees that it goes on (APP-2 of the B4 review; RE-2 and AP-5 of the last check).
+    // ellipsis, so the user sees that it goes on.
     val titleStyle = MaterialTheme.typography.titleLarge
     var tallBar by remember { mutableStateOf(false) }
     val barHeight = TopAppBarDefaults.TopAppBarExpandedHeight.let { usual ->

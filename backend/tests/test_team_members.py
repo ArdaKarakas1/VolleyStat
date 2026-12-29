@@ -1,11 +1,12 @@
 """Team members: jerseys, leaving, removal and blocks, the new-member badge, the captaincy transfer, team deletion and
-the team step of account deletion (docs/API_V1.md, section 10, Takımlar; design v5.1 sections 3.7, 4.3 and 4.6;
-ADR-0120).
+the team step of account deletion (docs/API_V1.md, section 10, Takımlar; ADR-0120).
 
-B4 has no join, so the members a test needs are seeded straight into SQLite (tests.helpers.seed_member).
-Every team name and username below is made up by the tests.
+The members a test needs are seeded straight into SQLite (tests.helpers.seed_member). What these routes do to the
+people who are joining at the same time stands in test_join_teams.py. Every team name and username below is made up by
+the tests.
 """
 import sqlite3
+import struct
 import threading
 import time
 import uuid
@@ -14,7 +15,9 @@ from datetime import timedelta
 import pytest
 
 from app import accounts, teams
-from tests.helpers import OWNER, STRANGER, as_account, create_team, rows, seed_member, user_id_of
+from tests.helpers import (
+    OWNER, STRANGER, as_account, claim, create_team, execute, invite_of, rows, seed_member, session_for, user_id_of,
+)
 from tests.test_access import refused_as, snapshot
 from tests.test_match_delete import (  # noqa: F401 (cheap_hashing is a fixture)
     DELETED_NAME, DELETED_USER, cheap_hashing, database_bytes, delete_account, deleting_account,
@@ -46,14 +49,32 @@ def captain_of(team):
 
 
 def team_rows(storage, team):
-    """Every row the team owns: the team, its pool, its memberships and its pool's blocks."""
+    """Every row the team owns: the team, its pool, its memberships, and its pool's blocks, links and attempts."""
     return {"teams": rows(storage, "SELECT * FROM teams WHERE id=?", team["id"]),
             "seat_pools": rows(storage, "SELECT * FROM seat_pools WHERE id=? OR team_id=?", team["poolId"], team["id"]),
             "memberships": rows(storage, "SELECT * FROM memberships WHERE team_id=?", team["id"]),
-            "pool_blocks": rows(storage, "SELECT * FROM pool_blocks WHERE pool_id=?", team["poolId"])}
+            "pool_blocks": rows(storage, "SELECT * FROM pool_blocks WHERE pool_id=?", team["poolId"]),
+            "share_links": rows(storage, "SELECT * FROM share_links WHERE pool_id=? OR team_id=?", team["poolId"], team["id"]),
+            "join_attempts": rows(storage, "SELECT * FROM join_attempts WHERE pool_id=?", team["poolId"])}
 
 
-NOTHING = {"teams": [], "seat_pools": [], "memberships": [], "pool_blocks": []}
+NOTHING = {"teams": [], "seat_pools": [], "memberships": [], "pool_blocks": [], "share_links": [], "join_attempts": []}
+
+
+def join_marks(client, storage, team, session_mark):
+    """Give the team a second invite and a person who decides on a seat, and return what the file then holds of them:
+    both digests of the live link and of its tombstone, and the id and the session of the attempt.
+
+    `session_mark` stands in for the start of the session's digest. The real one is also part of the session, which
+    stays when the team goes.
+    """
+    attempt = claim(as_account(client, storage, "test.katilan"), invite_of(client, team["id"])["token"])
+    assert attempt.status_code == 201, attempt.text
+    execute(storage, "UPDATE join_attempts SET opened_session=? WHERE id=?", session_mark, attempt.json()["id"])
+    links = rows(storage, "SELECT token_hash, COALESCE(code_hmac, closed_code_hmac) AS code, closed_reason FROM share_links"
+                          " WHERE pool_id=? ORDER BY rowid", team["poolId"])
+    assert [link["closed_reason"] for link in links] == ["RENEWED", None]
+    return (*[digest for link in links for digest in (link["token_hash"], link["code"])], attempt.json()["id"], session_mark)
 
 
 def captaincies(storage, user_id):
@@ -295,14 +316,16 @@ def test_a_captain_alone_who_leaves_deletes_the_team(client, storage):
     removed_id = seed_member(storage, team["id"], "test.cikarilan")
     assert remove(client, team["id"], removed_id).status_code == 204
     kept = create_team(client, name="Kalan Takım")
-    assert team_rows(storage, team)["pool_blocks"] != []
+    join_marks(client, storage, team, "5e55104a11ce0001")
+    assert all(team_rows(storage, team).values())
     left = remove(client, team["id"], captain_of(team))
     assert left.status_code == 204 and left.content == b""
     assert team_rows(storage, team) == NOTHING
     refused_as(client.get(team_url(team["id"])), 404, "TEAM_NOT_FOUND")
     assert [listed["id"] for listed in client.get("/v1/teams").json()["teams"]] == [kept["id"]]
-    # Both accounts stay.
-    assert {row["username"] for row in rows(storage, "SELECT username FROM users")} == {OWNER, "test.cikarilan"}
+    # Every account stays.
+    assert {row["username"] for row in rows(storage, "SELECT username FROM users")} == {OWNER, "test.cikarilan",
+                                                                                         "test.katilan"}
 
 
 def test_removing_someone_who_is_not_a_member_answers_404_member_not_found(client, storage, stranger):
@@ -446,6 +469,23 @@ def test_a_transfer_makes_the_member_captain_and_keeps_the_seats(client, storage
     assert transfer(heir, team["id"], captain_id).status_code == 200
     assert rows(storage, "SELECT user_id FROM memberships WHERE team_id=? AND role='CAPTAIN'", team["id"]) == [
         {"user_id": captain_id}]
+
+
+def test_a_captain_who_gets_the_team_back_finds_nobody_new_in_it(client, storage, clock):
+    """The mark of the first time as captain is no longer the right one: those who joined since then are not new."""
+    team = create_team(client, name="Kuzey Spor")
+    captain_id = captain_of(team)
+    clock.advance(minutes=1)
+    heir_id = seed_member(storage, team["id"], "test.varis")
+    assert transfer(client, team["id"], heir_id).status_code == 200
+    clock.advance(minutes=1)
+    seed_member(storage, team["id"], "test.oteki")
+    clock.advance(minutes=1)
+    assert transfer(as_account(client, storage, "test.varis"), team["id"], captain_id).status_code == 200
+    assert client.get(team_url(team["id"])).json()["newJoins"] == 0
+    clock.advance(minutes=1)
+    seed_member(storage, team["id"], "test.sonraki")
+    assert client.get(team_url(team["id"])).json()["newJoins"] == 1
 
 
 def test_a_transfer_to_a_member_who_captains_3_teams_answers_team_limit_reached_captain(client, storage):
@@ -652,7 +692,7 @@ def test_a_deleted_team_can_not_be_read_from_the_database_files(client, storage,
         assert remove(client, team["id"], removed_id).status_code == 204
         if how == "delete":
             seed_member(storage, team["id"], "test.uye", jersey=42)
-        marks = ("GizliTakimZQ9", "ZQ7X", team["id"], team["poolId"])
+        marks = ("GizliTakimZQ9", "ZQ7X", team["id"], team["poolId"], *join_marks(client, storage, team, "5e55104a11ce0002"))
         before = database_bytes(storage)
         assert all(mark.encode() in before for mark in marks), "the test can not see what it looks for"
 
@@ -713,13 +753,29 @@ def test_an_account_deletion_leaves_no_byte_of_its_only_member_team(storage, che
         try:
             assert bystander.execute("SELECT COUNT(*) FROM users").fetchone() == (1,)
             team = create_team(client, name="HesapTakimiZQ9", schedule={"weekday": 1, "time": "07:15"})
-            marks = ("HesapTakimiZQ9", "ZQ7X", team["id"], team["poolId"], user_id, DELETED_USER, DELETED_NAME)
+            marks = ["HesapTakimiZQ9", "ZQ7X", team["id"], team["poolId"], user_id, DELETED_USER, DELETED_NAME,
+                     *join_marks(client, storage, team, "5e55104a11ce0003")]
+            # The account also waits for a seat in another team, and it stands in the sign-up rows on both sides: it
+            # opened an account with its invite, and another captain's invite opened it.
+            monkeypatch.setattr(teams, "_random_tag", lambda: "KW4P")
+            captain = as_account(client, storage, "test.kaptan")
+            kept = create_team(captain, name="KalanTakimKW5")
+            own = claim(client, invite_of(captain, kept["id"])["token"])
+            assert own.status_code == 201, own.text
+            marks += [own.json()["id"], accounts.digest(session_for(storage, DELETED_USER))[:16]]
+            captain_id, opened, came = user_id_of(storage, "test.kaptan"), 1766530001.0625, 1766530002.1875
+            execute(storage, "INSERT INTO link_signups(creator_id, user_id, at) VALUES(?,?,?), (?,?,?)",
+                    user_id, captain_id, opened, captain_id, user_id, came)
+            marks = [mark.encode() for mark in marks] + [struct.pack(">d", opened)]
             before = database_bytes(storage)
-            assert all(mark.encode() in before for mark in marks), "the test can not see what it looks for"
+            assert all(mark in before for mark in marks), "the test can not see what it looks for"
             assert delete_account(client).status_code == 204
             after = database_bytes(storage)
             for mark in marks:
-                assert mark.encode() not in after, mark
-            assert rows(storage, "SELECT * FROM teams") == []
+                assert mark not in after, mark
+            # The other captain's count of new accounts stays, without the account.
+            assert rows(storage, "SELECT * FROM link_signups") == [{"creator_id": captain_id, "user_id": None, "at": came}]
+            assert b"KalanTakimKW5" in after and struct.pack(">d", came) in after
+            assert [each["id"] for each in rows(storage, "SELECT id FROM teams")] == [kept["id"]]
         finally:
             bystander.close()
