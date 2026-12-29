@@ -7,8 +7,9 @@ stretches that sit at the active level.
 
 This is a heuristic, not a model. On two old television recordings (panning side camera,
 cuts, replays) it found 6 of 141 rallies, against labels an AI wrote and no person
-confirmed (README.md); its accuracy on video from a fixed phone is not measured. It knows
-nothing about the ball, the court or the score, so it never proposes a winner and never
+confirmed (README.md). On one match from a camera that stands still behind the end line it
+proposed nothing (status NO_SEPARATION). Its accuracy on video from a phone is not measured.
+It knows nothing about the ball, the court or the score, so it never proposes a winner and never
 produces a confidence value.
 
 Intervals are on the timeline a player shows: 0 is the first video frame. The

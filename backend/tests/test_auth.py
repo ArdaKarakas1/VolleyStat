@@ -18,7 +18,9 @@ from fastapi.testclient import TestClient
 from app import accounts
 from app.main import create_app
 from app.writerlock import WriterLock
-from tests.helpers import as_account, claim, create_team, invite_of, join_rows, seed_member, serve, session_for
+from tests.helpers import (
+    as_account, claim, create_team, database_bytes, invite_of, join_rows, seed_member, serve, session_for,
+)
 
 PASSWORD = "uzun-ve-tuhaf-bir-sifre"
 # Read when the module loads, before the fixture below lowers the cost for speed.
@@ -90,7 +92,7 @@ def test_a_registration_answers_the_user_a_session_and_a_device_token(api, stora
     stored = rows(storage, "SELECT token_hash FROM sessions")[0][0]
     assert stored == hashlib.sha256(body["session"]["token"].encode()).hexdigest()
     assert rows(storage, "SELECT token_hash FROM login_devices")[0][0] == hashlib.sha256(body["deviceToken"].encode()).hexdigest()
-    database = b"".join(path.read_bytes() for path in storage.glob("volleystat.sqlite3*"))
+    database = database_bytes(storage)
     for secret in (PASSWORD, body["session"]["token"], body["deviceToken"]):
         assert secret.encode() not in database
     assert rows(storage, "SELECT signup_via FROM users") == [("OPEN",)]
@@ -643,7 +645,7 @@ def test_deleting_the_account_removes_every_trace(api, storage):
     assert api.get("/v1/me", headers=bearer(token)).status_code == 401
     for table in ("users", "sessions", "login_devices"):
         assert rows(storage, f"SELECT COUNT(*) FROM {table}") == [(0,)]
-    files = b"".join(path.read_bytes() for path in storage.glob("volleystat.sqlite3*"))
+    files = database_bytes(storage)
     for trace in ("silinecek.kisi", "Silinecek Kişi", body["user"]["id"]):
         assert trace.encode() not in files, trace
     assert login(api, username="silinecek.kisi").status_code == 401
@@ -1125,7 +1127,7 @@ def test_a_deleted_account_leaves_no_trace_while_another_connection_is_open(api,
     try:
         other.execute("SELECT 1").fetchall()
         assert api.post("/v1/me/delete", headers=bearer(body["session"]["token"]), json={"password": PASSWORD}).status_code == 204
-        files = b"".join(path.read_bytes() for path in storage.glob("volleystat.sqlite3*"))
+        files = database_bytes(storage)
         for trace in ("silinecek.kisi", "Silinecek Kişi", body["user"]["id"]):
             assert trace.encode() not in files, trace
     finally:
@@ -1327,7 +1329,7 @@ def test_a_deletion_waits_for_a_short_reader_before_it_empties_the_log(api, stor
     try:
         assert api.post("/v1/me/delete", headers=bearer(body["session"]["token"]), json={"password": PASSWORD}).status_code == 204
         finished.join()
-        files = b"".join(path.read_bytes() for path in storage.glob("volleystat.sqlite3*"))
+        files = database_bytes(storage)
         for trace in ("silinecek.kisi", "Silinecek Kişi"):
             assert trace.encode() not in files, trace
     finally:

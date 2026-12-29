@@ -2,13 +2,14 @@
 import sqlite3
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 from app import accounts, jobs
 from tests.helpers import (
-    BlockingAnalyzer, ScriptedAnalyzer, as_account, card_of, decide, ready_video, request_job, reviewed_job, rows,
-    run_pending, serve, session_for, user_id_of, wait_for_state,
+    BlockingAnalyzer, ScriptedAnalyzer, as_account, card_of, database_bytes, decide, ready_video, request_job,
+    reviewed_job, rows, run_pending, serve, session_for, user_id_of, wait_for_state,
 )
 from tests.test_api import create_match, create_upload, set_upload, uptime
 
@@ -128,9 +129,20 @@ def test_deleting_a_match_stops_its_running_job(storage, make_clip, monkeypatch)
         assert [row["id"] for row in rows(storage, "SELECT id FROM analysis_jobs")] == [follower["id"]]
 
 
-def database_bytes(storage):
-    """Every byte of the database, its write-ahead log included."""
-    return b"".join(path.read_bytes() for path in sorted(storage.glob("volleystat.sqlite3*")))
+def test_the_files_of_the_database_stay_while_a_test_reads_them(storage, monkeypatch):
+    with serve(storage, ScriptedAnalyzer()):
+        other = sqlite3.connect(storage / "volleystat.sqlite3")
+        other.execute("SELECT 1 FROM sqlite_master").fetchall()
+        assert (storage / "volleystat.sqlite3-shm").exists()
+        read = Path.read_bytes
+
+        def read_after_the_other_left(path):
+            # What the sweep does on its own schedule: it closes the last connection but the test's.
+            other.close()
+            return read(path)
+
+        monkeypatch.setattr(Path, "read_bytes", read_after_the_other_left)
+        assert b"SQLite format 3" in database_bytes(storage)
 
 
 def test_a_deleted_match_can_not_be_read_from_the_database_files(client, storage):
