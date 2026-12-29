@@ -83,7 +83,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -1884,9 +1883,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         say { it.copy(sendingMarks = false, markTrouble = trouble) }
                         if (_analysis.value.job?.running != true) {
-                            // Asking again gets the same answer until something happens, so the queue stands and lets no time tick. A wake that
-                            // came while the answer was on its way is waiting already: that answer can be older than it.
-                            ask = somethingChanged(matchId)
+                            // Asking again gets the same answer until something happens, so the queue stands and lets no time tick. How the match
+                            // stands after that only the server can say. A wake that came while the answer was on its way is waiting already:
+                            // that answer can be older than it.
+                            somethingChanged(matchId)
+                            ask = true
                         } else if (withTimeoutOrNull(markWaitsMs.first()) { somethingChanged(matchId) } == null) {
                             // A run ends without a tap, and no screen but the status follows it. The queue looks for itself.
                             readJob(matchId)
@@ -1900,17 +1901,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Waits until the app knows something else about the match, or until something wakes the queue. True when only the server can say
-     * how the match stands now: a screen opened, the person came back to the app or made a mark, or a report showed the match again.
+     * Waits until the app knows something else about the match, or until something wakes the queue: a screen opened, or the person came
+     * back to the app or made a mark.
      */
-    private suspend fun somethingChanged(matchId: String): Boolean = coroutineScope {
+    private suspend fun somethingChanged(matchId: String) = coroutineScope {
         val then = markGround(matchId, _analysis.value, _state.value)
-        val change = async { combine(_analysis, _state) { ui, state -> markGround(matchId, ui, state) }.first { it != then } }
+        val change = launch { combine(_analysis, _state) { ui, state -> markGround(matchId, ui, state) }.first { it != then } }
         // A wake that comes in the same moment as a change stays in the channel for the next turn.
-        select {
-            change.onAwait { then.hidden && !it.hidden }
-            markWake.onReceive { true }
-        }.also { change.cancel() }
+        select { change.onJoin {}; markWake.onReceive {} }
+        change.cancel()
     }
 
     /** Why no mark of the match can go, as far as the app knows. Null when one can, or when the app has no job yet. */

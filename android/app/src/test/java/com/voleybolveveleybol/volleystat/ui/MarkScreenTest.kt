@@ -518,7 +518,8 @@ class MarkScreenTest {
         show()
         app.onNodeWithText(text(R.string.match_no_access)).performScrollTo().assertIsDisplayed()
         app.onNodeWithText(text(R.string.mark_only_here_no_access, 1)).performScrollTo().assertIsDisplayed()
-        // The mark does not wait for the connection.
+        // The mark does not wait for the connection. The line below the picture speaks of the marks where nothing plays.
+        control.failed = true
         app.mainClock.advanceTimeBy(10_100)
         app.waitForIdle()
         silent(text(R.string.mark_waiting, 1))
@@ -530,6 +531,9 @@ class MarkScreenTest {
         match = match.copy(noAccess = false)
         app.waitForIdle()
         silent(text(R.string.mark_only_here_no_access, 1))
+        app.mainClock.advanceTimeBy(10_100)
+        app.waitForIdle()
+        says(text(R.string.mark_waiting, 1))
     }
 
     /** One moment of the match and how the picture came to the screen. */

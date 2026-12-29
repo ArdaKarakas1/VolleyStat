@@ -2142,6 +2142,7 @@ class ScreenStatesTest {
             listOf(R.string.analysis_complete_title, R.string.analysis_review_title, R.string.stage_review_done).forEach { wrong -> assertFalse(text(wrong), shown(text(wrong))) }
             assertTrue("the way on is the main button in $it", top(R.string.mark_resume) < top(R.string.action_open_report))
             assertNotEquals("a report of a part of the match is no report in $it", stageColor(R.string.stage_upload), stageColor(R.string.stage_report))
+            if (it == AnalysisSummary.COMPLETE) assertNotEquals("the review of the rest is still to come", stageColor(R.string.stage_upload), stageColor(R.string.stage_review))
         }
         assertTrue("the question of the rally that is there stays", top(R.string.mark_resume) < top(R.string.action_start_review))
         compose.onNodeWithText(text(R.string.mark_resume)).performClick()
@@ -2154,7 +2155,7 @@ class ScreenStatesTest {
         listOf(R.string.analysis_complete_title, R.string.stage_review_done).forEach { right -> compose.onNodeWithText(text(right)).performScrollTo().assertIsDisplayed() }
         assertFalse(shown(text(R.string.status_marking)))
         assertTrue(top(R.string.action_open_report) < top(R.string.mark_resume))
-        assertEquals("the report is one stage that is done", stageColor(R.string.stage_upload), stageColor(R.string.stage_report))
+        listOf(R.string.stage_review, R.string.stage_report).forEach { assertEquals("${text(it)} is one stage that is done", stageColor(R.string.stage_upload), stageColor(it)) }
         // The end is seen, and a serve is still open. That is what is left of the marking, and no rest of a match.
         marking = Marking(jobId = "j1", openServeMs = 50_000, atMs = 60_000, finished = true)
         compose.waitForIdle()
