@@ -232,6 +232,48 @@ class MarkQueueTest {
         assertTrue(vm.marking.marks.isEmpty())
     }
 
+    @Test fun aWinnerPickedInTheReviewMovesTheListOnForTheNextMark() {
+        server.put(100_000, 110_000)
+        val vm = app().open()
+        vm.loadReview()
+        await("the question") { vm.analysis.value.card != null }
+        vm.answerReview(HOME)
+        await("the answer") { !vm.analysis.value.saving && vm.analysis.value.job!!.rallyListVersion == 2 }
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the rally") { vm.marking.marks.isEmpty() }
+        assertEquals("the job names the version, and no request goes out with the one before it", listOf(2), server.versions.toList())
+    }
+
+    /** A decision can still be on its way when the cards are read again. With the same key the server takes it once. */
+    @Test fun theNextTryOfADecisionCarriesItsKey() {
+        val vm = app().open()
+        var busy = 2
+        server.refuse = { if (it.endsWith("/decisions") && busy-- > 0) Triple(503, "SERVER_BUSY", JSONObject()) else null }
+        vm.rally(10_000, 22_000, HOME)
+        vm.leave()
+        await("the winner", seconds = 20) { pass(1); vm.marking.marks.isEmpty() }
+        assertEquals(3, server.keys.size)
+        assertEquals("one decision, one key", 1, server.keys.toSet().size)
+        assertEquals(listOf(Triple(10_000L, 22_000L, HOME)), rallies)
+    }
+
+    /** The winner moved the list on, so the one on the phone is old. The screen that opens after marking shows the new one. */
+    @Test fun theScreenAfterMarkingReadsTheListOfNow() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, HOME)
+        vm.mark("A") { it.released() }
+        vm.sendMarks("A")
+        await("the rally") { vm.marking.marks.isEmpty() && !vm.analysis.value.sendingMarks }
+        settle()
+        assertNull("while the person marks, nothing is read for the screens below", vm.analysis.value.currentRallies)
+        // The rally list comes into view before the marking screen is gone.
+        vm.marksMayGo("A")
+        vm.marksRest("A", marking = true)
+        await("the list of now") { vm.analysis.value.currentRallies != null }
+        assertEquals(1 to 0, vm.analysis.value.currentRallies!!.rallies.single().scoreAfter!!.run { home to away })
+    }
+
     @Test fun aNewAnalysisOfTheVideoTakesTheMarks() {
         val vm = app().open()
         server.jobId = "j2"

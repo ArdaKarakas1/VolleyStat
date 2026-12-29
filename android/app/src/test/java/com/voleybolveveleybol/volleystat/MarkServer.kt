@@ -25,6 +25,8 @@ class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
     val requests = CopyOnWriteArrayList<String>()
     /** The expectedListVersion of every rally the app added. */
     val versions = CopyOnWriteArrayList<Int>()
+    /** The idempotencyKey of every decision the app sent, also of one that got no answer. */
+    val keys = CopyOnWriteArrayList<String>()
     /** Requests that did not name the version of the app. */
     val unnamed = CopyOnWriteArrayList<String>()
 
@@ -54,6 +56,7 @@ class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
                 return synchronized(this@MarkServer) {
                     requests += key
                     if (request.getHeader("X-VolleyStat-App") == null) unnamed += key
+                    if (key.endsWith("/decisions")) keys += JSONObject(request.body.clone().readUtf8()).getString("idempotencyKey")
                     if (offline(key)) return@synchronized dropped()
                     val answer = refuse(key)?.let { (status, code, details) -> error(status, code, details) } ?: route(key, request)
                     if (loseAnswer(key)) dropped() else answer

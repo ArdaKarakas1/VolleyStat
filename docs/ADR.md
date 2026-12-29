@@ -568,9 +568,24 @@ Kararlar:
 - **Deneme analizörünün hata verdiği işte kişinin listesi gerçektir.** Kişi kendi videosunu işaretler ve listede uydurma aralık olmaz. Sunucu bu işte `mock` alanını `false` yapar ve liste onayını kaydeder.
 - **Ekip kişinin işaretlediği rallileri izinsiz kullanmaz.** Bu ralliler kişinin izni ve bir kalite kontrolü olmadan eğitim verisi olmaz.
 
+Uygulamanın kararları (sürüm 0.10.3):
+
+- **Yeniden deneme, ralli bulunmayan maçta ana düğme değildir.** Yeniden deneme aynı videoda aynı analizi çalıştırır. Analiz ekranı bu yüzden `NO_RALLIES_FOUND` kodunda "Rallileri Kendim Ekle" düğmesini öne alır ve iki düğmenin ne yaptığını yazar. Öbür hata kodlarında yeni bir deneme başka bir sonuç verebilir ve ana düğme "Yeniden Dene" kalır. Uygulama düğmeyi yalnız sunucu `canAddRallies` alanıyla izin verdiğinde gösterir.
+- **İki dokunuş bir ralli eder.** Kişi takım servis atınca "Servis" düğmesine, ralli bitince kazanan takımın adına basar. Takımın adı bitişi ve kazananı birlikte yazar. İşaretin anı, kişi dokunduğunda ekranda duran görüntünün anıdır. Uygulama hiçbir kazananı kendisi seçmez. Kazananı göremeyen kişi "Kazananı Sonra Seç" düğmesine basar ve doğrulama ekranı o ralliyi sonra sorar.
+- **İşaret, sunucu onu alana kadar telefonda durur.** Uygulama her dokunuşu maçın telefondaki kaydına yazar (`MatchRecord.marking`). Kuyruk işaretleri sırayla ve listenin sürümüyle gönderir: önce aralığı, sonra kazananı. Uygulama yanıtı kaybolan bir ekleme isteğini yinelemeden önce listeyi okur ve kendi aralığını orada arar. Aynı ralli bu yüzden listeye iki kez girmez. Sunucu bir işareti reddederse uygulama işareti silmez, reddi ekrana yazar ve kararı kişiye bırakır.
+- **Son işaret bekler.** Sunucuda ralli silen bir uç yoktur (ADR-0114). Uygulama bu yüzden son işareti, kişi sonraki ralliyi bitirene ya da ekrandan çıkana kadar göndermez. Kişi bu sürede işareti geri alır ya da kazananı değiştirir.
+- **Açık ralli listedeki sonraki ralliye girmez.** Görüntü listedeki bir rallinin başına gelince ekran oynatmayı durdurur ve kişiden açık ralliyi bitirmesini ya da servisi silmesini ister. Uygulama listede duran bir ralliyi başlamasından 10 saniye önce haber verir. Kişi o ralliyi böylece ikinci kez işaretlemez.
+- **Kişi aynı saniyeye döner.** Uygulama görüntünün yerini her durakta, her adımda, kişi ekrandan çıkınca ve oynatma sürerken 10 saniyede bir yazar.
+- **Hiçbir ekran eksik bir listeyi tamam göstermez.** Telefonda işaret beklerken ya da sunucu bir işareti reddettiyse ralli listesi, rapor ve analiz ekranı bunu yazar. Ralli listesi bu sırada skor denetimini sunmaz. Ana sayfa ve Maçlar listesi o maça "İşaretleme sürüyor" der ve maçı bitmiş saymaz.
+- **Kuyruk ve kişinin düzeltmesi sırayla gider.** İşaretler yalnız işaretleme ekranı, ralli listesi, analiz ekranı ya da rapor açıkken gider. Doğrulama ekranı, ralli düzenleyici ve kural ekranı gösterdikleri listeyle çalışır ve kuyruk orada durur. Uygulama aynı anda tek bir düzeltme gönderir.
+- **Aynı ekran analizin bulduğu listeden de açılır.** Ralli listesi bu ekranın düğmesini gösterir. Düzenleyici en az bir dakikalık boşlukta aynı düğmeyi gösterir. Uygulama deneme analizörünün uydurduğu listede bu yolu sunmaz.
+- **Ekran videoyu kliplerin kuralıyla alır (ADR-0122).** Video telefondaki dosyadan, uygulama dosyanın sunucudaki video olduğunu gösteremezse sunucudan gelir. Sunucudan oynatan ekran bunu ve videonun boyutunu kişi oynatmaya başlamadan önce yazar.
+- **Metin kaynağı söyler.** Kişinin kurduğu listede analiz ekranı ve rapor rallileri analizin bulduğunu söylemez. Rapor yalnız listedeki rallileri saydığını yazar.
+
 Sonuçlar ve sınırlar:
 
-- Kimse bu yolu gerçek bir telefonda ya da gerçek bir maçta denemedi. Sunucu testleri yapay bir video ve betikli bir analizör kullanır. Kimse bir maçı elle işaretlemenin ne kadar sürdüğünü ölçmedi.
+- Kimse bu yolu gerçek bir telefonda ya da gerçek bir maçta denemedi. Sunucu testleri yapay bir video ve betikli bir analizör kullanır. Bir uygulama testi bütün yolu gerçek sunucuya karşı sürer: `motion-baseline` analizörü duran bir görüntüde ralli bulmaz, test dört ralli işaretler, kazananları seçer, skoru onaylar ve raporu okur. O testte oynatıcının yerinde bir vekil durur. Kimse bir maçı elle işaretlemenin ne kadar sürdüğünü ölçmedi.
+- Uygulama son işaretin bekleme durumunu saklamaz. Android uygulamayı kapattıysa sonraki açılışta son işaret de gider ve kişi onu ralli listesinden düzeltir.
 - Kişi elle başlattığı listeden vazgeçip aynı videoda yeni bir analiz başlatamaz. Bunun için videoyu siler ve yeniden yükler.
 - Kişi yeniden denemeyi iptal ederse en yeni iş iptal edilmiş iştir ve ralli almaz. Kişi listeyi ancak bir sonraki analiz hata verince başlatabilir.
-- Sunucunun sürümü 0.12.0, API'nin sürümü 0.12'dir. Veritabanının yapısı değişmedi. Uygulamanın 0.10.2 sürümünde işaretleme ekranı henüz yoktur.
+- Sunucunun sürümü 0.12.0, API'nin sürümü 0.12'dir. Veritabanının yapısı değişmedi. Uygulamanın sürümü 0.10.3'tür (sürüm kodu 16).
