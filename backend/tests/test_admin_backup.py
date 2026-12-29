@@ -242,7 +242,7 @@ def test_a_folder_whose_copies_are_gone_is_forgotten_by_hand(storage, folder, co
     delete_user(storage)
     assert command("backup", "--forget", folder) == (0, [
         f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.",
-        "Bu kopyalardan 1 tanesi bir silmeden önceye ait. Sunucu onları artık silemez. Diski bulursan klasördeki adında"
+        "Bu kopyalardan 1 tanesi bir silmeden önceye ait. Sunucu onları artık aramaz. Diski bulursan klasördeki adında"
         " volleystat geçen bütün dosyaları sil."], [])
     assert command("backup", "--to", folder)[0] == 0
 

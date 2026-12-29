@@ -87,7 +87,7 @@ python -m app.admin backup --forget "/yol/klasor"
 - `status` sunucunun çalışıp çalışmadığını, eksikleri ve en yeni kopyanın yaşını yazar.
 - `backup` hemen bir kopya alır. Komut önce ayardaki klasörü, ayar o terminalde yoksa sunucunun son açılıştaki klasörünü kullanır.
 - `backup --to` başka bir klasöre kopya alır. Sunucu bu klasöre her gün kopya almaz, ama her silmeden sonra oradaki kopyayı da yeniler.
-- `backup --forget` kaybolan bir diskteki kopyaların kaydını siler. Sunucu o kopyaları artık silemez. Diski bulursanız klasördeki adında `volleystat` geçen bütün dosyaları siz silin.
+- `backup --forget` kaybolan bir diskteki kopyaların kaydını siler. Sunucu o kopyaları artık aramaz. Diski bulursanız klasördeki adında `volleystat` geçen bütün dosyaları siz silin.
 
 Sunucunun diski bozulduysa sunucuyu yeni bilgisayara kurun ve ilk açılıştan önce veritabanını geri yükleyin:
 

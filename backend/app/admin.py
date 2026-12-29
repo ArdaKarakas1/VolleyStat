@@ -261,7 +261,7 @@ def backup_forget(db_path: Path, storage: Path, named: str) -> int:
     outdated = backup.Backups(storage, connector(db_path), VERSION).forget(folder)
     print(f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.")
     if outdated:
-        print(f"Bu kopyalardan {outdated} tanesi bir silmeden önceye ait. Sunucu onları artık silemez. Diski bulursan"
+        print(f"Bu kopyalardan {outdated} tanesi bir silmeden önceye ait. Sunucu onları artık aramaz. Diski bulursan"
               " klasördeki adında volleystat geçen bütün dosyaları sil.")
     return 0
 
