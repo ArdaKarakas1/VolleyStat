@@ -196,6 +196,17 @@ def test_a_deletion_during_a_copy_is_in_the_next_one(client, storage, folder, co
     assert match_id.encode() not in all_bytes(folder)
 
 
+def test_a_file_on_its_way_after_a_deletion_is_no_old_one(storage, folder, copies, monkeypatch):
+    """Somebody who asks for the state meanwhile reads how many files still hold what was deleted."""
+    session_for(storage, "test.giden")
+    delete_user(storage, "test.giden")
+    seen, real = [], backup.Backups._rebuild
+    monkeypatch.setattr(backup.Backups, "_rebuild", lambda *args: (seen.append(copies.known()), real(*args)))
+    copies.keep(folder, at_once=True)
+    ((mark, known),) = seen
+    assert [(copy.mark, copy.whole) for copy in known] == [(mark, False)]
+
+
 def test_a_deletion_while_the_server_looks_at_the_folder_counts(storage, folder, copies, monkeypatch):
     session_for(storage, "test.giden")
     copies.keep(folder, at_once=True)
@@ -510,16 +521,19 @@ def test_an_unplugged_disk_is_remembered_over_a_restart_and_caught_up(storage, f
     assert "in order again" in said(caplog)[-1]
 
 
-def test_a_folder_of_the_command_follows_a_deletion_too(storage, folder, tmp_path, copies, fake_clock):
+def test_a_folder_of_the_command_follows_a_deletion_too(storage, folder, tmp_path, copies, fake_clock, monkeypatch):
     """The operator made a copy by hand on a stick. No setting names it."""
     session_for(storage, "test.giden")
     copies.keep(folder, at_once=True)
     looking = keeper(storage, None, fake_clock)
     looking.run_once()
     fake_clock.advance(3 * DAY)
-    looking.run_once()
-    # It gets no daily copy.
-    assert len(names(folder)) == 1 and b"test.giden" in all_bytes(folder)
+    with monkeypatch.context() as patch:
+        asked = []
+        patch.setattr(backup, "_place", asked.append)
+        looking.run_once()
+    # It gets no daily copy, and nobody wakes its disk.
+    assert asked == [] and len(names(folder)) == 1 and b"test.giden" in all_bytes(folder)
     delete_user(storage, "test.giden")
     looking.run_once()
     assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
@@ -603,7 +617,8 @@ def test_two_disks_take_turns_at_one_path(storage, folder, copies, fake_clock, c
 
     folder.rename(first)
     second.rename(folder)
-    fake_clock.advance(backup.RETRY_SECONDS)
+    # The old copy of the other disk waits ten minutes only while the folder stays as it is.
+    fake_clock.advance(backup.PASS_SECONDS)
     looking.run_once()
     assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
     mark, known = copies.known()
@@ -806,6 +821,56 @@ def test_a_copy_that_can_not_be_removed_protects_no_other(storage, folder, copie
     assert "in order again" in said(caplog)[-1] and "removed: 1." in said(caplog)[-1]
 
 
+def test_a_copy_that_can_not_make_room_costs_no_try(storage, folder, copies, fake_clock, small_disk, locked):
+    """The disk is full, and another program holds the copy that had to go. A copy that starts all the same would fill
+    the disk to its last byte."""
+    small_disk.size = 10 ** 9
+    for _day in range(2):
+        copies.keep(folder, at_once=True)
+        fake_clock.advance(DAY)
+    before = names(folder)
+    locked.add(before[0])
+    small_disk.size = copies._room(folder)[0] + (folder / before[1]).stat().st_size + 100_000
+    assert copies.obstacle(folder) is None
+    with pytest.raises(backup.Refused) as refused:
+        copies.keep(folder, at_once=True)
+    assert refused.value.code == "NO_SPACE" and names(folder) == before
+
+
+def test_a_copy_that_was_stopped_after_it_got_its_name_is_remembered(storage, folder, copies, fake_clock, monkeypatch):
+    """The operator stops the command at the last step. The whole copy lies in a folder that no setting names, so its row
+    has to stay."""
+    session_for(storage, "test.giden")
+    real, calls = backup._remove, []
+
+    def remove(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_remove", remove)
+        with pytest.raises(KeyboardInterrupt):
+            copies.keep(folder, at_once=True)
+    assert len(names(folder)) == 1 and [copy.name for copy in copies.known()[1]] == names(folder)
+    delete_user(storage, "test.giden")
+    keeper(storage, None, fake_clock).run_once()
+    assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
+
+
+def test_a_look_that_breaks_waits_like_a_failed_copy(storage, folder, copies, fake_clock, monkeypatch, caplog):
+    def breaks(*_args, **_kwargs):
+        raise RuntimeError("a mistake in the program")
+
+    monkeypatch.setattr(backup.Backups, "keep", breaks)
+    looking = keeper(storage, folder, fake_clock)
+    for wait, lines in ((0, 1), (backup.PASS_SECONDS, 1), (backup.RETRY_SECONDS, 2)):
+        fake_clock.advance(wait)
+        looking.run_once()
+        assert len(said(caplog)) == lines
+
+
 def test_an_unfinished_file_that_can_not_be_removed_is_remembered(storage, folder, copies, fake_clock, caplog, monkeypatch, locked):
     """It holds the sessions, and the folder is one that no setting names."""
     session_for(storage, "test.giden")
@@ -966,6 +1031,19 @@ def test_the_daily_copies_go_on_when_the_disk_is_full(storage, folder, copies, f
     # What stays are the newest days.
     assert kept[0][11:19] == f"202611{17 + 13 - len(kept)}" and len(kept) < backup.KEEP_DAYS
     assert not [line for line in said(caplog) if "bytes free" in line]
+
+
+def test_an_old_copy_goes_before_a_current_one_whatever_its_date(storage, folder, copies, small_disk):
+    """A copy from before a deletion that a wrong clock dated into the next year. It is no copy to keep for a full disk."""
+    session_for(storage, "test.giden")
+    delete_user(storage, "test.giden")
+    small_disk.size = 10 ** 9
+    current = copies.keep(folder, at_once=True).made
+    old = folder / f"volleystat-20270101T000000Z-{current.storage_id}-0000000000000001.sqlite3"
+    old.write_bytes(b"x" * 10_000_000)
+    small_disk.size = copies._room(folder)[0] + current.size + 100_000
+    assert copies.obstacle(folder) is None
+    assert copies.keep(folder, at_once=True).outdated == 1 and not old.exists()
 
 
 def test_the_copies_of_another_storage_make_no_room(storage, folder, copies, small_disk):

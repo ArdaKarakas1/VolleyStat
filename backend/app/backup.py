@@ -880,8 +880,9 @@ class Keeper:
             there = [copy for copy in copies if copy.folder == folder]
             daily = folder == self.configured
             owed = any(copy.mark != mark or not copy.whole for copy in there)
+            # Without a reason nobody reads a folder, so that its disk may sleep. Where the folder of the setting lies and
+            # when it changed is one question, which the system mostly answers from its memory.
             place = _place(folder) if daily or owed else None
-            # Without a reason nobody reads the folder, so that its disk may sleep.
             if owed or daily and (
                     self._place is None or place not in (None, self._place) or self._backups.due(folder, there)):
                 until, seen = self._wait.get(folder, (float("-inf"), None))
@@ -930,11 +931,11 @@ class Keeper:
         if in_checkout(folder):
             log.warning("The backup folder %s lies in the folder of the program. Whoever deletes that folder deletes"
                         " the copies with it.", folder)
-        later = [copy for copy in self._backups.known()[1] if copy.folder == folder and copy.later]
+        later = [copy for copy in self._backups.known()[1] if copy.later]
         if later:
-            log.warning("Copies in the backup folder %s that can be newer than this database: %d. The server leaves them"
-                        " alone until somebody deletes something, and then they go like every older copy. The newest is"
-                        " %s. The README says how to restore it (Yedek ve geri yükleme).", folder, len(later), later[0].path)
+            log.warning("Copies that can be newer than this database: %d. The server leaves them alone until somebody deletes"
+                        " something, and then they go like every older copy. The newest is %s. The README says how to restore"
+                        " it (Yedek ve geri yükleme).", len(later), later[0].path)
 
     def _say(self, folder: Path, text: str) -> None:
         # The same problem comes back at every pass. The log hears of it once, and again when it changes.

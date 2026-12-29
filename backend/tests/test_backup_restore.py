@@ -495,13 +495,17 @@ def test_a_newer_copy_can_still_be_restored_after_the_wrong_one(line, folder, dr
     assert [path for path in newer[1:] if path.exists()] == newer[1:] and not newer[0].exists()
 
 
-def test_the_newer_copies_stay_when_the_wrong_state_is_restored_again(line, folder, drawer):
+@pytest.mark.parametrize("since", [True, False])
+def test_the_newer_copies_stay_when_the_wrong_state_is_restored_again(line, folder, drawer, since):
     """The database of the wrong state is damaged a week later, and its newest copy brings it back. Still nobody
     deleted anything."""
     line.match("giden")
-    wrong = Path(shutil.copy(line.run(1)[0], drawer))
-    line.delete("giden")
+    first = line.run(1)[0]
+    wrong = Path(shutil.copy(first, drawer))
+    if since:
+        line.delete("giden")
     newer = line.run(2)
+    first.unlink(missing_ok=True)
     line.restore(wrong)
     own = line.run(2)
     found = line.restore(own[-1])
@@ -629,6 +633,7 @@ def test_a_copy_that_can_not_be_read_now_is_no_old_one(line, folder, drawer, mon
         patch.setattr(backup, "_open", bad)
         patch.setenv(backup.SETTING, str(folder))
         line.run(1)
+        assert line.copies.obstacle(folder).code == "FAILED" and line.copies.unknown(folder) == []
         # And a restore beside it says the worse of the two.
         found = backup.restore(wrong, folder.with_name("ikinci"), VERSION)
         assert (found.stays, found.goes) == (None, newer[0])
@@ -655,11 +660,23 @@ def test_a_restore_looks_into_the_folders_of_the_servers(line, folder, drawer, t
     newest = line.copies.keep(other, at_once=True).made.path
     monkeypatch.setenv(backup.SETTING, str(other))
     assert backup.restore(wrong, tmp_path / "ikinci", VERSION).stays == newest
+    # The newest one wins, wherever it lies.
+    newest = line.run(1)[0]
+    assert backup.restore(wrong, tmp_path / "besinci", VERSION).stays == newest
+    # Copies of a server that has nothing to do with this one.
+    foreign = f"volleystat-20261224T000000Z-0a1b2c3d-{backup.NO_DELETION}.sqlite3"
+    (folder / foreign).write_bytes(b"")
+    found = backup.restore(wrong, tmp_path / "altinci", VERSION)
+    assert (found.stays, found.goes, found.another) == (newest, None, None)
+    (drawer / foreign).write_bytes(b"")
+    assert backup.restore(wrong, tmp_path / "yedinci", VERSION).another == foreign
     # Both disks are away: the copies there may be newer, and nobody can look.
     for place in (folder, other):
         place.rename(place.with_name(place.name + "-yok"))
     found = backup.restore(wrong, tmp_path / "ucuncu", VERSION)
     assert found.stays is None and found.unseen == (other, folder)
+    monkeypatch.setenv(backup.SETTING, str(folder))
+    assert backup.restore(wrong, tmp_path / "sekizinci", VERSION).unseen == (folder,)
     # A setting that is wrong does not stop a restore. The start of the server says it.
     monkeypatch.setenv(backup.SETTING, "kopyalar")
     assert backup.restore(wrong, tmp_path / "dorduncu", VERSION).unseen == (folder,)

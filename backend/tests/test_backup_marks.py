@@ -30,7 +30,7 @@ EXEMPT = {
     "open_matches": "goes with its match",
     "backup_state": "holds no word about a person",
     "deletion_marks": "holds the marks",
-    "server_run": "holds no word about a person",
+    "server_run": "says with which settings the server ran, and a restore deletes it",
 }
 
 
