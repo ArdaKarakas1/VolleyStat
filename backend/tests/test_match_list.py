@@ -141,7 +141,7 @@ def test_created_at_is_the_moment_the_server_stored_the_match(client):
 
 def test_a_match_that_holds_bytes_is_listed_however_many_empty_ones_came_later(client, storage):
     """Nothing limits how many empty matches an account makes, and refused uploads leave some. The match that fills
-    the quota must stay in reach, because deleting it is the only way to free the quota."""
+    the quota must stay in reach, because a person frees the quota by deleting it."""
     owner_id = user_id_of(storage)
     oldest = create_match(client)
     set_created_at(storage, oldest, "2026-01-01 00:00:00")

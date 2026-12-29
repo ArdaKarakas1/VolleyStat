@@ -6,7 +6,7 @@ Hedef: Kullanıcı maçı telefonla kaydeder ya da galeriden seçer. Sunucu vide
 
 Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi ayrı bir depodadır (`voleybolveveleybol`) ve bu projeyle kod paylaşmaz.
 
-## Bugünkü durum (uygulama 0.10.3, sunucu 0.13.0)
+## Bugünkü durum (uygulama 0.10.3, sunucu 0.14.0)
 
 | Parça | Durum |
 | --- | --- |
@@ -21,6 +21,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Sabit kamera bulucusu (`ml/`) | Deney. Sürüm 0.1 tek bir maçın geliştiricinin ayarda kullanmadığı iki setindeki 87 rallinin görüntü ve sesle 76'sını, yalnız görüntüyle 60'ını buldu. Uygulamanın kamerası bugün ses kaydetmez. Kimse paketteki 0.3 sürümünü temiz bir testte ölçmedi, bu yüzden o sürümün temiz sayısı yok. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. **Kimse bulucuyu ikinci bir salonda ölçmedi ve sunucu onu kullanmaz.** |
 | Eğitilmiş yapay zekâ modeli | **Yok.** Uygulama bugün kendiliğinden istatistik çıkarmaz. Kullanıcı her rallinin kazananını kendisi seçer. |
 | Hesaplar ve takımlar (uygulama 0.10, sunucu 0.11) | Var, testli: kayıt, giriş, çıkış, görünen ad, şifre değişikliği ve hesap silme. Uygulama giriş yapmamış kişiye yalnız karşılama, başlangıç, giriş ve kayıt ekranlarını gösterir. Telefon her hesabın maçlarını, kadrolarını ve kayıtlarını ayrı klasörde tutar ve oturumu telefonun anahtar deposundaki bir anahtarla şifreler. Sunucu kayıt kodu olmadan da hesap açar. Operatör kodsuz kaydı `VOLLEYSTAT_SIGNUP=link` ayarıyla kapatabilir. Sunucu sağlık, kayıt, giriş ve bağlantıyı okuma dışındaki her uçta oturum ister ve her maçı yalnız sahibi olan hesaba gösterir. Sunucu kayıt koduyla açılan bir hesabın kişisel videolarına 8 GiB, kodsuz açılan bir hesabınkine 4 GiB ve bütün hesaplarınkine 40 GiB ayırır. Sunucu açık kaldığı bir gün boyunca parça almayan yüklemeyi siler. Uygulama bu retleri sunucunun gönderdiği sayılarla yazar. Sunucu bir maçı hesaba göstermezse uygulama maçı silinmiş saymaz ve kişi maçı yalnız telefondan kaldırabilir. Hesabı olan herkes takım kurar ve takımın kaptanı olur. Bir takımda her zaman 6 as yeri ve 0 ile 6 arasında yedek yeri olur. Kaptan takımın adını, maç gününü, logosunu, yedek yeri sayısını ve üyelerin yerini değiştirir, kaptanlığı devreder ve takımı siler. Sunucu takıma davetle katılmayı ve davetle kaydı kabul eder. Uygulama daveti henüz göstermez ve katılma ekranı taşımaz. Ekip bu ekranları sonraki dilimle ekler. Kimse giriş ve takım ekranlarını gerçek telefonda denemedi. |
+| Hesabın maç listesi (sunucu 0.14) | Sunucuda var, testli. Sunucu hesabın kişisel maçlarını yüklemeleri, videoları ve son analizleriyle listeler (ADR-0126). Uygulama 0.10.3 listeyi sormaz, bu yüzden yeni bir telefon hesabın eski maçlarını henüz göstermez. |
 | Veritabanının kopyası ve geri yükleme (sunucu 0.13) | Var, testli. Operatör bir klasör gösterince sunucu her gün bir kopya alır. Kopya videoları içermez. Kimse kopyayı Windows'ta, macOS'ta ve gerçek bir USB diskle denemedi (ADR-0125). |
 | HTTPS, bulut | Yok. Sunucu yalnızca geliştirme bilgisayarında çalışır. |
 
@@ -198,7 +199,7 @@ VolleyStat kapalı bir ticari ürünün kaynağıdır. `LICENSE` dosyası bütü
 
 - [docs/GAP_ANALYSIS.md](docs/GAP_ANALYSIS.md): Gereksinim ve kod farkı, sıradaki işler
 - [docs/AI_PLAN.md](docs/AI_PLAN.md): Maçı analiz edecek yapay zekâ için plan
-- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama, takım ve katılma sözleşmesi (API 0.12)
+- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama, takım ve katılma sözleşmesi (API 0.14)
 - [docs/API.md](docs/API.md): Yükleme ve dosya doğrulama uçları
 - [docs/UI_V1_PLAN.md](docs/UI_V1_PLAN.md): UI Tasarım V1 uygulama planı
 - [docs/design.md](docs/design.md): Tasarım sistemi

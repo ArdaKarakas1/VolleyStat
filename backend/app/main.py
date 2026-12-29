@@ -417,8 +417,8 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
         and the newest analysis of that video. Null says that there is none.
 
         A match that holds an upload in progress or a video is always here, whatever their number: these are
-        the matches the quota counts, and only deleting one frees it. Of the others, which nothing limits,
-        the newest 200 are here. The call without parameters keeps this meaning in every later version.
+        the matches the quota counts, and a person frees it by deleting one. Of the others, which nothing
+        limits, the newest 200 are here. The call without parameters keeps this meaning in every later version.
         """
         # The rule of access.py for a personal match, and the filter of the quota (quotas.py).
         own = "status='PERSONAL' AND owner_user_id=?"

@@ -47,8 +47,8 @@ Uygulama kamera kaydı için CameraX, klip oynatma için Media3 kullanır. Oynat
 
 | Dosya | Görev |
 |---|---|
-| `main.py` | FastAPI uygulaması, maç ve yükleme uçları, hata zarfı |
-| `access.py` | Erişim: her nesneyi maçına çözer, maçın sahibini denetler (`404` ve `403 NOT_A_MEMBER`), takımın üyesini ve kaptanını denetler (`404 TEAM_NOT_FOUND`, `403 NOT_A_MEMBER`, `403 CAPTAIN_ONLY`), yazma işleminde oturumu yeniden okur |
+| `main.py` | FastAPI uygulaması, maç ve yükleme uçları, hesabın maç listesi (`GET /v1/matches`, ADR-0126), hata zarfı |
+| `access.py` | Erişim: her nesneyi maçına çözer, maçın sahibini denetler (`404` ve `403 NOT_A_MEMBER`), takımın üyesini ve kaptanını denetler (`404 TEAM_NOT_FOUND`, `403 NOT_A_MEMBER`, `403 CAPTAIN_ONLY`), yazma işleminde oturumu yeniden okur. Maç listesi hiçbir nesneyi adlandırmaz ve maçları aynı kuralla seçer |
 | `teams.py` | Takım uçları: kurma (sunucu takımın ilk davetini de oluşturur), okuma, ayarlar, as ve yedek yerleri, forma numarası, üye çıkarma (kaptan isterse sunucu daveti de yeniler) ve ayrılma, engeller, yeni üyelerin görüldüğü an, kaptanlık devri, logo ve takım silme. Sınırlar: 20 takımın üyeliği, 3 takımın kaptanlığı ve günde 3 kurulum |
 | `seats.py` | Katılma motoru: boş yeri kimin hangi sırayla aldığına karar verir. Motor yeri 10 saniye ayırır, sonraki kişileri sıraya alır, boşalan yeri sıranın başına önerir ve süresi dolan denemeleri kapatır (`settle`). Takımlar ve açık maçlar aynı kuralları kullanır. Motor kaptanın yedek yeri sayısını ya da üyelerin yerini değiştiren isteğini de denetler. Motor saati ve belleği okumaz, zamanı ve yoldaki istekleri değer olarak alır |
 | `jointypes.py` | Katılmanın süreleri ve sınırları (`JoinSettings`) ile motor ve bellek arasında gidip gelen değerler |

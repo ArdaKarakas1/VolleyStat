@@ -671,3 +671,38 @@ Sonuçlar ve sınırlar:
 - Sunucu tablonun tanımadığı bozuk bir kopyayı eski sayar, çünkü o dosya hiçbir şeyi göstermez ve kimse onu geri yükleyemez. Sunucu tanımadığı bir kopyayı bir disk hatası yüzünden o anda okuyamazsa hiçbir kopyayı silmez, hatayı günlüğe yazar ve 10 dakika sonra yeniden dener.
 - Testler ve elle deneme Linux'ta çalıştı. Kimse kopyayı Windows'ta, macOS'ta ve gerçek bir USB diskle denemedi.
 - Uygulama ve API uçları değişmedi. Sunucunun sürümü 0.13.0'dır.
+
+## ADR-0126: Hesabın maçları sunucudan telefona geri gelir
+
+**Tarih:** 29 Aralık 2026 · **Durum:** Kabul edildi
+
+**Bağlam:** Uygulama maçların listesini yalnız telefonda tutuyordu. Kişi başka bir telefonda giriş yapınca ya da uygulamayı yeniden kurunca ana sayfa "Henüz maç yok" yazıyordu. O hesabın maçları, videoları ve raporları ise sunucuda duruyordu. Sunucunun hiçbir ucu bir hesabın maçlarını listelemiyordu. Kişi bu yüzden kendi maçını açamıyor ve silemiyordu. Eski telefondan yüklenen videolar hesabın kotasında yer tutmayı sürdürüyordu ve kişi o maçları bulup yer açamıyordu.
+
+Sunucunun kararları (sürüm 0.14.0):
+
+- **Tek bir uç hesabın kişisel maçlarını listeler.** `GET /v1/matches` oturum ister ve parametre almaz. Sunucu maçları erişim kuralıyla seçer (`access.py`): Maçın durumu `PERSONAL` ve sahibi isteği gönderen hesaptır. Başka bir hesabın maçı ve hiçbir hesaba bağlı olmayan (`LEGACY`) maç listeye girmez. Bir test listeyi `GET /v1/matches/{id}` ucunun aynı hesaba gösterdiği maçlarla karşılaştırır.
+- **Listenin her parçası kendi ucunun yanıtıdır.** Maçın yanında bitmemiş yüklemesi, en yeni videosu ve o videonun en yeni analiz işi gelir. Sunucu her parçayı o parçanın kendi ucuyla aynı fonksiyonla yazar, bu yüzden iki yanıt birbirinden ayrılmaz. Elle başlayan listenin kuralı burada da geçerlidir: Uygulamanın adı gelmezse sunucu o işi `FAILED` durumuyla gösterir (ADR-0124). Bir test maçı her durumdan geçirir ve iki yanıtı uygulamanın adıyla ve adsız karşılaştırır. Listede yeni olan tek alan `createdAt` alanıdır, çünkü yeni bir telefon maçın ne zaman açıldığını başka hiçbir yanıttan öğrenemez.
+- **Yer tutan her maç listede durur.** Sunucu bitmemiş yüklemesi ya da videosu olan bütün maçları gönderir, çünkü kota bu maçları sayar ve kişi yer açmak için onlara ulaşmalıdır. Bir hesap yüklemesi ve videosu olmayan maçlardan istediği kadar açabilir. Sunucu bunlardan yalnız en yeni 200 tanesini gönderir. Listeye sığmayan boş maç kotada yer tutmaz.
+- **Sırayı sunucu verir.** En yeni maç başta gelir. Veritabanı zamanı saniye duyarlığında tutar, bu yüzden aynı saniyedeki maçların sırasını kayıt numarası belirler.
+- **Parametresiz çağrının anlamı değişmez.** Bu çağrı sonraki sürümlerde de yalnız kişisel maçları döner. Takım maçı isteyen istemci bunu ileride bir parametreyle söyleyecek. Eski bir uygulama bu yüzden gösteremeyeceği bir maç almaz.
+- **Liste kayıp bir dosyayı bildirmez.** Bir geri yüklemeden sonra videonun kaydı kalır ve dosyası eksik olabilir (ADR-0125). Liste bu videoyu kaydın yazdığı durumla gösterir. Kişi videoyu oynatmak isteyince sunucu `409 VIDEO_FILE_MISSING` döner. Sunucu yeni bir analiz isteğini `202` ile kabul eder ve o iş `VIDEO_UNREADABLE` koduyla biter.
+- **Öbür uçlar ve veritabanı değişmez.** Uygulamanın 0.10 sürümleri bu sunucuyla eskisi gibi çalışır. Daha eski bir sunucu listeyi soran uygulamaya `405 METHOD_NOT_ALLOWED` döner.
+
+Uygulamanın kararları:
+
+- Uygulamanın 0.10 sürümleri bu listeyi sormaz. Listeyi okuyan ilk sürüm 0.11.0 olacak ve o sürümün kararları burada duracak.
+
+Reddedilen yollar:
+
+- **Yalnız maç kimliklerini göndermek:** Telefon her maç için ayrı istekler göndermek zorunda kalırdı. Hiçbir uç bir maçın yüklemesini yalnız maç kimliğiyle bulmaz, bu yüzden telefon yarım kalan yüklemeyi yine göremezdi.
+- **Listeyi sayfalara bölmek:** Telefon, kotayı dolduran maçı görmek için bütün sayfaları okumak zorunda kalırdı. 200 maçlık bir yanıt yaklaşık 306 KiB tuttu ve tek istekte gelir.
+- **Rapordaki sayıları listeye koymak:** Rapor onaylanmamış bir sayının alt sınır olduğunu açıklar. Liste bu açıklamayı taşımaz. Kişi sayıları bu yüzden yalnız raporda okur.
+
+Ölçüm (Linux, 4 işlemci, ayrı bir sunucu süreci, makinede başka derlemeler de çalışıyordu): Oturum 200 maçlı bir hesap kurdu. Her maçın kabul edilmiş bir videosu ve hata veren bir analizi vardı ve o analiz durmadan önce 200 ralli önermişti. Sunucu böyle bir işte videonun dosyasını diskte arar ve videonun başka bir ralli listesi olup olmadığına bakar. Yanıt 30 denemede ortanca 36 ms, en uzun 49 ms sürdü. Hata veren analizden önce 200 rallilik bir liste daha varken ortanca 38 ms, en uzun 56 ms oldu. Sunucuda başka hesapların 1000 maçı da dururken iki ortanca 54 ms ve 38 ms, en uzun yanıt 77 ms oldu. İlk istek bu denemelerin dışındadır ve en çok 60 ms sürdü.
+
+Sonuçlar ve sınırlar:
+
+- Sunucu her işin ralli ve kart sayılarını ayrı sorgularla okur. Yanıtın süresi bu yüzden hesabın maç sayısıyla uzar. Kimse 200 maçtan büyük bir hesabı ölçmedi.
+- Sunucu kişinin telefonda yazdığı kadroları bilmez. Liste onları ve telefondaki video dosyasını geri getirmez.
+- Liste sunucunun o anki durumudur. Bir telefon listeyi okuduktan sonra başka bir telefon maçı silebilir. O maçı okuyan istek bundan sonra `404 MATCH_NOT_FOUND` alır.
+- Kimse bu ucu gerçek bir telefondan çağırmadı. API'nin sürümü 0.14'tür.
