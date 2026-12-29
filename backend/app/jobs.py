@@ -119,7 +119,7 @@ def checked_proposals(proposals: Iterable[RallyProposal], duration_ms: int, kind
         if kind == MOCK and proposal.proposed_winner != UNKNOWN:
             raise ValueError("a mock analyzer must not propose a winner")
         if kind != MODEL and confidence is not None:
-            # A confidence is a calibrated probability. A mock has none and a baseline has never been evaluated.
+            # A confidence is a calibrated probability. A mock has none and a baseline has no calibration.
             raise ValueError(f"an analyzer of kind {kind} must not report a confidence")
         reasons = tuple(proposal.uncertainty_reasons)
         if not all(isinstance(reason, str) and reason for reason in reasons):

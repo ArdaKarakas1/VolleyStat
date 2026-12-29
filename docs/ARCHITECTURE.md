@@ -78,7 +78,7 @@ Yüklenen her dosya `storage/media/<uploadId>.bin` adında tek bir dosyadır. Ta
 | Tür | Anlam | Bugün |
 |---|---|---|
 | `MOCK` | Uydurma çıktı. Yalnız arayüz ve test içindir. Sunucu işi ve raporu `mock: true` ile işaretler. | `demo` |
-| `BASELINE` | Gerçek algoritma, ölçümü yok | `motion-baseline` |
+| `BASELINE` | Eğitim görmemiş gerçek algoritma. Hiçbir kapıda ölçümü yok. | `motion-baseline` |
 | `MODEL` | Ölçümü kayıtlı eğitilmiş model | Yok |
 
 Analizör seçilmeyen sunucu analiz isteğine `503 MODEL_NOT_CONFIGURED` döner.
@@ -95,7 +95,7 @@ Analizör seçilmeyen sunucu analiz isteğine `503 MODEL_NOT_CONFIGURED` döner.
 
 ## Sürüm kapıları
 
-- Kimse yapay zekâ doğruluğunu ölçmedi. Eğitilmiş model yok.
+- Eğitilmiş model yok. G0–G8 kapılarının hepsi `NOT_MEASURED` durumundadır. Ralli baseline'ının tek ölçümü iki eski televizyon videosundan ve yapay zekânın yazdığı etiketlerden gelir. Hiçbir insan o etiketleri doğrulamadı (`ml/README.md`).
 - Video yükleme hakkı beyanı eğitim izninden ayrıdır. Eğitim izni varsayılan olarak kapalıdır ve sunucu bugün `allowTraining: true` isteğini reddeder.
 - Sunucu üretim hizmeti değildir: TLS, nesne depolama, iş kuyruğu ve GPU işçisi yok.
 - Ekip videoları maç bazında ayırır. Aynı maçın kareleri eğitim ve test kümelerine birlikte girmez.
