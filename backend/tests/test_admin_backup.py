@@ -206,7 +206,7 @@ def test_an_output_without_the_letters_loses_them_and_nothing_else(storage, fold
 def test_a_copy_after_a_deletion_says_what_went(storage, folder, command, monkeypatch):
     command("backup", "--to", folder)
     delete_user(storage)
-    monkeypatch.setattr(backup, "same_disk", lambda *_: True)
+    monkeypatch.setattr(backup, "same_disk", lambda *asked: asked == (folder, storage))
     code, out, _err = command("backup", "--to", folder)
     assert code == 0 and out[3:] == [
         "Komut silinen bilgileri hâlâ tutan 1 eski kopyayı sildi.",
@@ -304,10 +304,10 @@ def test_a_restore_says_what_is_missing(storage, folder, tmp_path, command):
 def test_a_restore_of_an_older_copy_names_the_newer_one(storage, folder, tmp_path, command):
     command("backup", "--to", folder)
     newer = copy_in(folder)
-    older = folder / newer.name.replace(newer.name[11:15], "2020")
+    older = folder / newer.name.replace(newer.name[11:15], "2020", 1)
     older.write_bytes(newer.read_bytes())
     # A clock that ran ahead dated this one. Nobody can say that it is newer.
-    (folder / newer.name.replace(newer.name[11:15], "2090")).write_bytes(newer.read_bytes())
+    (folder / newer.name.replace(newer.name[11:15], "2090", 1)).write_bytes(newer.read_bytes())
     after = tmp_path / "yeni"
     out = command("restore", "--from", older, on=after)[1]
     assert out[-2:] == [
@@ -324,8 +324,8 @@ def test_a_restore_of_a_folder_names_its_newest_copy(storage, folder, tmp_path, 
     assert command("restore", "--from", folder, on=after) == (1, [], [line])
     command("backup", "--to", folder)
     newest = copy_in(folder)
-    (folder / newest.name.replace(newest.name[11:15], "2090")).write_bytes(b"")
-    (folder / newest.name.replace(newest.name[11:15], "2020")).write_bytes(b"")
+    (folder / newest.name.replace(newest.name[11:15], "2090", 1)).write_bytes(b"")
+    (folder / newest.name.replace(newest.name[11:15], "2020", 1)).write_bytes(b"")
     assert command("restore", "--from", folder, on=after) == (1, [], [f"{line} Klasördeki en yeni kopya: {newest}"])
     assert not after.exists()
 
@@ -340,7 +340,7 @@ def test_a_restore_of_an_empty_server_names_the_copy_of_the_other_one(storage, f
     empty = next(path for path in folder.iterdir() if path != real)
     line = f"Bu kopyada hiç hesap yok. Aynı klasörde başka bir depolama klasörünün kopyası da var: {real.name}"
     assert line in command("restore", "--from", empty, on=after)[1]
-    assert line not in command("restore", "--from", real, on=tmp_path / "ikinci")[1]
+    assert "hiç hesap yok" not in "".join(command("restore", "--from", real, on=tmp_path / "ikinci")[1])
 
 
 def test_a_restore_that_is_refused(storage, folder, tmp_path, command):
@@ -451,6 +451,9 @@ def test_the_status_of_a_floor_that_is_wrong(storage, command, monkeypatch):
         monkeypatch.setenv("VOLLEYSTAT_DISK_FLOOR_GIB", "çok")
         assert command("status")[1][3] == (
             "Boş disk alanı: 120,50 GiB. Sunucu bu alanın 30 GiB kadarını yeni videolara vermez.")
+    # It stopped, and the next one takes the floor of the terminal that starts it.
+    monkeypatch.setenv("VOLLEYSTAT_DISK_FLOOR_GIB", "10")
+    assert "bu terminaldeki ayarla bu alanın 10 GiB" in command("status")[1][3]
 
 
 def test_the_status_beside_a_server_without_the_setting(storage, folder, command, monkeypatch):
@@ -502,8 +505,9 @@ def test_the_status_names_a_copy_that_is_there(storage, folder, tmp_path, comman
     """The newest copy lies on a disk that is away. An older one can be used now."""
     command("backup", "--to", folder)
     here, away = copy_in(folder), tmp_path / "ikinci"
-    execute(storage, "UPDATE backup_copies SET copied_at = copied_at - 7200, name = replace(name, '-2', '-1')")
+    # Only the first one is the year. The random parts of the name can start with a 2 as well.
     here = here.rename(folder / here.name.replace("-2", "-1", 1))
+    execute(storage, "UPDATE backup_copies SET copied_at = copied_at - 7200, name = ?", here.name)
     away.mkdir()
     command("backup", "--to", away)
     newest = copy_in(away)
@@ -518,7 +522,7 @@ def test_the_status_names_a_copy_that_is_there(storage, folder, tmp_path, comman
 def test_the_status_beside_a_clock_that_ran_ahead(storage, folder, command):
     command("backup", "--to", folder)
     copy = copy_in(folder)
-    ahead = copy.rename(folder / copy.name.replace(copy.name[11:15], "2090"))
+    ahead = copy.rename(folder / copy.name.replace(copy.name[11:15], "2090", 1))
     execute(storage, "UPDATE backup_copies SET copied_at = 3800000000, name = ?", ahead.name)
     assert said_of_copies(command("status")[1])[1] == (
         f"Kayıtlı bütün kopyalar gelecekteki bir tarihi taşıyor: {ahead}. Bilgisayarın saati ya kopya alınırken yanlıştı ya da"

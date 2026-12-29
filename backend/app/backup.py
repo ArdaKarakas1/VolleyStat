@@ -237,7 +237,13 @@ def same_disk(folder: Path, storage: Path) -> bool:
 def in_checkout(folder: Path) -> bool:
     """Whether the folder lies in the folder of the program. Whoever deletes the project takes the copies along, and
     the storage folder lies there as well when no setting names one."""
-    return _real(Path(__file__)).parents[2] in (_real(folder), *_real(folder).parents)
+    return _program(_real(Path(__file__))) in (_real(folder), *_real(folder).parents)
+
+
+def _program(module: PurePath) -> PurePath:
+    """The folder of the project, two above the package. An installation at the root of a disk has fewer folders, and
+    the root itself is none: every folder lies in it."""
+    return [parent for parent in module.parents[:3] if parent != parent.parent][-1]
 
 
 def same_folder(one: Path, other: Path) -> bool:

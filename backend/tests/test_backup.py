@@ -1,5 +1,6 @@
 """Copies of the database in a folder of the operator (backup.py, ADR-0125): what a copy holds, how the copies follow a
 deletion, and what a crash, an unplugged disk and a wrong clock leave. Every name is made up."""
+import errno
 import logging
 import os
 import random
@@ -377,20 +378,25 @@ def test_the_first_copy_by_hand_that_died_leaves_nothing(storage, folder, copies
     assert not deleted or b"test.giden" not in all_bytes(folder)
 
 
-def test_a_disk_that_is_pulled_out_during_a_copy_is_cleaned_when_it_is_back(storage, folder, fake_clock, caplog):
-    """The file on it holds the whole database, and nothing of it could be removed."""
+@pytest.mark.parametrize("empty", [False, True])
+def test_a_disk_that_is_pulled_out_during_a_copy_is_cleaned_when_it_is_back(storage, folder, fake_clock, caplog, empty):
+    """The file on it holds the whole database, and nothing of it could be removed. Some systems leave an empty folder
+    where the disk was."""
     migrate(storage / backup.DATABASE)
     session_for(storage, "test.giden")
     away = folder.with_name("cekmecede")
     connect = connector(storage / backup.DATABASE)
-    copies = backup.Backups(storage, connect, VERSION, fake_clock, During(lambda: folder.rename(away)))
+    copies = backup.Backups(storage, connect, VERSION, fake_clock,
+                            During(lambda: (folder.rename(away), folder.mkdir() if empty else None)))
     with pytest.raises(backup.Refused):
         copies.keep(folder, at_once=True)
     left = names(away)
     assert left and [copy.name for copy in copies.known()[1]] == [name for name in left if name.endswith(".raw")]
     looking = keeper(storage, None, fake_clock)
     looking.run_once()
-    assert "is not there" in said(caplog)[0]
+    assert ("shows none" if empty else "is not there") in said(caplog)[0]
+    if empty:
+        folder.rmdir()
     away.rename(folder)
     looking.run_once()
     assert names(folder) == [] and copies.known()[1] == []
@@ -507,6 +513,32 @@ def test_two_disks_take_turns_at_one_path(storage, folder, copies, fake_clock, c
     assert [copy for copy in known if copy.mark != mark] == []
 
 
+def test_an_unfinished_file_on_the_other_disk_is_said(storage, folder, copies, fake_clock):
+    """It holds the whole database, whatever its mark says."""
+    copies.keep(folder, at_once=True)
+    execute(storage, "INSERT INTO backup_copies(folder, name, deletion_mark, copied_at, size_bytes, whole, disk)"
+                     " VALUES(?,'.volleystat-unfinished-0a1b2c3d-0a1b2c3d.raw',?,1,0,0,'zzzzzzzz')", str(folder),
+            backup.NO_DELETION)
+    for problem in (copies.keep(folder).problem, copies.obstacle(folder)):
+        assert problem.code == "OTHER_DISK" and problem.values["count"] == 1
+
+
+def test_the_copies_of_two_disks_that_lie_together_are_on_one(storage, folder, copies, fake_clock):
+    """Somebody moved the files of one stick to the other. A file that goes later is not looked for on the old one."""
+    looking = keeper(storage, folder, fake_clock)
+    for _day in range(2):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    moved = names(folder)[0]
+    execute(storage, "UPDATE backup_copies SET disk='zzzzzzzz' WHERE name=?", moved)
+    looking.run_once()
+    assert len({copy.disk for copy in copies.known()[1]}) == 1
+    (folder / moved).unlink()
+    fake_clock.advance(DAY)
+    looking.run_once()
+    assert sorted(copy.name for copy in copies.known()[1]) == names(folder)
+
+
 def test_a_copy_that_somebody_deleted_by_hand_is_not_looked_for(storage, folder, copies, fake_clock):
     """It lay beside others that are still there, so it lies on no other disk."""
     looking = keeper(storage, folder, fake_clock)
@@ -529,6 +561,8 @@ def test_a_folder_under_two_names_is_one_folder(storage, folder, tmp_path, copie
         keeper(storage, link, fake_clock).run_once()
     looking = keeper(storage, folder, fake_clock)
     looking.run_once()
+    # `status` asks without a pass of the server before it.
+    assert copies.obstacle(link) is None and copies.obstacle(folder) is None
     if renamed:
         link.unlink()
     else:
@@ -543,6 +577,14 @@ def test_a_folder_under_two_names_is_one_folder(storage, folder, tmp_path, copie
     assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
     assert [(copy.folder, copy.name) for copy in copies.known()[1]] == [(folder, names(folder)[0])]
     assert not [line for line in said(caplog) if "shows none" in line]
+
+
+def test_a_folder_is_forgotten_under_its_other_name_too(storage, folder, tmp_path, copies):
+    link = tmp_path / "baglanti"
+    link.symlink_to(folder, target_is_directory=True)
+    copies.keep(folder, at_once=True).made.path.unlink()
+    assert copies.obstacle(link).code == "NOT_THE_FOLDER"
+    assert copies.forget(link) == 0 and copies.known()[1] == []
 
 
 @pytest.mark.parametrize("platform, one, other, same", [
@@ -706,6 +748,26 @@ def test_a_copy_needs_room_for_two_files_of_the_database_and_its_log(storage, fo
         assert copies.obstacle(folder).code == "NO_SPACE"
         small_disk.size = needed
         assert copies.obstacle(folder) is None and copies.keep(folder, at_once=True).made
+
+
+def test_an_old_copy_beside_a_fresh_one_counts_as_room(storage, folder, copies, fake_clock, small_disk):
+    """The server removes it before it makes another copy, so the disk is not too small."""
+    small_disk.size = 10 ** 9
+    first = copies.keep(folder, at_once=True).made
+    old = first.path.read_bytes()
+    execute(storage, "INSERT INTO matches(id, home_team, away_team) VALUES('m1','A','B')")
+    execute(storage, "DELETE FROM matches")
+    fake_clock.advance(60)
+    copies.keep(folder)
+    first.path.write_bytes(old)
+    used, needed = sum(path.stat().st_size for path in folder.iterdir()), copies._room(folder)[0]
+    small_disk.size = used + needed - len(old)
+    assert copies.obstacle(folder) is None
+    small_disk.size -= 1
+    assert copies.obstacle(folder).code == "NO_SPACE"
+    # The row that goes is a write, and the log it lands in counts as well.
+    small_disk.size += 100_000
+    assert copies.keep(folder, at_once=True).outdated == 1 and not first.path.exists()
 
 
 def test_old_copies_make_room_for_the_fresh_one(storage, folder, copies, fake_clock, small_disk, monkeypatch, caplog):
@@ -896,6 +958,17 @@ def test_a_folder_in_the_program_is_known(tmp_path):
     assert not backup.in_checkout(BACKEND.parent.parent) and not backup.in_checkout(tmp_path)
 
 
+@pytest.mark.parametrize("module, program", [
+    (PurePosixPath("/srv/volleystat/backend/app/backup.py"), PurePosixPath("/srv/volleystat")),
+    (PurePosixPath("/backend/app/backup.py"), PurePosixPath("/backend")),
+    (PurePosixPath("/app/backup.py"), PurePosixPath("/app")),
+    (PureWindowsPath(r"C:\volleystat\backend\app\backup.py"), PureWindowsPath(r"C:\volleystat")),
+    (PureWindowsPath(r"D:\app\backup.py"), PureWindowsPath(r"D:\app")),
+])
+def test_the_folder_of_the_program_is_never_the_root(module, program):
+    assert backup._program(module) == program
+
+
 @pytest.mark.parametrize("inside", [True, False])
 def test_the_log_says_that_the_copies_lie_in_the_program(storage, folder, copies, fake_clock, monkeypatch, caplog, inside):
     monkeypatch.setattr(backup, "in_checkout", lambda asked: inside and asked == folder)
@@ -939,6 +1012,21 @@ def test_the_copy_is_on_the_disk_before_its_name_and_the_name_before_the_old_cop
     assert ("flush", file) in steps[:steps.index(named)]
     after = steps[steps.index(named):]
     assert ("flush", place) in after[:after.index(("remove", first.name))]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows flushes no folder")
+@pytest.mark.parametrize("number, gone", [(errno.EIO, True), (errno.ENXIO, True), (errno.EINVAL, False), (errno.ENOTSUP, False)])
+def test_a_disk_that_went_is_no_flushed_folder(folder, monkeypatch, number, gone):
+    """The rows of the old copies go after this flush. Some network folders know no such flush, and that is no loss."""
+    def fsync(_fd):
+        raise OSError(number, os.strerror(number))
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    if gone:
+        with pytest.raises(OSError):
+            backup._flush_folder(folder)
+    else:
+        backup._flush_folder(folder)
 
 
 def test_a_second_file_with_another_schema_gets_no_name(storage, folder, copies, monkeypatch):
