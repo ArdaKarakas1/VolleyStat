@@ -3,6 +3,9 @@ package com.voleybolveveleybol.volleystat.ui
 import android.content.Context
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -176,5 +179,25 @@ class ClipViewTest {
         compose.onNodeWithText(context.getString(R.string.action_retry)).performClick()
         compose.onNodeWithText(context.getString(R.string.review_clip_failed)).assertDoesNotExist()
         assertEquals(2, player.started.size)
+    }
+
+    /** The next question reaches the screen a moment before its clip reaches the player. */
+    @Test fun theFailureOfAClipIsNotShownForTheNextQuestion() {
+        val player = HandSetPlayer()
+        val control = ClipControl(player) {}
+        val clip = Clip("winner-1", "http://server/video", 1_000, 9_000)
+        var asked by mutableStateOf(clip)
+        control.show(clip)
+        compose.setContent { VolleyStatTheme { ClipView(control, asked) } }
+        val failed = ApplicationProvider.getApplicationContext<Context>().getString(R.string.review_clip_failed)
+        compose.runOnIdle {
+            player.error = PlaybackException("connection lost", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            player.playback = Player.STATE_IDLE
+            player.show()
+        }
+        compose.onNodeWithText(failed).assertIsDisplayed()
+        asked = clip.copy(question = "winner-2", startMs = 20_000, endMs = 28_000)
+        compose.waitForIdle()
+        compose.onNodeWithText(failed).assertDoesNotExist()
     }
 }

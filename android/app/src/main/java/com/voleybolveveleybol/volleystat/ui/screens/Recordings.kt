@@ -131,10 +131,11 @@ private fun RecordingRow(
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touchTarget), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(recording.name, style = MaterialTheme.typography.bodyMedium)
                 // Two recordings of one evening differ in the time and the length, and their names say neither.
                 val facts = listOfNotNull(recording.endedAtMs?.let(::formatMoment), length?.let(::formatDuration), formatBytes(recording.sizeBytes))
-                Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = quiet)
+                Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                // The copy and the question before a deletion call the file by this name.
+                Text(recording.name, style = MaterialTheme.typography.bodySmall, color = quiet)
             }
             if (!state.recordingInUse(recording)) {
                 IconButton(onClick = onDelete) {
@@ -151,8 +152,13 @@ private fun RecordingRow(
         }
         if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = quiet)
         if (length == null) {
-            val read = recording.path in state.recordingLengths
-            Text(stringResource(if (read) R.string.recording_unreadable else R.string.recording_reading), style = MaterialTheme.typography.bodySmall, color = quiet)
+            val words = when {
+                recording.path !in state.recordingLengths -> stringResource(R.string.recording_reading)
+                // The recording of a match or of a setup has its place already.
+                use != RecordingUse.FREE -> stringResource(R.string.recording_unreadable)
+                else -> stringResource(R.string.recording_unreadable) + " " + stringResource(R.string.recording_unreadable_free)
+            }
+            Text(words, style = MaterialTheme.typography.bodySmall, color = quiet)
         }
         // A file without a length plays nowhere: it makes no match, and a copy of it would only look like one.
         if (length != null && copy?.running != true) {

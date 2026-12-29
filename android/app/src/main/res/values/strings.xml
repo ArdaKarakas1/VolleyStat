@@ -56,7 +56,7 @@
     <string name="home_no_reports">Henüz rapor yok</string>
     <string name="home_section_now">Devam edenler</string>
     <string name="home_draft_title">Yarım kalan maç kurulumu</string>
-    <string name="home_draft_action">Kuruluma dön</string>
+    <string name="home_draft_action">Kuruluma Dön</string>
     <string name="action_discard_draft">Kurulumu Sil</string>
     <string name="home_draft_delete_title">Bu kurulumu sileyim mi?</string>
     <string name="home_draft_delete_body">Uygulama bu kuruluma girdiğin bilgileri siler.</string>
@@ -708,7 +708,8 @@
     <!-- The recordings lie in the app's private folder. Android removes it together with the app. -->
     <string name="recordings_private">Başka uygulamalar bu kayıtları göremez. Uygulamayı telefondan kaldırırsan Android bu kayıtları da siler. Kaydettiğin kopya ise seçtiğin yerde kalır.</string>
     <string name="recording_reading">Telefon kaydı okuyor.</string>
-    <string name="recording_unreadable">Telefon bu kaydı okuyamadı. Uygulama çekim sırasında kapandıysa dosya yarım kalmış olabilir. Bu kayıtla maç kuramazsın.</string>
+    <string name="recording_unreadable">Telefon bu kaydı okuyamadı. Uygulama çekim sırasında kapandıysa dosya yarım kalmış olabilir.</string>
+    <string name="recording_unreadable_free">Bu kayıtla maç kuramazsın.</string>
     <string name="recording_in_setup">Yarım kalan maç kurulumu bu kaydı kullanıyor. Kaydı silmek istiyorsan önce ana sayfadaki kurulumu sil.</string>
     <!-- 1: the match, such as "Ev - Misafir". -->
     <string name="recording_of_match">%1$s maçını bu kayıtla kurdun.</string>
@@ -720,7 +721,7 @@
     <string name="action_save_copy">Kopyasını Kaydet</string>
     <!-- 1: how much of the copy is written, in percent. -->
     <string name="copy_running">Uygulama kaydı kopyalıyor: %%%1$d</string>
-    <string name="copy_running_note">Bu sırada başka bir ekrana geçebilirsin. Uygulama kapanırsa kopya yarım kalır.</string>
+    <string name="copy_running_note">Kopya bitene kadar uygulamayı açık tut. Uygulamanın içinde başka bir ekrana geçebilirsin. Uygulama kapanırsa kopya yarım kalır.</string>
     <string name="action_stop_copy">Kopyayı Durdur</string>
     <string name="copy_done">Uygulama kopyayı seçtiğin yere kaydetti. Kayıt uygulamada da duruyor.</string>
     <string name="copy_stopped">Kopyayı sen durdurdun.</string>

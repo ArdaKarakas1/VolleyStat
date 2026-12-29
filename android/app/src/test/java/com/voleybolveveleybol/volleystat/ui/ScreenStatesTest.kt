@@ -35,6 +35,7 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.voleybolveveleybol.volleystat.AnalysisUi
@@ -910,7 +911,13 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.recording_of_match, "A Takımı - B Takımı")).performScrollTo().assertIsDisplayed()
         assertEquals("both have their match", 0, offered(R.string.action_use_recording))
         assertEquals("a copy is there for every recording", 2, offered(R.string.action_save_copy))
-        assertTrue("the row says when it was filmed and how long it is", shown(formatMoment(1_796_000_000_000) + " · 1 sa 30 dk · " + formatBytes(3 * gigabyte)))
+        // The person knows the evening, and the file name says nothing to them: it stands below, small.
+        fun height(of: String) = compose.onAllNodesWithText(of).onFirst().let { it.performScrollTo(); it.getUnclippedBoundsInRoot() }
+        val facts = height(formatMoment(1_796_000_000_000) + " · 1 sa 30 dk · " + formatBytes(3 * gigabyte))
+        val name = height("kayit-1.mp4")
+        assertTrue("the row starts with when it was filmed, how long it is and how large", facts.bottom <= name.top)
+        assertTrue("$facts is larger than $name", facts.height > name.height)
+        assertTrue("no other app sees these files, and the person hears it", shown(text(R.string.recordings_private)))
 
         home = home.copy(recordings = listOf(file(3)), recordingLengths = mapOf(file(3).path to 5_400_000), earlyEnds = mapOf("kayit-3.mp4" to EarlyEnd.SPACE))
         compose.waitForIdle()
@@ -928,12 +935,18 @@ class ScreenStatesTest {
         assertEquals(false, shown(text(R.string.action_use_recording)))
         home = home.copy(recordingLengths = mapOf(file(1).path to null))
         compose.waitForIdle()
-        compose.onNodeWithText(text(R.string.recording_unreadable)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.recording_unreadable) + " " + text(R.string.recording_unreadable_free)).performScrollTo().assertIsDisplayed()
         assertEquals(false, shown(text(R.string.recording_reading)))
         assertEquals(false, shown(text(R.string.action_use_recording)))
         assertEquals("a copy of it would look like a match", false, shown(text(R.string.action_save_copy)))
         assertEquals("no length is no length of zero", false, shown("0 sn"))
         assertEquals(1, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4")).fetchSemanticsNodes().size)
+
+        // The recording of a match has its match already, whatever this phone reads.
+        home = home.copy(matches = listOf(match.copy(video = video.copy(location = file(1).path))))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.recording_unreadable)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.recording_of_match, "A Takımı - B Takımı")).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun aSetupThatHoldsAVideoAsksBeforeARecordingTakesItsPlace() {
@@ -996,6 +1009,12 @@ class ScreenStatesTest {
         val delete = compose.onNodeWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4"))
         delete.performScrollTo().performClick()
         compose.onNodeWithText(text(R.string.recording_delete_body, "kayit-1.mp4") + " " + text(R.string.recording_delete_match, "A Takımı - B Takımı")).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        // The server holds no video it has not accepted, so it can show no clip of this match.
+        home = home.copy(matches = listOf(played.copy(check = played.check!!.copy(status = VideoCheck.QUARANTINED))))
+        compose.waitForIdle()
+        delete.performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.recording_delete_body, "kayit-1.mp4")).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.action_give_up)).performClick()
         home = home.copy(matches = emptyList())
         compose.waitForIdle()
