@@ -3,6 +3,7 @@ news at a stop, and what health says of links."""
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import types
@@ -14,10 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import __main__ as command
-from app import links
+from app import backup, links, media
 from app.jointypes import JoinSettings
 from app.main import create_app
-from tests.helpers import OWNER, create_team, serve, session_for, sign_in, wait_for
+from tests.helpers import OWNER, create_team, rows, serve, session_for, sign_in, wait_for
 from tests.test_join_routes import Club
 
 BACKEND = Path(__file__).parent.parent
@@ -76,9 +77,12 @@ def test_a_platform_without_such_limits_changes_nothing(monkeypatch):
 
 @pytest.fixture
 def started(monkeypatch, tmp_path):
-    """Runs `python -m app` in this process on an empty storage folder, up to the moment the server would listen."""
+    """Runs `python -m app` in this process on an empty storage folder, up to the moment the server would listen. The
+    server has all it needs: ffprobe and a folder for the copies of its database."""
     storage = tmp_path / "storage"
     monkeypatch.setenv("VOLLEYSTAT_STORAGE", str(storage))
+    monkeypatch.setenv(backup.SETTING, str(tmp_path / "kopyalar"))
+    monkeypatch.setattr(media, "probe_available", lambda: True)
     monkeypatch.setattr(sys, "argv", ["app", "--port", "8155", "--analyzer", "none"])
     run = types.SimpleNamespace(storage=storage, app=None, options=None)
 
@@ -116,6 +120,21 @@ def test_enough_open_files_leave_the_polls_as_they_are(monkeypatch, started, cap
     # Loopback only, no line for a request, and a stop that does not wait for the end of every poll.
     assert run.options == {"host": "127.0.0.1", "port": 8155, "http": command.Connection, "access_log": False,
                            "forwarded_allow_ips": "", "timeout_graceful_shutdown": 2}
+
+
+# --- what the server goes without ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("folder", [None, "", "  "])
+def test_a_start_without_ffprobe_or_a_backup_folder_says_so_once(monkeypatch, started, caplog, folder):
+    monkeypatch.setattr(media, "probe_available", lambda: False)
+    monkeypatch.setenv(backup.SETTING, folder or "")
+    if folder is None:
+        monkeypatch.delenv(backup.SETTING)
+    run = started.start()
+    assert run.app is not None
+    said = [record.getMessage() for record in caplog.records]
+    assert len(said) == 2 and "ffprobe" in said[0] and backup.SETTING in said[1] and "no daily copies" in said[1], said
+    assert all("\n" not in line for line in said)
 
 
 # --- the stop -----------------------------------------------------------------------------------------------
@@ -203,6 +222,47 @@ def test_a_link_key_of_the_wrong_length_ends_the_command_with_one_line(tmp_path)
     assert ended.stdout == "" and ended.stderr.count("\n") == 1, ended.stderr
     assert str(key) in ended.stderr and "31 bytes" in ended.stderr and "kkk" not in ended.stderr
     assert key.read_bytes() == b"k" * 31
+
+
+@pytest.mark.parametrize("named", ["kopyalar", "~/kopyalar", "storage", "storage/kopyalar"])
+def test_a_backup_folder_that_can_not_be_right_ends_the_start(monkeypatch, started, capsys, tmp_path, named):
+    """No full path, or a folder in the storage folder. A folder that is not there ends nothing: its disk may come."""
+    named = str(tmp_path / named) if named.startswith("storage") else named
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(backup.SETTING, named)
+    assert named in refused_start(started, capsys)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_damaged_database_ends_the_start_with_one_line(started, capsys):
+    started.storage.mkdir()
+    (started.storage / "volleystat.sqlite3").write_bytes(b"x" * 5000)
+    said = refused_start(started, capsys)
+    assert said.count("\n") == 1 and "file is not a database" in said and "README" in said
+
+
+def test_another_error_of_the_database_keeps_its_traceback(monkeypatch, started):
+    """A wrong statement is a bug of the program and no damage, and its line has to say where it stands."""
+    def broken(*_args, **_kwargs):
+        raise sqlite3.OperationalError("no such column: x")
+
+    monkeypatch.setattr(command, "create_app", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        started.start()
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_start_writes_down_what_the_commands_can_not_see(monkeypatch, tmp_path, named):
+    storage, folder = tmp_path / "storage", tmp_path / "kopyalar"
+    monkeypatch.setenv(backup.SETTING, str(folder) if named else "")
+    monkeypatch.setenv("VOLLEYSTAT_DISK_FLOOR_GIB", "3")
+    with serve(storage, "none", start_worker=True):
+        assert rows(storage, "SELECT backup_folder, disk_floor FROM server_run") == [
+            {"backup_folder": str(folder) if named else None, "disk_floor": 3 * 1024 ** 3}]
+    # The next start may go without the folder.
+    monkeypatch.delenv(backup.SETTING)
+    with serve(storage, "none", start_worker=True):
+        assert rows(storage, "SELECT backup_folder FROM server_run") == [{"backup_folder": None}]
 
 
 def key_warnings(caplog, key) -> list[str]:

@@ -6,14 +6,21 @@ address or path of a request reaches the disk, and it ignores X-Forwarded-For.
 
 One server uses a storage folder at a time (storagelock.py): a second one on the same folder stops with an
 error before it binds a port.
+
+VOLLEYSTAT_BACKUP_DIR names a folder for daily copies of the database (backup.py). Without it the server makes none. It
+still replaces the copies that `python -m app.admin backup --to FOLDER` made, after somebody deleted something. After a
+restore it leaves the folders of such copies alone until the command ran once more for each of them.
 """
 import argparse
 import logging
+import os
+import sqlite3
 import sys
 
 import uvicorn
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
+from . import backup, media
 from .analyzers import REGISTRY, AnalyzerNotAvailable
 from .jointypes import JoinSettings
 from .links import LinkKeyRefused
@@ -75,10 +82,20 @@ class Connection(AutoHTTPProtocol):
         self.config.app.state.queue.answer_polls()
 
 
-def refuse(error: Exception) -> None:
+def refuse(error: Exception | str) -> None:
     """End the start with one line instead of a traceback."""
     print(error, file=sys.stderr)
     sys.exit(1)
+
+
+def warn_of_what_is_missing() -> None:
+    """Say once what this server goes without. Both are allowed, and both look like a working server until the day
+    somebody needs them."""
+    if not media.probe_available():
+        log.warning("ffprobe was not found, so the server checks no video and analyses none. ffprobe comes with FFmpeg.")
+    if not os.environ.get(backup.SETTING, "").strip():
+        log.warning("%s is not set, so the server makes no daily copies of its database. A disk that fails takes every"
+                    " account, team and match with it, unless you keep a copy elsewhere.", backup.SETTING)
 
 
 def main() -> None:
@@ -94,14 +111,21 @@ def main() -> None:
         app = create_app(analyzer=args.analyzer, join=join_settings())
     except AnalyzerNotAvailable as error:
         parser.error(str(error))
-    except LinkKeyRefused as error:
+    except (LinkKeyRefused, backup.Refused) as error:
         refuse(error)
+    except sqlite3.DatabaseError as error:
+        # SQLite calls only a damaged file a DatabaseError. Everything else has a class of its own and is a bug.
+        if type(error) is not sqlite3.DatabaseError:
+            raise
+        refuse(f"The database in the storage folder is damaged ({error}). The README says how to restore it from a copy"
+               " (Yedek ve geri yükleme).")
     # The lifespan takes the folder and the key as well; taken here first, a refusal is one line and not a traceback.
     try:
         app.state.storage_lock.acquire()
         app.state.link_key.load()
     except (StorageInUse, LinkKeyRefused) as error:
         refuse(error)
+    warn_of_what_is_missing()
     # A stop waits this many seconds for the requests that still run. The polls do not count: Connection ends them.
     uvicorn.run(app, host="127.0.0.1", port=args.port, http=Connection, access_log=False, forwarded_allow_ips="",
                 timeout_graceful_shutdown=2)

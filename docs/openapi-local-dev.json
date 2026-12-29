@@ -3,7 +3,7 @@
   "info": {
     "title": "VolleyStat Local Development API",
     "description": "LOCAL TEST DATA ONLY. Every route except health, register, login and resolve needs a session. No trained AI. Never expose to the internet.",
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "paths": {
     "/v1/health": {

@@ -1,4 +1,4 @@
-# Yerel geliştirme API'si (v0.12)
+# Yerel geliştirme API'si (v0.13)
 
 **Kök:** `http://127.0.0.1:8000/v1`. Android emülatöründen `http://10.0.2.2:8000/v1`.
 **Kapsam:** Yalnızca yerel geliştirme. TLS yoktur. Sağlık, kayıt, giriş ve davet okuma (`POST /links/resolve`) dışındaki her uç oturum ister ve sunucu her maçı yalnız sahibi olan hesaba gösterir.
@@ -24,6 +24,8 @@ Sürüm 0.10.0 kodsuz kaydı varsayılan yapar ([API_V1.md](API_V1.md) bölüm 1
 Sürüm 0.11.0 takıma davetle katılmayı ekler ([API_V1.md](API_V1.md) bölüm 10, Katılma). Kaptan takımı kurunca sunucu takımın ilk davetini de oluşturur ve davetin anahtarını ve kodunu aynı yanıtta gönderir. Kaptan `POST /teams/{id}/invite` ile yeni bir davet oluşturur, `DELETE /teams/{id}/invite` ile daveti kapatır ve `GET /teams/{id}/invite` ile davetin durumunu okur. Bir kişi davetin hangi takıma ait olduğunu `POST /links/resolve` ile öğrenir. Sunucu bu uçta oturum istemez. Hesabı olmayan kişi davetle hesap da açar (`POST /auth/register`, `link` alanı). Kişi `POST /join-attempts` ile takımda bir yer ister. Boş yer varsa sunucu yeri 10 saniye ayırır. Boş yer yoksa ve başka biri karar veriyorsa sunucu kişiyi sıraya alır. Kişi sırasını `GET /join-attempts/{id}` ile izler, öneriyi `POST /join-attempts/{id}/ack` ile alır ve kararını `POST /join-attempts/{id}/decision` ile gönderir. Kişi `DELETE /join-attempts/{id}` ile vazgeçer. Kaptan takımın dolmasını `GET /teams/{id}/live` ile izler. Team yanıtının `invite` alanı kaptana davetin durumunu gösterir. Kaptan bir üyeyi çıkarırken `?renewInvite=true` ile daveti de yeniler. Bir kişi bir yer için karar verirken kaptanın o yeri kaldıran isteği `409 SEATS_IN_USE` alır. `GET /health` yanıtı `links` alanını da taşır. Sunucu 0.10'un depolama klasörünü açarken yalnız yeni tabloları ekler. 0.10'da kurulan bir takımın daveti yoktur ve kaptan ilk daveti kendisi oluşturur. Uygulamanın 0.10.0 sürümü bu sunucuyla çalışır ve katılma ekranı taşımaz. Ekip bu ekranları sonraki bir sürümle ekler.
 
 Sürüm 0.12.0 analizin hata verdiği maç için bir çıkış yolu ekler ([API_V1.md](API_V1.md) bölüm 3 ve 9, ADR-0124). Kullanıcı `FAILED` işe `POST /analyses/{id}/rallies` ile ilk ralliyi ekler ve sunucu işi `NEEDS_REVIEW` durumuna geçirir. İş ve rapor analizin hatasını `failure` alanında taşır. Hata veren analizin önerdiği ralli sayısı işte ve raporda `null` gelir. İşin `canAddRallies` alanı kullanıcının ralli ekleyip ekleyemeyeceğini söyler. Uygulama kendisini `X-VolleyStat-App` başlığıyla tanıtır. Uygulamanın 0.10.2 ve daha eski sürümleri bu başlığı göndermez. Sunucu o sürümlere elle başlayan listenin işini `FAILED` durumuyla gösterir ve o listenin raporunu vermez. Bu sürümler sunucunun 0.12.0 sürümüyle çalışmayı sürdürür. Veritabanının yapısı değişmedi.
+
+Sürüm 0.13.0 veritabanının kopyalarını ekler (ADR-0125). Bu sürümde hiçbir uç değişmedi. Android uygulamasının 0.10 sürümleri bu sunucuyla çalışır. Operatör kopyaları `VOLLEYSTAT_BACKUP_DIR` ayarıyla ve `python -m app.admin` komutunun `backup`, `restore` ve `status` işleriyle yönetir ([README](../README.md), Yerel çalıştırma).
 
 | Uç | Görev | Başarı | Hatalar |
 |---|---|---|---|
@@ -126,10 +128,18 @@ Sunucu aldığı veriyi bir silme çağrısı gelene kadar saklar. Sunucu iki t�
 | `DELETE /teams/{id}` | Takım kaydı (ad, etiket, maç günü, logo), yer havuzu, üyelikler, engeller, davetler ve katılma denemeleri | Takımın davetleriyle açılan hesaplar ve 7 günleri dolana kadar kayıt notları |
 | `DELETE /teams/{id}/logo` | Logonun iki resmi | Takım kaydı |
 
+Operatör veritabanının kopyalarını açtıysa sunucu her silmeden sonra kopyaları da yeniler (ADR-0125):
+
+- Sunucu silmeden sonra 15 saniye içinde yeni bir kopya almaya başlar ve yeni kopya tamamlanınca silmeden önceki kopyaların hepsini siler. Silme isteği yeni kopyayı beklemez. O anda bir kopya sürüyorsa yanıt en çok yaklaşık 3 saniye gecikir. Bir kopya başarısız olduysa sunucu 10 dakika sonra yeniden dener.
+- Kopya klasörü yerinde yoksa sunucu bunu günlüğe yazar, eski kopyaları veritabanında kayıtlı tutar ve klasör geri gelince işi tamamlar. Bu kayıt sunucu yeniden başlayınca da durur.
+- Operatör eski bir kopyayı geri yüklediyse sunucu biri bir şey silene kadar daha yeni kopyalara dokunmaz. Ondan sonra sunucu onları da siler. Geri yüklenen sunucu kopyanın bildiği her klasöre bir kez bakar ve silmeyi orada da uygular. Kopya klasörü ayarı olmayan sunucu o klasörlere ancak operatör `backup --to` komutunu çalıştırınca döner.
+- Kopya oturumları, telefon anahtarlarını, tek kullanımlık kodları, davetleri, katılma denemelerini ve videoları içermez.
+- Sunucu bir kopyayı işletim sisteminin silme çağrısıyla siler. SSD silinen baytları bir süre tutabilir ve bulut hizmeti eşitlediği klasörün eski sürümlerini saklayabilir. Sunucu ikisini de denetleyemez.
+
 `DELETE /matches/{id}` kuralları:
 
 - Sunucu bütün satırları tek veritabanı işleminde siler. Sunucu dosyaları işlemi onaylamadan hemen önce kaldırır, çünkü silme geride dosya bırakmamalıdır. Onay başarısız olursa satırlar dosyaları olmadan geri gelir ve istemci aynı çağrıyı yineleyince sunucu onları da siler.
-- Sunucu silinen satırların üzerine veritabanı dosyasında sıfır yazar (`PRAGMA secure_delete`) ve silmeden sonra veritabanı günlüğünü boşaltır. Silinen takım adları ve kararlar veritabanı dosyalarından okunamaz. O anda başka bir istek veritabanını okuyorsa günlük bir sonraki silmede ya da son bağlantı kapanınca boşalır.
+- Sunucu silinen satırların üzerine veritabanı dosyasında sıfır yazar (`PRAGMA secure_delete`) ve silmeden sonra veritabanı günlüğünü boşaltır. Silinen takım adları ve kararlar veritabanı dosyalarından okunamaz. O anda başka bir istek veritabanını okuyorsa günlük bir sonraki silmede ya da son bağlantı kapanınca boşalır. Bunun bir sınırı vardır: SQLite bir satırı başka bir sayfaya taşıyınca eski yerinde metin parçası kalabilir ve `secure_delete` o parçayı temizlemez (ADR-0125).
 - Sunucu maçın bir yüklemesini doğruluyorsa `409 UPLOAD_FINALIZING` döner ve hiçbir şeyi silmez. İstemci doğrulama bitince yeniden dener. Sunucu süren bir doğrulamayı başlangıcından sonra 15 dakika açık kaldığında terk edilmiş sayar ve o durumda maçı siler. Kapanış ya da çökme bir doğrulamayı yarıda keserse sunucu açılıştan sonra gelen silme isteğinde maçı hemen siler.
 - Sunucu çalışan analiz işini durdurur. Sunucu iş satırını sildiği için iş hiçbir şey yazamaz.
 - Silinen maç için `GET /matches/{id}` ve ikinci bir `DELETE /matches/{id}` çağrısı `404 MATCH_NOT_FOUND` döner.

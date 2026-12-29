@@ -452,7 +452,75 @@ CREATE INDEX IF NOT EXISTS join_attempts_queue ON join_attempts(pool_id, state, 
 CREATE INDEX IF NOT EXISTS join_attempts_due ON join_attempts(due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS join_attempts_user ON join_attempts(user_id, state);
 CREATE INDEX IF NOT EXISTS join_attempts_closed ON join_attempts(pool_id, closed_at) WHERE closed_at IS NOT NULL;
+
+-- What the copies of this database go by (backup.py). Every deletion draws sixteen random hex digits, and a copy
+-- carries all of them along. So a copy without the newest one is from before a deletion, and one that has it is not,
+-- also when it was made by a later state of this storage than the one that a restore brought back.
+CREATE TABLE IF NOT EXISTS deletion_marks (
+  id INTEGER PRIMARY KEY,
+  mark TEXT NOT NULL
+);
+-- The row comes with the first copy.
+CREATE TABLE IF NOT EXISTS backup_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  -- Eight hex digits that name this storage in the names of its copies
+  storage_id TEXT NOT NULL,
+  -- The time of the copy that a restore made this database from. A deletion clears it
+  restored_at TEXT,
+  -- A copy names the folders of the copies here as a JSON list. After a restore they stay until a server looked there
+  unseen_folders TEXT,
+  -- Only a copy holds the rest: when and from which storage folder it was made and by which server version
+  copied_at TEXT,
+  copied_from TEXT,
+  server_version TEXT
+);
+-- Every file with a copy that the server or the command began and nobody saw go yet. The rows stay while the disk of
+-- the copies is unplugged.
+CREATE TABLE IF NOT EXISTS backup_copies (
+  folder TEXT NOT NULL,
+  name TEXT NOT NULL,
+  -- The newest mark of this database that the copy holds
+  deletion_mark TEXT NOT NULL,
+  -- 1 for a copy that can be newer than this database because a restore brought back an older one
+  later INTEGER NOT NULL DEFAULT 0,
+  -- Server clock in seconds since 1970
+  copied_at REAL NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  -- 0 for an unfinished file from before its first byte and for a copy until it has its name for good
+  whole INTEGER NOT NULL DEFAULT 0,
+  -- Where the folder lay when the server first saw this disk and then eight random hex digits. Two disks can take
+  -- turns at one path
+  disk TEXT NOT NULL,
+  PRIMARY KEY (folder, name)
+);
+-- What the server that runs now, or ran last, was started with. The operator's commands run in another terminal and
+-- do not see its settings.
+CREATE TABLE IF NOT EXISTS server_run (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  -- NULL when it was started without a folder for the copies
+  backup_folder TEXT,
+  disk_floor INTEGER NOT NULL
+);
 """
+
+# What the app or the operator deletes for good. The mark moves in the transaction of the deletion, so neither a
+# crash after the commit nor a deletion that a later slice adds leaves a copy of the old rows unnoticed. The rows
+# that go with one of these by cascade need no trigger of their own. What the tests list as exempt either never
+# reaches a copy (backup.STRIPPED) or is no deletion for the person who uses the app.
+DELETIONS = (
+    *((table, f"AFTER DELETE ON {table}") for table in (
+        "matches", "videos", "users", "teams", "memberships", "pool_blocks", "open_match_players")),
+    ("logo", "AFTER UPDATE OF logo, logo_small ON teams"
+             " WHEN (OLD.logo IS NOT NULL AND OLD.logo IS NOT NEW.logo)"
+             " OR (OLD.logo_small IS NOT NULL AND OLD.logo_small IS NOT NEW.logo_small)"),
+    # The app says that the server deletes the number.
+    ("jersey", "AFTER UPDATE OF jersey ON memberships WHEN OLD.jersey IS NOT NULL AND NEW.jersey IS NULL"),
+)
+SCHEMA += "".join(
+    f"CREATE TRIGGER IF NOT EXISTS backup_mark_{name} {event}\n"
+    "BEGIN INSERT INTO deletion_marks(mark) VALUES(lower(hex(randomblob(8))));"
+    " UPDATE backup_state SET restored_at = NULL; END;\n"
+    for name, event in DELETIONS)
 
 # Storage folders created by earlier previews lack the newer columns.
 ADDED_COLUMNS = (

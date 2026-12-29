@@ -4,7 +4,9 @@ Two servers on one storage folder would both count uptime into server_clock (swe
 write media files. A server holds an exclusive lock on the file `server.lock` in its storage folder while its
 threads run, and a second server on the same folder refuses to start. The operating system lets the lock go
 when the process ends, however it ends, so a crash leaves no stale lock behind. The operator commands
-(admin.py) take no lock: they may run beside the server.
+(admin.py) do not hold it: they may run beside the server. Only `restore` does, because it makes the database.
+`backup.lock` is a second lock of the same kind. Whoever makes or removes copies of the database holds it for that
+moment, so the server and the command never remove each other's work (backup.py).
 
 The lock needs nothing beyond the standard library: flock on macOS and Linux, a byte-range lock on Windows.
 """
@@ -15,22 +17,24 @@ import sys
 from pathlib import Path
 
 LOCK_FILE = "server.lock"
+BACKUP_LOCK_FILE = "backup.lock"
 
 
 class StorageInUse(RuntimeError):
-    """Another server process holds the storage folder."""
+    """Another process holds the lock."""
 
 
 class StorageLock:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, name: str = LOCK_FILE):
         self.folder = Path(folder)
+        self.name = name
         self._fd: int | None = None
 
     def acquire(self) -> None:
         """Hold the folder until release() or the end of the process. Holding it twice is one hold."""
         if self._fd is not None:
             return
-        fd = os.open(self.folder / LOCK_FILE, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        fd = os.open(self.folder / self.name, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
         try:
             _lock(fd)
         except OSError:
@@ -48,6 +52,20 @@ class StorageLock:
             _unlock(fd)
         finally:
             os.close(fd)
+
+
+def in_use(folder: Path) -> bool:
+    """Whether a server runs on the folder. Asking means taking the lock for a moment: a file that nobody locks
+    looks like one that somebody does. A folder without the lock file never had a server, and none is made there."""
+    lock = StorageLock(folder)
+    if not (lock.folder / lock.name).is_file():
+        return False
+    try:
+        lock.acquire()
+    except StorageInUse:
+        return True
+    lock.release()
+    return False
 
 
 if sys.platform == "win32":

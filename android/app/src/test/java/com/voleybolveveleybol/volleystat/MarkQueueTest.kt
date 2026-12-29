@@ -596,6 +596,57 @@ class MarkQueueTest {
         assertEquals(List(2) { "GET /videos/video-1/analyses/latest" }, server.requests.toList())
     }
 
+    /** The report asks for itself and the queue for the job. Whichever refusal comes first, the return to the app asks the server again. */
+    @Test fun theReturnToAReportWithoutAccessAsksAgainWhicheverRefusalCameFirst() {
+        val report = "GET /matches/server-1/report"
+        val job = "GET /videos/video-1/analyses/latest"
+        listOf(report to job, job to report).forEach { (first, last) ->
+            MarkServer().use { fresh ->
+                val hold = CountDownLatch(1)
+                fresh.before = { if (it == last) hold.await(10, TimeUnit.SECONDS) }
+                fresh.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+                val vm = waiting(fresh)
+                vm.loadReport("A")
+                vm.marksMayGo("A")
+                await("the refusal of $first") { vm.state.value.matches.single().noAccess }
+                hold.countDown()
+                await("both refusals") { vm.analysis.value.run { jobLoad == JobLoad.NO_ACCESS && reportLoad == ReportLoad.NO_ACCESS } }
+                settle()
+                fresh.refuse = { null }
+                vm.sendMarks("A")
+                await("the marks after a refusal of $first") { vm.marking.marks.isEmpty() }
+            }
+        }
+    }
+
+    /** The person comes back while the refusal of the job is still on its way. That answer is older than the return. */
+    @Test fun aReturnThatOvertakesTheRefusalOfTheJobIsNotLost() {
+        val decided = CountDownLatch(1)
+        val hold = CountDownLatch(1)
+        var refusals = 1
+        server.refuse = {
+            when {
+                it == "GET /matches/server-1/report" -> Triple(403, "NOT_A_MEMBER", JSONObject())
+                it == "GET /videos/video-1/analyses/latest" && refusals-- > 0 -> {
+                    decided.countDown()
+                    hold.await(10, TimeUnit.SECONDS)
+                    Triple(403, "NOT_A_MEMBER", JSONObject())
+                }
+                else -> null
+            }
+        }
+        val vm = waiting(server)
+        vm.loadReport("A")
+        await("the refusal of the report") { vm.state.value.matches.single().noAccess }
+        vm.marksMayGo("A")
+        await("the refusal that is on its way") { decided.count == 0L }
+        settle()
+        vm.sendMarks("A")
+        settle()
+        hold.countDown()
+        await("the marks") { vm.marking.marks.isEmpty() }
+    }
+
     /** The question of a stopped queue can get lost like any other. It is asked again without a tap, until the server has answered it. */
     @Test fun aStoppedQueueWhoseQuestionGetsLostAsksAgain() {
         val vm = waiting(server)

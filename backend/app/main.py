@@ -20,8 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (
-    access, accounts, content, corrections, deletion, jobs, joins, links, media, quotas, report, review, storagelock,
-    sweep, teams,
+    access, accounts, backup, content, corrections, deletion, jobs, joins, links, media, quotas, report, review,
+    storagelock, sweep, teams,
 )
 from .access import READ, REVIEW
 from .analyzers import load_analyzer, require_known_kind
@@ -38,7 +38,7 @@ CHUNK_SIZE = 4 * 1024 * 1024
 CHUNK_ROUTE = re.compile(r"/v1/uploads/[^/]+/chunks")
 MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024
 ALLOWED_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska"}
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 
 class MatchRulesInput(BaseModel):
@@ -172,6 +172,8 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     storage = Path(storage_root or os.environ.get("VOLLEYSTAT_STORAGE") or (Path(__file__).parent.parent / "storage")).resolve()
     # A key inside the storage folder would be copied with it, so the folder is not even made then.
     link_key = links.LinkKey(links.key_path(), storage)
+    # Copies inside the storage folder would be lost with it.
+    backup_folder = backup.configured_folder(storage)
     storage.mkdir(parents=True, exist_ok=True, mode=0o700)
     (storage / "media").mkdir(exist_ok=True, mode=0o700)
     db_path = storage / "volleystat.sqlite3"
@@ -217,6 +219,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     worker = jobs.JobWorker(connect, analyzer, video_path)
     sweeper = sweep.Sweeper(connect, files, db_path=db_path, clock=clock)
     storage_lock = storagelock.StorageLock(storage)
+    keeper = backup.Keeper(storage, connect, backup_folder, VERSION, clock)
     hash_pool = accounts.HashPool()
     # One limiter for the whole app: the login and password counts, the wrong codes, and the new teams and invites.
     limiter = accounts.Limiter()
@@ -239,6 +242,13 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                             " longer work, until their captains renew the invites. The links themselves still work.",
                             link_key.path, live)
 
+    def write_down_settings() -> None:
+        """The operator's commands run in another terminal, where the settings of this server may be missing."""
+        with connect(write=True) as db:
+            db.execute("INSERT INTO server_run(id, backup_folder, disk_floor) VALUES(1, ?, ?) ON CONFLICT(id) DO UPDATE"
+                       " SET backup_folder = excluded.backup_folder, disk_floor = excluded.disk_floor",
+                       (str(backup_folder) if backup_folder is not None else None, floor))
+
     def recover() -> None:
         """Give the open attempts back the time that the server was off. The connector does it before it hands out the
         first write transaction, which can be an earlier one than this."""
@@ -251,6 +261,8 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
             if start_worker:
                 # One server per storage folder (storagelock.py): a second one stops here, before its threads start.
                 storage_lock.acquire()
+                # The lock says that no restore is running, so what one left behind is nobody's.
+                await run_in_threadpool(backup.clear_restores, storage)
             # In worker threads: these steps read or write the database, and the event loop never waits for the writer lock.
             await run_in_threadpool(open_link_key)
             if start_worker:
@@ -258,7 +270,10 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                 await run_in_threadpool(sweeper.start)
             await run_in_threadpool(recover)
             if start_worker:
+                await run_in_threadpool(write_down_settings)
                 await queue.start()
+                # Last, because nothing waits for a copy.
+                keeper.start()
             yield
         finally:
             if start_worker:
@@ -270,6 +285,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                 # Joining the thread can wait for a running analyzer to notice the stop signal.
                 await run_in_threadpool(worker.stop)
                 await run_in_threadpool(sweeper.stop)
+                await run_in_threadpool(keeper.stop)
                 storage_lock.release()
 
     # No /docs, /redoc or /openapi.json: they would answer without a session, and /docs loads its
@@ -281,6 +297,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
     app.state.worker = worker
     app.state.sweeper = sweeper
     app.state.storage_lock = storage_lock
+    app.state.keeper = keeper
     app.state.hash_pool = hash_pool
     app.state.limiter = limiter
     app.state.queue = queue

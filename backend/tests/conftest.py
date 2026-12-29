@@ -60,6 +60,15 @@ def link_key_outside_the_storage(tmp_path_factory):
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def no_backup_folder_from_the_shell():
+    # A developer shell may export VOLLEYSTAT_BACKUP_DIR, and a test server would copy its database there. Session
+    # scope for the same reason as above.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("VOLLEYSTAT_BACKUP_DIR", raising=False)
+        yield
+
+
 @pytest.fixture
 def clock(monkeypatch):
     """A clock the test moves by hand. It starts at a fixed moment."""
