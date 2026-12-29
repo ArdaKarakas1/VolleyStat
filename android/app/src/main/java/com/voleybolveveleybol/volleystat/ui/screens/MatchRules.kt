@@ -84,6 +84,8 @@ fun MatchRulesScreen(
     onList: Boolean = false,
     listConfirmed: Boolean = false,
     sending: Boolean = false,
+    /** False while something else changes the list. The rule waits for that, and the screen does not call it a rule on its way. */
+    canSave: Boolean = true,
     problem: CorrectionProblem? = null,
     /** Every choice the user makes, as the whole rule it makes. */
     onSelectionChanged: (MatchRules) -> Unit = {},
@@ -123,7 +125,7 @@ fun MatchRulesScreen(
             }
         },
         actions = {
-            PrimaryButton(stringResource(R.string.action_save_rule), { onSave(selection) }, enabled = selection != current && !sending)
+            PrimaryButton(stringResource(R.string.action_save_rule), { onSave(selection) }, enabled = selection != current && !sending && canSave)
         },
     ) {
         Text(stringResource(R.string.rule_intro), style = MaterialTheme.typography.bodyMedium)

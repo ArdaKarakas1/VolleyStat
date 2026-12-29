@@ -7,6 +7,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -27,7 +28,10 @@ import com.voleybolveveleybol.volleystat.VolleyStatApp
 import com.voleybolveveleybol.volleystat.data.StoredState
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.RallyMark
+import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
@@ -43,6 +47,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** The way out of an analysis that found no rally, through the whole app and against a stand-in server: marking, the list, the confirmation, the report. */
 @RunWith(RobolectricTestRunner::class)
@@ -54,6 +60,13 @@ class MarkFlowTest {
     /** What each player of the marking screen and of the range editor was opened with: the start, and whether it plays at once. */
     private val players = mutableListOf<Pair<Long, Boolean>>()
 
+    private val seededMatch = MatchRecord(
+        "m1", "Kuzey", "Güney", 1L, LocalVideo("/none/m1.mp4", VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),
+        session = UploadSession("sha", "server-1", "upload-1", 10),
+        check = VideoCheck("video-1", VideoCheck.READY, null, null, null, null, 600_000, null, emptyList()),
+        analysis = AnalysisSummary("j1", AnalysisSummary.FAILED, mock = false, reviewOpen = 0, reviewTotal = 0),
+    )
+
     @get:Rule(order = 0) val seeded = object : ExternalResource() {
         override fun before() {
             // See JourneyTest: the static factory would hand the view model another test's Application.
@@ -63,14 +76,7 @@ class MarkFlowTest {
                 ApplicationProvider.getApplicationContext(),
                 StoredState(
                     detailQuestions = false,
-                    matches = listOf(
-                        MatchRecord(
-                            "m1", "Kuzey", "Güney", 1L, LocalVideo("/none/m1.mp4", VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),
-                            session = UploadSession("sha", "server-1", "upload-1", 10),
-                            check = VideoCheck("video-1", VideoCheck.READY, null, null, null, null, 600_000, null, emptyList()),
-                            analysis = AnalysisSummary("j1", AnalysisSummary.FAILED, mock = false, reviewOpen = 0, reviewTotal = 0),
-                        )
-                    ),
+                    matches = listOf(seededMatch),
                 ),
             )
         }
@@ -204,14 +210,147 @@ class MarkFlowTest {
         waitFor(text(R.string.status_marking))
         assertTrue(gone(text(R.string.status_report_ready)))
 
-        // The match opens on its report, and the way back to the marks is there. The connection is back.
+        // The match opens where its marking goes on, and not on a report of a part of it. The connection is back.
         server.offline = { false }
         app.onAllNodesWithText("Kuzey - Güney", substring = true).onFirst().performClick()
         idleUntil("the marks") { vm.state.value.matches.single().marking!!.marks.isEmpty() }
+        waitFor(text(R.string.analysis_marking_body, 3, text(R.string.mark_resume)))
+        button(text(R.string.action_open_report)).performClick()
         idleUntil("the report of now") { gone(text(R.string.mark_waiting_report, 2)) && vm.analysis.value.report?.ralliesTotal == 3 }
         button(text(R.string.mark_resume)).performScrollTo().performClick()
         waitFor(text(R.string.mark_position, "01:10", "10:00"))
         assertEquals("the person comes back to the same second", 70_000L to false, players.last())
+    }
+
+    private fun leaveToTheList() {
+        button(text(R.string.report_open_rallies)).performScrollTo().performClick()
+        waitFor(text(R.string.rallies_title))
+    }
+
+    /** With a connection two rallies of a whole match are on the server a moment after the person leaves. No screen calls that a report. */
+    @Test fun aMatchThatIsNotMarkedToItsEndIsFinishedNowhere() {
+        openTheMatch()
+        waitFor(text(R.string.mark_open))
+        button(text(R.string.mark_open)).performClick()
+        waitForThePlayer()
+        rally(10_000, 20_000, "Kuzey")
+        rally(30_000, 45_000, "Güney")
+        back()
+        idleUntil("both rallies") { server.state == "COMPLETE" && server.listed.count { it.winner != null } == 2 && vm.state.value.matches.single().marking!!.marks.isEmpty() }
+        waitFor(text(R.string.analysis_marking_body, 2, text(R.string.mark_resume)))
+        assertTrue(gone(text(R.string.analysis_complete_title)) && gone(text(R.string.stage_review_done)))
+        back()
+        waitFor(text(R.string.home_section_now))
+        waitFor(text(R.string.status_marking))
+        button(text(R.string.nav_matches)).performClick()
+        waitFor(text(R.string.status_marking))
+        assertTrue(gone(text(R.string.status_report_ready)))
+
+        // The person comes back, sees the match to its end and has nothing to go on with.
+        app.onAllNodesWithText("Kuzey - Güney", substring = true).onFirst().performClick()
+        waitFor(text(R.string.mark_resume))
+        button(text(R.string.mark_resume)).performClick()
+        waitForThePlayer()
+        app.runOnIdle { control.play(); control.positionMs = 600_000; control.ended = true }
+        app.waitForIdle()
+        back()
+        waitFor(text(R.string.analysis_complete_title))
+        back()
+        waitFor(text(R.string.status_report_ready))
+        assertTrue(gone(text(R.string.status_marking)))
+    }
+
+    /** The third rally has a serve and no end. The person looks at the list and has to learn that it is not on it. */
+    @Test fun aListWithAnOpenServeIsNotConfirmed() {
+        openTheMatch()
+        waitFor(text(R.string.mark_open))
+        button(text(R.string.mark_open)).performClick()
+        waitForThePlayer()
+        rally(10_000, 20_000, "Kuzey")
+        app.runOnIdle { control.positionMs = 60_000 }
+        app.waitForIdle()
+        button(text(R.string.mark_serve)).performClick()
+        leaveToTheList()
+        waitFor(text(R.string.rallies_count, 1))
+        waitFor(text(R.string.mark_open_serve_list, "01:00"))
+        idleUntil("the winner") { server.listed.single().winner != null }
+        app.waitForIdle()
+        assertTrue(gone(text(R.string.action_check_score)))
+        // The marking screen takes them back to it, and "Servisi Sil" is enough.
+        button(text(R.string.mark_resume)).performClick()
+        waitFor(text(R.string.mark_drop_serve))
+        button(text(R.string.mark_drop_serve)).performClick()
+        leaveToTheList()
+        waitFor(text(R.string.action_check_score))
+    }
+
+    /** The mark that goes to the server is no rule, and a rule is sent on its own. */
+    @Test fun theRuleScreenDoesNotTakeAMarkForARule() {
+        openTheMatch()
+        waitFor(text(R.string.mark_open))
+        button(text(R.string.mark_open)).performClick()
+        waitForThePlayer()
+        rally(10_000, 20_000, "Kuzey")
+        rally(30_000, 45_000, "Güney")
+        idleUntil("the first rally") { server.listed.singleOrNull()?.winner != null && vm.state.value.matches.single().marking!!.marks.size == 1 }
+        val slow = CountDownLatch(1)
+        server.before = { if (it.startsWith("POST /analyses")) slow.await(15, TimeUnit.SECONDS) }
+        try {
+            leaveToTheList()
+            idleUntil("a mark on its way") { vm.analysis.value.run { correcting && sendingMarks } }
+            // The list stays while the queue moves it on.
+            app.onNodeWithText(text(R.string.rallies_count, 1)).assertIsDisplayed()
+            button(text(R.string.rule_card_change)).performScrollTo().performClick()
+            waitFor(text(R.string.rule_title))
+            assertTrue("nobody sent a rule", gone(text(R.string.rule_sending)))
+            button(text(R.string.rule_sets_option, 2)).performScrollTo().performClick()
+            button(text(R.string.action_save_rule)).assertIsNotEnabled()
+            back()
+            waitFor(text(R.string.rallies_title))
+        } finally {
+            slow.countDown()
+        }
+        waitFor(text(R.string.rallies_count, 2))
+    }
+
+    /** The serve of a rally that is still open lies long before the pause the person taps. */
+    @Test fun aPauseBehindAnOpenServeLeadsToThatServe() {
+        server.put(10_000, 20_000, winner = "HOME")
+        server.failure = null
+        openTheMatch()
+        waitFor(text(R.string.action_open_report))
+        vm.openMarking("m1")
+        vm.mark("m1") { it.serve(1_000) }
+        button(text(R.string.action_open_report)).performClick()
+        waitFor(text(R.string.rallies_title))
+        app.onNodeWithText(text(R.string.rallies_title)).performScrollTo().performClick()
+        waitFor(text(R.string.rallies_count, 1))
+        app.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text(R.string.rallies_gap, formatDuration(580_000))))
+        app.onNode(hasClickAction() and hasText(text(R.string.rallies_gap, formatDuration(580_000)))).performClick()
+        waitFor(text(R.string.editor_gap_help))
+        button(text(R.string.mark_open_gap)).performScrollTo().performClick()
+        waitForThePlayer()
+        assertEquals(1_000L to false, players.last())
+        app.runOnIdle { control.play() }
+        waitFor(text(R.string.mark_open_rally, 1))
+    }
+
+    /** The app was closed in the middle of a match, and the gym has no connection. */
+    @Test fun withoutAConnectionAPersonGoesOnWhereTheyClosedTheApp() {
+        val marked = Marking(jobId = "j1", listVersion = 2, durationMs = 600_000, atMs = 50_000, listed = listOf(Span(10_000, 20_000)), marks = listOf(RallyMark(30_000, 45_000, "AWAY")))
+        TestAccounts.seed(
+            ApplicationProvider.getApplicationContext(),
+            StoredState(detailQuestions = false, matches = listOf(seededMatch.copy(analysis = seededMatch.analysis!!.copy(state = AnalysisSummary.COMPLETE, failureCode = "NO_RALLIES_FOUND"), marking = marked))),
+        )
+        server.offline = { true }
+        openTheMatch()
+        waitFor(text(R.string.analysis_unreachable))
+        app.onNodeWithText(text(R.string.mark_waiting_list, 1)).assertExists()
+        button(text(R.string.mark_resume)).performClick()
+        waitForThePlayer()
+        assertEquals(50_000L to false, players.last())
+        rally(60_000, 70_000, "Kuzey")
+        assertEquals(listOf(30_000L, 60_000L), vm.state.value.matches.single().marking!!.marks.map { it.startMs })
     }
 
     @Test fun aLongPauseOfAnOrdinaryListOpensTheMarkingScreenAtItsStart() {

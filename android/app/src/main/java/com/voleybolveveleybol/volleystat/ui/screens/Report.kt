@@ -328,7 +328,10 @@ fun ReportScreen(
             load == ReportLoad.LOADING -> ReportLoading()
             load == ReportLoad.UNREACHABLE -> {
                 Notice(stringResource(R.string.report_load_failed), Tone.NEGATIVE)
+                // The marks are on this phone, and so is the list they were made on. The person goes on without the server.
+                MarksNotice(match.marking, null, onReport = true)
                 PrimaryButton(stringResource(R.string.action_retry), onRetry)
+                if (onMark != null && match.marking?.jobId != null) SecondaryButton(markLabel(match), onMark, icon = R.drawable.ic_sports_volleyball)
             }
             // The server answered, and not with a report this app can read. Asking again would get the same answer.
             load == ReportLoad.OUTDATED -> Notice(stringResource(R.string.report_outdated_server), Tone.NEGATIVE)
@@ -359,7 +362,7 @@ fun ReportScreen(
                     if (report.scoreStatus == "PARTIAL") StatusChip(stringResource(R.string.report_score_partial), Tone.CAUTION)
                 }
                 // The numbers below lack what the server does not have yet.
-                MarksNotice(match.marking, onReport = true)
+                MarksNotice(match.marking, null, onReport = true)
                 // One rally without a winner makes every later set boundary a guess, so the server
                 // stops the set scores there. The screen says so instead of showing a short score silently.
                 if (report.scoreStoppedAtRally != null) {
@@ -412,7 +415,7 @@ fun ReportScreen(
                     RowDivider()
                     ListRow(R.drawable.ic_sports_volleyball, stringResource(R.string.rallies_title), null, onOpenRallies)
                     RowDivider()
-                    if (onMark != null && (report.byHand || match.marking?.marks?.isNotEmpty() == true)) {
+                    if (onMark != null && (report.byHand || match.marking?.left == true)) {
                         ListRow(R.drawable.ic_add, markLabel(match), null, onMark)
                         RowDivider()
                     }

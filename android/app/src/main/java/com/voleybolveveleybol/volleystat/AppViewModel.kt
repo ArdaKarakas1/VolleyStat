@@ -558,6 +558,17 @@ data class AnalysisUi(
     /** A correction of the screen that is open is on its way, and that screen waits for the answer. The marks go by themselves. */
     val ownCorrection: Boolean get() = correcting && !sendingMarks
 
+    /** The server takes no rally for this match now, so the app leads nobody to the marking screen. */
+    val markingShut: Boolean get() =
+        if (job != null) !job.offersMarking else jobLoad == JobLoad.NO_JOB || jobLoad == JobLoad.NO_ANALYZER || jobLoad == JobLoad.VIDEO_MISSING
+
+    /** Why the marks of this match do not go to the server however long the person waits. Null while the app sends them or tries to. */
+    val marksBarred: MarkTrouble? get() = when {
+        jobLoad == JobLoad.VIDEO_MISSING -> MarkTrouble.VIDEO_GONE
+        markingShut -> MarkTrouble.NOT_TAKEN
+        else -> markTrouble.takeUnless { it == MarkTrouble.RETRYING }
+    }
+
     val card: ReviewCard? get() = deck?.cards?.getOrNull(cursor)
 
     /** Newer cards than the ones on the screen are on their way. */
@@ -1159,8 +1170,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Remembers the last job state the analysis screens saw, so lists can show it offline. */
     fun rememberAnalysis(matchId: String, summary: AnalysisSummary?) = change { state ->
-        state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.copy(analysis = summary) else it })
+        state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.withAnalysis(summary) else it })
     }
+
+    /** Whoever confirms a list is through with marking. A later correction takes the confirmation back, and it does not take that back. */
+    private fun MatchRecord.withAnalysis(summary: AnalysisSummary?) =
+        copy(analysis = summary, marking = if (summary?.listConfirmed == true) marking?.copy(finished = true) else marking)
 
     /** The round of [refreshMatches] that runs. */
     @Volatile private var refreshJob: Job? = null
@@ -1737,13 +1752,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return next
     }
 
-    /** The marking screen opens, at [atMs] of the video or where the person stopped. */
+    /**
+     * The marking screen opens, at [atMs] of the video or where the person stopped. A serve without an end comes before both: the
+     * rally it opened reaches at most to the next one of the list, so at a place behind that nobody could end it.
+     */
     fun openMarking(matchId: String, atMs: Long? = null) {
         val match = _state.value.matches.firstOrNull { it.localId == matchId } ?: return
         val ui = _analysis.value.takeIf { it.matchId == matchId }
         val stored = match.marking ?: Marking(durationMs = match.check?.durationMs ?: 0)
         val list = ui?.rallies?.let { list -> ui.job?.let { stored.withList(it.id, list) } } ?: stored
-        val opened = list.released().let { if (atMs == null) it else it.copy(atMs = atMs) }
+        val opened = list.released().let { if (atMs == null) it else it.copy(atMs = it.openServeMs ?: atMs) }
         if (opened != match.marking) change { state -> state.copy(matches = state.matches.map { if (it.localId == matchId) it.copy(marking = opened) else it }) }
     }
 
@@ -1993,7 +2011,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun AppUiState.withSummary(matchId: String, job: AnalysisJob) =
-        copy(matches = matches.map { if (it.localId == matchId) it.copy(analysis = job.summary, noAccess = false) else it })
+        copy(matches = matches.map { if (it.localId == matchId) it.withAnalysis(job.summary).copy(noAccess = false) else it })
 
     /** The rally and the list that shows it go to the disk together: a mark that is on the list is never sent again. */
     private fun rememberRally(matchId: String, jobId: String, mark: RallyMark, rallyId: String, list: RallyList?, answer: AnalysisJob?) {
@@ -2005,7 +2023,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         change { state ->
             val marked = state.withMarking(matchId) { marking ->
                 // Without the list the interval is taken all the same. The next read brings the rest.
-                val known = if (list != null) marking.withList(jobId, list) else marking.copy(jobId = jobId, listed = marking.listed + mark.span)
+                val known = if (list != null) marking.withList(jobId, list) else marking.withSpan(jobId, mark.span)
                 known.changeMark(mark.startMs) { it.copy(jobId = jobId, rallyId = rallyId) }
             }
             if (answer != null) marked.withSummary(matchId, answer) else marked

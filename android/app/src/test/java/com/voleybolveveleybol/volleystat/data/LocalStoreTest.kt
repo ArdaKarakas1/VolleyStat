@@ -58,7 +58,7 @@ class LocalStoreTest {
                     VideoCheck("v1", VideoCheck.QUARANTINED, "VIDEO_CORRUPT", null, null, null, null, null, emptyList()), 99,
                     rules = MatchRules(2, 25, 25)),
                 MatchRecord("m2", "Bir", "İki", 20, unknownVideo, check = check(VideoCheck.READY), checkedAtMs = 5,
-                    analysis = AnalysisSummary("job", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 3, reviewTotal = 9), noAccess = true),
+                    analysis = AnalysisSummary("job", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 3, reviewTotal = 9, listConfirmed = true), noAccess = true),
                 MatchRecord("m3", "Üç", "Dört", 30, unknownVideo),
                 MatchRecord("m4", "Beş", "Altı", 40, unknownVideo, marking = marking),
             ),
@@ -81,7 +81,7 @@ class LocalStoreTest {
             RallyMark(60_000, 61_500, "AWAY"),
         ),
         openServeMs = 70_250, atMs = 71_000, fastPause = false, fastPlay = true, jobId = "j1", listVersion = 12, durationMs = 6_000_000,
-        listed = listOf(Span(0, 9_000), Span(10_000, 22_000, rejected = true)),
+        listed = listOf(Span(0, 9_000), Span(10_000, 22_000, rejected = true)), finished = true,
     )
 
     @Test fun aMarkThatWaitsForThePersonWaitsForNobodyAfterARestart() {

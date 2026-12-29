@@ -367,6 +367,16 @@ def test_a_cancelled_retry_stands_before_the_run_that_failed(failed):
     assert add(client, ended_job(client, video["id"])["id"], 10_000, 18_000).status_code == 201
 
 
+def test_the_refusal_names_the_newest_job_of_the_video(failed):
+    """The app goes on with the job that the refusal names. One between the two would refuse the rally again."""
+    client, video, job_id, _ = failed
+    between = ended_job(client, video["id"])["id"]
+    newest = ended_job(client, video["id"])["id"]
+    for older in (job_id, between):
+        assert error(add(client, older, 10_000, 18_000)) == (409, "JOB_NOT_CURRENT", {"jobId": newest, "state": "FAILED"})
+    assert add(client, newest, 10_000, 18_000).status_code == 201
+
+
 def test_a_retry_that_finds_rallies_brings_the_list_of_the_analyzer(storage, make_clip):
     analyzer = ScriptedAnalyzer(result=[])
     with serve(storage, analyzer) as client:
@@ -491,6 +501,16 @@ def test_an_app_that_does_not_name_itself_reads_the_run_as_it_ended(failed):
     report = f"/v1/matches/{video['matchId']}/report"
     assert client.get(report).status_code == 200
     assert error(older.get(report)) == (404, "REPORT_NOT_AVAILABLE", {})
+
+
+@pytest.mark.parametrize("version", ["0.10.3", "1.0.0-test", ""])
+def test_the_header_counts_and_not_the_version_in_it(failed, version):
+    """An app before 0.10.3 sends no header at all. So whoever sends one can read the list, whatever stands in it."""
+    client, video, job_id, _ = failed
+    add(client, job_id, 10_000, 18_000)
+    named = TestClient(client.app, headers={"Authorization": client.headers["Authorization"], "X-VolleyStat-App": version})
+    assert latest(named, video["id"])["state"] == "NEEDS_REVIEW"
+    assert named.get(f"/v1/matches/{video['matchId']}/report").status_code == 200
 
 
 def test_an_app_that_does_not_name_itself_keeps_every_other_job_and_report(storage, make_clip):

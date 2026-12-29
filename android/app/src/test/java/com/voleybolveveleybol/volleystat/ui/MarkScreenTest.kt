@@ -1,9 +1,14 @@
 package com.voleybolveveleybol.volleystat.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -14,13 +19,16 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.core.view.drawToBitmap
 import androidx.lifecycle.Lifecycle
 import com.voleybolveveleybol.volleystat.AnalysisUi
 import com.voleybolveveleybol.volleystat.MarkTrouble
@@ -37,10 +45,12 @@ import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.SetPoint
 import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.ui.screens.MARK_BAR_TAG
 import com.voleybolveveleybol.volleystat.ui.screens.MarkRalliesScreen
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -103,7 +113,7 @@ class MarkScreenTest {
 
     @Test fun aCaptainMarksTenRalliesWithTwoTapsEach() {
         show()
-        says(text(R.string.mark_first, text(R.string.mark_serve)))
+        says(text(R.string.mark_first_play, text(R.string.mark_serve)))
         home.assertIsNotEnabled()
         val expected = List(10) { Triple(20_000L * it + 1_000, 20_000L * it + 11_000, if (it % 3 == 0) AWAY else HOME) }
         expected.forEachIndexed { index, (start, end, winner) ->
@@ -238,7 +248,7 @@ class MarkScreenTest {
         at(30_060)
         assertFalse(control.playing)
         assertEquals("the picture stands where the listed rally starts", 30_000L, control.positionMs)
-        says(text(R.string.mark_clash, 2))
+        says(text(R.string.mark_clash))
         app.onNodeWithContentDescription(text(R.string.editor_play)).assertIsNotEnabled()
         home.performClick(); app.waitForIdle()
         assertEquals(listOf(Triple(21_000L, 30_000L, HOME)), marks)
@@ -309,13 +319,101 @@ class MarkScreenTest {
         analysis = analysis.copy(markTrouble = MarkTrouble.NOT_TAKEN)
         app.waitForIdle()
         says(text(R.string.mark_not_taken))
+        analysis = analysis.copy(markTrouble = MarkTrouble.VIDEO_GONE)
+        app.waitForIdle()
+        says(text(R.string.mark_video_gone))
+    }
+
+    private val play get() = app.onNodeWithContentDescription(text(R.string.editor_play))
+
+    /** The screen opens with a picture that stands. A tap on the largest button would make a rally out of a moment nobody chose. */
+    @Test fun thePersonStartsTheVideoBeforeTheFirstServe() {
+        show()
+        says(text(R.string.mark_first_play, text(R.string.mark_serve)))
+        serve.assertIsNotEnabled()
+        play.assertIsEnabled().performClick()
+        app.waitForIdle()
+        says(text(R.string.mark_first, text(R.string.mark_serve)))
+        serve.assertIsEnabled()
+        // From here on a picture that stands is the one the person stopped.
+        app.runOnIdle { control.pause() }
+        app.waitForIdle()
+        serve.assertIsEnabled()
+    }
+
+    @Test fun aStepChoosesAMomentTooAndTheServeCanStandThere() {
+        show()
+        app.onNodeWithContentDescription(text(R.string.mark_forward_60_description)).performClick()
+        app.waitForIdle()
+        assertFalse(control.playing)
+        serve.assertIsEnabled()
+    }
+
+    private fun scored(index: Int, home: Int, away: Int) = Rally("r$index", index, index * 10_000L, index * 10_000L + 5_000, fromAnalyzer = false, Rally.VERIFIED, HOME, SetPoint(1, home, away))
+
+    /** Every mark is on the server, and the person comes back after a break. They need the number of the next rally and the score. */
+    @Test fun aPersonWhoComesBackReadsWhichRallyIsNext() {
+        analysis = AnalysisUi("m1", rallies = RallyList(listOf(scored(1, 1, 0), scored(2, 1, 1)), 4, false, 600_000, emptyList(), MatchRules.FIVB), ralliesLoad = RalliesLoad.READY)
+        marking = marking.copy(listed = listOf(Span(10_000, 15_000), Span(20_000, 25_000)), atMs = 30_000)
+        control.positionMs = 30_000
+        show()
+        says(text(R.string.mark_next, 3))
+        says(text(R.string.mark_first_play, text(R.string.mark_serve)))
+        serve.assertIsNotEnabled()
+        play.performClick()
+        app.waitForIdle()
+        says(text(R.string.mark_next, 3))
+        says(text(R.string.mark_server_score, 2, 1, 1, 1))
+        analysis = AnalysisUi("m1")
+        app.waitForIdle()
+        says(text(R.string.mark_first, text(R.string.mark_serve)))
+    }
+
+    @Test fun aPersonWhoComesBackToAnOpenRallyReadsThatItIsOpen() {
+        marking = marking.copy(openServeMs = 28_000, atMs = 30_000, listed = listOf(Span(10_000, 15_000)))
+        control.positionMs = 30_000
+        show()
+        says(text(R.string.mark_still_open, 2))
+        says(text(R.string.mark_still_open_help, text(R.string.mark_drop_serve)))
+        play.performClick()
+        app.waitForIdle()
+        says(text(R.string.mark_open_rally, 2))
+        says(text(R.string.mark_pick_winner))
+    }
+
+    /** Oynat is off there, so the reason comes first. The size of the download still stands on the screen before anything plays. */
+    @Test fun aRallyInTheWayIsSaidBeforeTheSourceOfTheVideo() {
+        marking = marking.copy(openServeMs = 5_000, atMs = 10_000, listed = listOf(Span(10_000, 15_000)))
+        control.positionMs = 10_000
+        show(fromServer = true)
+        says(text(R.string.mark_clash))
+        says(text(R.string.mark_clash_help, text(R.string.mark_drop_serve)))
+        play.assertIsNotEnabled()
+        rare(R.string.mark_drop_serve)
+        says(text(R.string.mark_no_copy_size, formatBytesInText(3_110_000_000)))
+        play.performClick()
+        app.waitForIdle()
+        silent(text(R.string.mark_no_copy))
+    }
+
+    @Test fun theMatchIsFinishedOnceThePersonHasSeenItsEnd() {
+        show()
+        play.performClick()
+        at(300_000)
+        assertFalse(marking.finished)
+        app.runOnIdle { control.positionMs = 599_700; control.ended = true }
+        app.waitForIdle()
+        assertTrue(marking.finished)
     }
 
     @Test fun theScreenSaysWhereItPlaysTheMatchFrom() {
         show(fromServer = true)
         says(text(R.string.mark_no_copy))
         says(text(R.string.mark_no_copy_size, formatBytesInText(3_110_000_000)))
-        serve.assertIsEnabled()
+        serve.assertIsNotEnabled()
+        app.onNodeWithContentDescription(text(R.string.mark_forward_10_description)).performClick()
+        app.waitForIdle()
+        says(text(R.string.mark_no_copy_size, formatBytesInText(3_110_000_000)))
         app.onNodeWithContentDescription(text(R.string.editor_play)).performClick()
         app.waitForIdle()
         silent(text(R.string.mark_no_copy))
@@ -325,6 +423,8 @@ class MarkScreenTest {
     @Test fun whileThePhoneComparesItsCopyNothingCanBeMarked() {
         show(checking = true)
         says(text(R.string.mark_checking_copy))
+        // Something works, so the person does not take the dark picture for a broken one.
+        app.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertIsDisplayed()
         serve.assertIsNotEnabled()
         app.onNodeWithContentDescription(text(R.string.editor_play)).assertIsNotEnabled()
     }
@@ -361,6 +461,42 @@ class MarkScreenTest {
         at(125_000)
         app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         assertEquals(125_000L, marking.atMs)
+    }
+
+    /** What the screen shows at a point of it, in pixels. */
+    private fun colour(x: Float, y: Float): Int {
+        app.waitForIdle()
+        return app.runOnUiThread { app.activity.window.decorView.drawToBitmap() }.getPixel(x.toInt(), y.toInt())
+    }
+
+    @Test fun thePictureHasABorderWhileARallyIsOpen() {
+        val filmed = FakeControl { Box(Modifier.fillMaxSize().testTag("picture")) }
+        app.setContent { VolleyStatTheme { MarkRalliesScreen(match, marking, analysis, filmed.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {}) } }
+        val box = app.onNodeWithTag("picture").fetchSemanticsNode().boundsInRoot
+        val edge = { colour(box.left + 2, box.center.y) }
+        val inside = { colour(box.left + 40, box.center.y) }
+        val plain = edge() to inside()
+        app.runOnIdle { filmed.positionMs = 5_000 }
+        app.waitForIdle()
+        serve.performClick()
+        assertNotEquals("the eyes are on the match, so the picture says it too", plain.first, edge())
+        assertEquals("the match itself stays free", plain.second, inside())
+        button(text(R.string.mark_drop_serve)).performClick()
+        assertEquals(plain.first, edge())
+    }
+
+    @Test fun theLineOfTheWholeMatchShowsThePlace() {
+        marking = marking.copy(listed = listOf(Span(60_000, 90_000)))
+        show()
+        val bar = app.onNodeWithTag(MARK_BAR_TAG).performScrollTo().fetchSemanticsNode().boundsInRoot
+        fun at(part: Float) = colour(bar.left + bar.width * part, bar.center.y)
+        at(300_000)
+        val here = at(0.5f)
+        val track = at(0.75f)
+        assertNotEquals("half of the match has passed", track, here)
+        assertNotEquals("the listed rally is no place of the picture", here, at(0.125f))
+        at(450_000)
+        assertEquals(listOf(track, here), listOf(at(0.5f), at(0.75f)))
     }
 
     @Test fun aScreenReaderHearsOneSentenceForEachTap() {

@@ -50,6 +50,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.voleybolveveleybol.volleystat.AccountStandIn
 import com.voleybolveveleybol.volleystat.AppViewModel
 import com.voleybolveveleybol.volleystat.MainActivity
+import com.voleybolveveleybol.volleystat.MarkServer
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.TestAccounts
 import com.voleybolveveleybol.volleystat.VolleyStatApp
@@ -1001,6 +1002,47 @@ class RebuildFlowTest {
         answered("POST /analyses/j1/rally-list/confirm", inBackground = true) { confirmList() }
         assertTrue("the list says why", shown(R.string.correction_not_ready))
         compose.onNodeWithText(text(R.string.correction_not_ready)).assertIsDisplayed()
+    }
+
+    /** The marking screen was opened for a pause of the list, and the person has marked on from there. The rebuilt one stands where they are. */
+    @Test fun theRebuiltMarkingScreenStandsWhereThePersonStoppedAndNotAtThePauseItWasOpenedFor() = MarkServer().use { server ->
+        server.put(10_000, 20_000, winner = "HOME")
+        server.failure = null
+        launch(
+            StoredState(
+                matches = listOf(
+                    MatchRecord(
+                        "m1", "Liste Ev", "Liste Misafir", 1L, LocalVideo("/none/m1.mp4", VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),
+                        session = UploadSession("sha", "server-1", "upload-1", 10),
+                        check = VideoCheck("video-1", VideoCheck.READY, null, null, null, null, 600_000, null, emptyList()),
+                        analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 1),
+                    )
+                )
+            )
+        )
+        viewModel.baseUrlOverride = server.url
+        compose.onNodeWithText(text(R.string.nav_matches)).performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Liste Ev - Liste Misafir", substring = true).onFirst().performClick()
+        waitFor(R.string.rallies_title)
+        compose.onNodeWithText(text(R.string.rallies_title)).performScrollTo().performClick()
+        val pause = text(R.string.rallies_gap, formatDuration(580_000))
+        waitFor(pause)
+        compose.onNodeWithText(pause).performClick()
+        waitFor(R.string.mark_open_gap)
+        button(R.string.mark_open_gap).performScrollTo().performClick()
+        waitFor(R.string.mark_no_copy)
+        assertEquals("the pause", 20_000L, EditorActivity.control.positionMs)
+        compose.runOnIdle { EditorActivity.control.play(); EditorActivity.control.positionMs = 95_000 }
+        compose.waitForIdle()
+        compose.runOnIdle { EditorActivity.control.pause() }
+        compose.waitForIdle()
+
+        rebuild()
+        waitFor(R.string.mark_title)
+        until("the player") { described(R.string.editor_play) }
+        assertEquals(95_000L, viewModel.state.value.matches.single().marking!!.atMs)
+        assertEquals(95_000L, EditorActivity.control.positionMs)
     }
 }
 

@@ -63,6 +63,9 @@ import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
+import com.voleybolveveleybol.volleystat.model.Rally
+import com.voleybolveveleybol.volleystat.model.RallyList
+import com.voleybolveveleybol.volleystat.model.SetPoint
 import com.voleybolveveleybol.volleystat.model.SetScore
 import com.voleybolveveleybol.volleystat.model.StatValue
 import com.voleybolveveleybol.volleystat.model.TeamStats
@@ -765,7 +768,7 @@ class ScreenStatesTest {
 
     @Test fun aListAPersonMadeIsCalledNoProposalOfTheServer() {
         var state by mutableStateOf(AnalysisSummary.NEEDS_REVIEW)
-        show { StatusScreen(match, null, AnalysisUi("m1", JobLoad.READY, job(state, "NO_RALLIES_FOUND").copy(proposed = null)), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        show { StatusScreen(match.copy(marking = Marking(finished = true)), null, AnalysisUi("m1", JobLoad.READY, job(state, "NO_RALLIES_FOUND").copy(proposed = null)), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
         compose.onNodeWithText(text(R.string.analysis_by_hand_body)).assertIsDisplayed()
         listOf(AnalysisSummary.NEEDS_REVIEW, AnalysisSummary.COMPLETE).forEach {
             state = it
@@ -2071,12 +2074,16 @@ class ScreenStatesTest {
             assertEquals(state, said, chip(with))
             assertEquals("an open serve in $state", said, chip(with.copy(marking = Marking(openServeMs = 4_000))))
             assertEquals("a refused mark waits for the person in $state", said, chip(with.copy(marking = Marking(marks = listOf(RallyMark(1_000, 9_000, null, refused = "RALLY_OVERLAP"))))))
-            assertFalse("the server has everything in $state", chip(with.copy(marking = Marking(atMs = 9_000))) == said)
+            assertFalse("the server has everything, and the person has seen the end, in $state", chip(with.copy(marking = Marking(atMs = 9_000, finished = true))) == said)
             assertEquals("a match with marks is not finished in $state", listOf(with), unfinished(listOf(with)))
         }
         // While another analysis of the same video runs, that is what the match does.
         assertFalse(chip(match.copy(analysis = analysis(AnalysisSummary.PROCESSING), marking = marks)) == said)
-        assertTrue("without marks a report is finished", unfinished(listOf(match.copy(analysis = analysis(AnalysisSummary.COMPLETE), marking = Marking(atMs = 9_000)))).isEmpty())
+        assertTrue("without marks a report is finished", unfinished(listOf(match.copy(analysis = analysis(AnalysisSummary.COMPLETE), marking = Marking(atMs = 9_000, finished = true)))).isEmpty())
+        // Two rallies of a whole match went through in seconds. The rest of it is still to be marked.
+        val begun = match.copy(analysis = analysis(AnalysisSummary.COMPLETE), marking = Marking(atMs = 9_000))
+        assertEquals(said, chip(begun))
+        assertEquals(listOf(begun), unfinished(listOf(begun)))
     }
 
     /** The three screens that show a number of the list say that marks are missing from it, and which way they go. */
@@ -2091,6 +2098,134 @@ class ScreenStatesTest {
         compose.waitForIdle()
         compose.onNodeWithText(text(R.string.mark_refused_list, 1)).assertIsDisplayed()
         assertFalse("a refused mark waits for nobody but the person", shown(text(R.string.mark_waiting_list, 1)))
+    }
+
+    private fun byHand(state: String) = AnalysisUi("m1", JobLoad.READY, job(state, "NO_RALLIES_FOUND").copy(rallies = 2, proposed = null, canAddRallies = true, reviewOpen = if (state == AnalysisSummary.COMPLETE) 0 else 1))
+
+    /** The marks of a person with a connection are on the server seconds after they leave. The rest of the match is still to be marked. */
+    @Test fun theStatusOfAListThatIsNotMarkedToItsEndCallsNothingFinished() {
+        var state by mutableStateOf(AnalysisSummary.COMPLETE)
+        var confirmed by mutableStateOf(false)
+        var marking by mutableStateOf<Marking?>(Marking(jobId = "j1", atMs = 40_000))
+        var marks = 0
+        show {
+            val ui = byHand(state).let { it.copy(job = it.job!!.copy(listConfirmed = confirmed)) }
+            StatusScreen(match.copy(analysis = ui.job!!.summary, marking = marking), null, ui, null, {}, {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+        }
+        listOf(AnalysisSummary.COMPLETE, AnalysisSummary.NEEDS_REVIEW).forEach {
+            state = it
+            compose.waitForIdle()
+            compose.onNodeWithText(text(R.string.status_marking)).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.analysis_marking_body, 2, text(R.string.mark_resume))).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.stage_rallies_by_hand, 2)).performScrollTo().assertIsDisplayed()
+            listOf(R.string.analysis_complete_title, R.string.analysis_review_title, R.string.stage_review_done).forEach { wrong -> assertFalse(text(wrong), shown(text(wrong))) }
+            assertTrue("the way on is the main button in $it", top(R.string.mark_resume) < top(R.string.action_open_report))
+        }
+        assertTrue("the question of the rally that is there stays", top(R.string.mark_resume) < top(R.string.action_start_review))
+        compose.onNodeWithText(text(R.string.mark_resume)).performClick()
+        assertEquals(1, marks)
+
+        // The person has seen the end, or has confirmed the list. Now the match is what the server calls it.
+        state = AnalysisSummary.COMPLETE
+        marking = Marking(jobId = "j1", atMs = 60_000, finished = true)
+        compose.waitForIdle()
+        listOf(R.string.analysis_complete_title, R.string.stage_review_done).forEach { right -> compose.onNodeWithText(text(right)).performScrollTo().assertIsDisplayed() }
+        assertFalse(shown(text(R.string.status_marking)))
+        assertTrue(top(R.string.action_open_report) < top(R.string.mark_resume))
+        marking = Marking(jobId = "j1", atMs = 40_000)
+        confirmed = true
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.analysis_complete_title)).performScrollTo().assertIsDisplayed()
+        // Nothing is left to go on with. A rally the person missed starts something new.
+        compose.onNodeWithText(text(R.string.mark_open)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.mark_resume)))
+    }
+
+    /** What the screen asks for has to be possible: nobody waits for an app that sends nothing, or for a button that is not there. */
+    @Test fun theStatusAsksForNothingThatCanNotHappenNow() {
+        val two = listOf(RallyMark(1_000, 9_000, "HOME"), RallyMark(11_000, 19_000, "AWAY"))
+        val no = RallyMark(21_000, 29_000, "HOME", refused = "RALLY_OVERLAP")
+        var marking by mutableStateOf(Marking(jobId = "j1", marks = two))
+        var analysis by mutableStateOf(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.CANCELLED).copy(canAddRallies = false)))
+        show { StatusScreen(match.copy(marking = marking), null, analysis, null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        fun says(line: String) = compose.onNodeWithText(line).performScrollTo().assertIsDisplayed()
+        listOf(AnalysisSummary.CANCELLED, AnalysisSummary.QUEUED, AnalysisSummary.PROCESSING).forEach {
+            analysis = AnalysisUi("m1", JobLoad.READY, job(it).copy(canAddRallies = false))
+            compose.waitForIdle()
+            says(text(R.string.mark_not_taken_list, 2))
+            assertFalse(it, shown(text(R.string.mark_waiting_list, 2)))
+        }
+        marking = Marking(jobId = "j1", marks = listOf(no), openServeMs = 40_000)
+        compose.waitForIdle()
+        says(text(R.string.mark_refused_only, 1))
+        assertFalse("no button leads to the marking screen now", shown(text(R.string.mark_refused_list, 1)) || shown(text(R.string.mark_open_serve_list, "00:40")))
+
+        // An ordinary list. Whatever waits for the person waits on the marking screen, so the way there is on this screen.
+        analysis = AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.COMPLETE))
+        compose.waitForIdle()
+        says(text(R.string.mark_refused_list, 1))
+        says(text(R.string.mark_open_serve_list, "00:40"))
+        compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        marking = Marking(jobId = "j1", atMs = 40_000)
+        compose.waitForIdle()
+        assertFalse("nothing is left to do there", shown(text(R.string.mark_resume)))
+
+        // The video is gone from the server, and with it every job. The marks stay where they are.
+        marking = Marking(jobId = "j1", marks = two)
+        analysis = AnalysisUi("m1", JobLoad.VIDEO_MISSING)
+        compose.waitForIdle()
+        says(text(R.string.mark_only_here, 2))
+        assertFalse(shown(text(R.string.mark_waiting_list, 2)))
+    }
+
+    /** The phone keeps the list, the marks and the place, so a person goes on without the server. */
+    @Test fun withoutAnAnswerOfTheServerThePersonStillGetsBackToTheirMarks() {
+        val marked = match.copy(marking = Marking(jobId = "j1", marks = listOf(RallyMark(1_000, 9_000, "HOME")), atMs = 9_000))
+        var of by mutableStateOf(marked)
+        var screen by mutableStateOf(0)
+        var marks = 0
+        show {
+            when (screen) {
+                0 -> StatusScreen(of, null, AnalysisUi("m1", JobLoad.UNREACHABLE), null, {}, {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+                1 -> RalliesScreen(of, AnalysisUi("m1", JobLoad.UNREACHABLE), {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+                2 -> RalliesScreen(of, byHand(AnalysisSummary.COMPLETE).copy(ralliesLoad = RalliesLoad.UNREACHABLE), {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+                else -> ReportScreen(of, ReportLoad.UNREACHABLE, null, {}, {}, {}, {}, {}, onMark = { marks++ })
+            }
+        }
+        listOf(R.string.mark_waiting_list, R.string.mark_waiting_list, R.string.mark_waiting_list, R.string.mark_waiting_report).forEachIndexed { index, line ->
+            of = marked
+            screen = index
+            compose.waitForIdle()
+            compose.onNodeWithText(text(line, 1)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.action_retry)).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.mark_resume)).performClick()
+            assertEquals("screen $index", index + 1, marks)
+            // A phone that has never read a list does not know which rallies are there already.
+            of = match.copy(marking = Marking(atMs = 9_000))
+            compose.waitForIdle()
+            assertFalse("screen $index", shown(text(R.string.mark_resume)))
+        }
+    }
+
+    /** A serve without an end is a rally the person has seen. The list and the report lack it like any other. */
+    @Test fun aServeWithoutAnEndIsMissingFromTheListAndFromTheReport() {
+        val done = RallyList(listOf(Rally("r1", 1, 1_000, 9_000, false, Rally.VERIFIED, "HOME", SetPoint(1, 1, 0))), 2, false, 60_000, listOf(part(SetScore(1, 1, 0, false))))
+        var of by mutableStateOf(match.copy(marking = Marking(jobId = "j1", openServeMs = 40_000)))
+        var onReport by mutableStateOf(false)
+        show {
+            if (onReport) ReportScreen(of, ReportLoad.READY, report("PARTIAL"), {}, {}, {}, {}, {}, onMark = {})
+            else RalliesScreen(of, byHand(AnalysisSummary.COMPLETE).copy(rallies = done, ralliesLoad = RalliesLoad.READY), {}, {}, {}, {}, {}, {}, onMark = {})
+        }
+        compose.onNodeWithText(text(R.string.mark_open_serve_list, "00:40")).assertIsDisplayed()
+        assertFalse("nobody confirms a list that lacks a rally", shown(text(R.string.action_check_score)))
+        onReport = true
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.mark_open_serve_report, "00:40")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.mark_resume)).performScrollTo().assertIsDisplayed()
+        of = match.copy(marking = Marking(jobId = "j1", atMs = 45_000))
+        onReport = false
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.action_check_score)).assertIsDisplayed()
     }
 
     /** A job that was cancelled did start, so its match says neither that nothing began nor that something broke. */

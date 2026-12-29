@@ -415,6 +415,8 @@
     <string name="analysis_review_body">Sunucu ralli aralıklarını önerdi. Skoru senin kararların belirler.</string>
     <!-- The analysis found nothing and the user made the whole list (ADR-0124). No text calls these rallies found or proposed. -->
     <string name="analysis_by_hand_body">Listedeki rallileri sen ekledin. Skoru senin kararların belirler.</string>
+    <!-- A list a person has not marked to its end. %2$s is the label of the button: mark_resume. -->
+    <string name="analysis_marking_body">Listede %1$d ralli var. Maçın kalanını işaretlemek için \"%2$s\" düğmesine bas.</string>
     <string name="analysis_complete_title">Rapor hazır</string>
     <string name="analysis_failed_title">Analiz durdu</string>
     <string name="analysis_failed_no_rallies">Sunucu bu videoda ralli aralığı bulamadı.</string>
@@ -424,7 +426,7 @@
     <string name="analysis_failed_analyzer">Sunucudaki analiz programı hata verdi.</string>
     <!-- What each button of a failed analysis does. %1$s is the label of the button: mark_open or mark_resume, and action_retry. -->
     <string name="analysis_failed_mark_help">\"%1$s\" düğmesine basarsan uygulama videoyu açar. Maçı izlerken rallileri sen işaretlersin.</string>
-    <string name="analysis_failed_retry_help">\"%1$s\" düğmesine basarsan sunucu aynı videoda aynı analizi baştan çalıştırır.</string>
+    <string name="analysis_failed_retry_help">\"%1$s\" düğmesine basarsan sunucu bu videonun analizini baştan çalıştırır.</string>
     <string name="analysis_cancelled_title">Analiz iptal oldu</string>
     <string name="analysis_cancelled_body">Sunucu bu analizi bitirmeden durdurdu. Analizi yeniden başlatabilirsin.</string>
     <string name="analysis_video_missing_title">Sunucu bu videoyu bulamadı</string>
@@ -589,25 +591,30 @@
     <string name="mark_winner_action">ralliyi bitir ve kazananı seç</string>
     <!-- The two lines under the video. -->
     <string name="mark_first">Takım servis atınca \"%1$s\" düğmesine bas.</string>
+    <string name="mark_first_play">Önce videoyu oynat. Takım servis atınca \"%1$s\" düğmesine bas.</string>
+    <string name="mark_next">Sıradaki ralli %1$d. ralli olacak.</string>
     <string name="mark_first_next">Ralli bitince kazanan takımın adına basacaksın.</string>
     <string name="mark_open_rally">%1$d. ralli başladı.</string>
     <string name="mark_pick_winner">Ralli bitince kazanan takımın adına bas.</string>
+    <string name="mark_still_open">%1$d. ralliyi daha bitirmedin.</string>
+    <string name="mark_still_open_help">Videoyu oynat ve ralli bitince kazanan takımın adına bas. Bu ralliyi istemiyorsan \"%1$s\" düğmesine bas.</string>
     <string name="mark_long">Servisin üzerinden 1 dakikadan fazla geçti. Bitişi kaçırdıysan \"%1$s\" düğmesiyle geri dön.</string>
     <string name="mark_won">%1$d. ralliyi %2$s aldı.</string>
     <string name="mark_later">%1$d. rallinin kazananını sonra seçeceksin.</string>
-    <string name="mark_server_score">Sunucu listedeki %1$d. ralliden sonra %2$d. seti %3$d - %4$d sayıyor.</string>
-    <string name="mark_waiting">%1$d ralli telefonda bekliyor. Uygulama sunucuya ulaşınca hepsini gönderir.</string>
+    <string name="mark_server_score">Sunucu listedeki %1$d. ralliden sonra %2$d. seti %3$d\u00A0-\u00A0%4$d sayıyor.</string>
+    <string name="mark_waiting">%1$d ralli telefonda bekliyor. Bu maç açıkken uygulama sunucuya ulaşınca hepsini gönderir.</string>
     <string name="mark_not_taken">Sunucu şu anda bu maça ralli almıyor. İşaretlerin telefonda duruyor.</string>
-    <string name="mark_near">%1$d. ralli listede zaten var ve %2$s anında başlıyor.</string>
-    <string name="mark_near_help">Bu ralli için düğmelere basmana gerek yok.</string>
-    <string name="mark_inside">Görüntü listedeki %1$d. rallinin içinde.</string>
+    <string name="mark_video_gone">Sunucu bu videoyu artık tutmuyor. İşaretlerin yalnız telefonda duruyor.</string>
+    <string name="mark_near">%1$d. ralli %2$s anında başlıyor.</string>
+    <string name="mark_near_help">Bu ralli zaten işaretli. Düğmelere basmana gerek yok.</string>
+    <string name="mark_inside">Görüntü %1$d. rallinin içinde.</string>
     <string name="mark_inside_rejected">Görüntü ralli saymadığın bir aralığın içinde.</string>
     <string name="mark_inside_help">Sıradaki boşluğa geçmek için \"%1$s\" düğmesine bas.</string>
     <string name="mark_before_serve">Görüntü servis işaretinden önce duruyor.</string>
     <string name="mark_before_serve_help">\"%1$s\" düğmesi servis işaretini bu ana taşır.</string>
-    <string name="mark_clash">Listedeki %1$d. ralli burada başlıyor.</string>
+    <string name="mark_clash">Zaten işaretli bir ralli burada başlıyor.</string>
     <string name="mark_clash_rejected">Ralli saymadığın bir aralık burada başlıyor.</string>
-    <string name="mark_clash_help">Açık ralliyi bitirmek için kazanan takımın adına bas. İki işaret aynı ralliyi gösteriyorsa \"%1$s\" düğmesine bas.</string>
+    <string name="mark_clash_help">Aynı ralliyse \"%1$s\" düğmesine bas. Değilse kazanan takımın adına bas.</string>
     <string name="mark_drop_serve">Servisi Sil</string>
     <string name="mark_dropped">Servis işaretini sildin.</string>
     <string name="mark_undo">Geri Al</string>
@@ -616,23 +623,23 @@
     <string name="mark_change_winner">Kazananı Değiştir</string>
     <string name="mark_winner_later">Kazananı Sonra Seç</string>
     <string name="mark_to_end">Sonuna Git</string>
-    <string name="mark_back_10">-10 sn</string>
+    <string name="mark_back_10">-10\u00A0sn</string>
     <string name="mark_back_10_description">10 saniye geri git</string>
-    <string name="mark_back_3">-3 sn</string>
+    <string name="mark_back_3">-3\u00A0sn</string>
     <string name="mark_back_3_description">3 saniye geri git</string>
-    <string name="mark_forward_10">+10 sn</string>
+    <string name="mark_forward_10">+10\u00A0sn</string>
     <string name="mark_forward_10_description">10 saniye ileri git</string>
-    <string name="mark_forward_60">+1 dk</string>
+    <string name="mark_forward_60">+1\u00A0dk</string>
     <string name="mark_forward_60_description">1 dakika ileri git</string>
     <string name="mark_position">%1$s / %2$s</string>
     <string name="mark_position_description">Görüntü %1$s anında. Videonun uzunluğu %2$s.</string>
     <string name="mark_ended">Video bitti.</string>
     <string name="mark_ended_open">Son rallinin kazananını seç.</string>
-    <string name="mark_ended_next">Skoru denetlemek için ralli listesini aç.</string>
-    <string name="mark_help">Servisi kaçırdıysan \"%1$s\" düğmesiyle geri dön. Hakem sayıyı tekrarlatırsa \"%2$s\" düğmesine bas. Hakem oyun olmadan sayı verirse önce \"%3$s\" düğmesine, hemen sonra sayıyı alan takımın adına bas. Takımlar saha değiştirince düğmelerin yeri değişmez. Set sonunu işaretlemene gerek yok, sunucu setleri maç kuralına göre sayar.</string>
+    <string name="mark_ended_next">Devam etmek için ralli listesini aç.</string>
+    <string name="mark_help">Servisi kaçırdıysan \"%1$s\" düğmesiyle geri dön. Hakem sayıyı tekrarlatırsa \"%2$s\" düğmesine bas. Kazananı seçtiysen önce \"%4$s\" düğmesine bas. Hakem oyun olmadan sayı verirse önce \"%3$s\" düğmesine, hemen sonra sayıyı alan takımın adına bas. Takımlar saha değiştirince düğmelerin yeri değişmez. Set sonunu işaretlemene gerek yok, sunucu setleri maç kuralına göre sayar.</string>
     <string name="mark_checking_copy">Uygulama videonun telefondaki kopyasını denetliyor</string>
-    <string name="mark_no_copy">Uygulama bu videonun kopyasını telefonda bulamadı.</string>
-    <string name="mark_no_copy_size">Uygulama videoyu sunucudan oynatacak. Videonun boyutu %1$s.</string>
+    <string name="mark_no_copy">Uygulama bu videoyu telefondan oynatamıyor. Başlamak için videoyu oynat.</string>
+    <string name="mark_no_copy_size">Video sunucudan gelecek. Boyutu %1$s.</string>
     <!-- %1$s and %2$s are the start and the end of the interval, %3$d the number of the rally on the list. -->
     <string name="mark_refused_overlap">Sunucu %1$s - %2$s aralığını almadı, çünkü bu aralık listedeki %3$d. ralliyle çakışıyor.</string>
     <string name="mark_refused_overlap_unknown">Sunucu %1$s - %2$s aralığını almadı, çünkü bu aralık başka bir ralliyle çakışıyor.</string>
@@ -643,8 +650,14 @@
     <string name="mark_delete_body">Uygulama bu işareti telefondan siler. Listedeki ralliler olduğu gibi kalır.</string>
     <!-- What other screens of the match say while marks wait on the phone, or after the server refused some. -->
     <string name="mark_waiting_list">İşaretlediğin %1$d ralli telefonda bekliyor. Skoru denetlemeden önce uygulamanın hepsini sunucuya göndermesini bekle.</string>
+    <string name="mark_not_taken_list">İşaretlediğin %1$d ralli telefonda bekliyor. Sunucu şu anda bu maça ralli almıyor.</string>
+    <string name="mark_only_here">İşaretlediğin %1$d ralli yalnız telefonda duruyor. Maçı silersen uygulama bu işaretleri de siler.</string>
+    <!-- %1$s is the moment of the serve in the video. -->
+    <string name="mark_open_serve_list">%1$s anındaki servisten sonra ralliyi bitirmedin. Skoru denetlemeden önce işaretleme ekranını aç. Ralliyi orada bitirebilir ya da servisi silebilirsin.</string>
     <string name="mark_refused_list">Sunucu işaretlediğin %1$d ralliyi almadı. Skoru denetlemeden önce işaretleme ekranını aç ve bu işaretlere bak.</string>
+    <string name="mark_refused_only">Sunucu işaretlediğin %1$d ralliyi almadı.</string>
     <string name="mark_waiting_report">İşaretlediğin %1$d ralli telefonda bekliyor. Sunucu bu rallileri alınca rapora katar.</string>
+    <string name="mark_open_serve_report">%1$s anındaki servisten sonra ralliyi bitirmedin. Rapor bu ralliyi saymıyor.</string>
     <string name="merge_title">Bu iki ralliyi birleştirmek istiyor musun?</string>
     <string name="merge_body">Sunucu %1$d. ve %2$d. ralliyi tek ralli yapar.</string>
     <string name="merge_body_previous_answer">Sunucu %1$d. ralli için verdiğin kararı siler.</string>

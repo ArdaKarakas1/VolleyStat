@@ -60,7 +60,7 @@ class MarkingTest {
     @Test fun anOpenRallyStopsAtTheNextListedOne() {
         val open = listed.serve(17_000)!!
         assertEquals(MarkStep.OPEN, open.step(19_999))
-        assertEquals(MarkState(MarkStep.CLASH, number = 2, span = Span(20_000, 30_000), finish = true, drop = true), open.stateAt(20_000))
+        assertEquals(MarkState(MarkStep.CLASH, span = Span(20_000, 30_000), finish = true, drop = true), open.stateAt(20_000))
         assertEquals("the picture ran on a little", RallyMark(17_000, 20_000, away, held = true), open.finish(20_180, away)!!.last)
         assertEquals("a step does not jump over it", 20_000L, open.step(17_500, 10_000))
         assertEquals("without an open rally it does", 27_500L, listed.step(17_500, 10_000))
@@ -158,6 +158,37 @@ class MarkingTest {
         val known = marked.changeMark(70_000) { it.copy(jobId = "j", rallyId = "r0") }.withList("j", list(4, 70_000L to 77_000L))
         assertEquals("somebody moved its end meanwhile", listOf(Span(70_000, 77_000)), known.spans)
         assertEquals("the rally belongs to its job", 2, known.withList("k", list(1, 10_000L to 12_000L)).spans.size)
+    }
+
+    /** Whoever has seen the match to its end is through with it, until another job starts another list. */
+    @Test fun aMatchThatIsMarkedToItsEndStaysFinishedForItsJob() {
+        val finished = listed.copy(finished = true)
+        assertTrue(finished.withList("j", list(3, 20_000L to 30_000L)).finished)
+        assertTrue("a serve after it is a correction", finished.serve(5_000)!!.finished)
+        assertFalse(finished.withList("k", list(1)).finished)
+        // The same when the list could not be read after a mark went through.
+        assertTrue(finished.withSpan("j", Span(1_000, 9_000)).finished)
+        assertFalse(finished.withSpan("k", Span(1_000, 9_000)).finished)
+    }
+
+    /** The first rallies of a match are on the server a moment after the person leaves. That makes no whole list. */
+    @Test fun aListAPersonMakesGoesOnUntilTheyHaveSeenTheEndOrConfirmedIt() {
+        fun match(state: String, marking: Marking?, failure: String? = "NO_RALLIES_FOUND", confirmed: Boolean = false) = MatchRecord(
+            "m", "Ev", "Konuk", 1, LocalVideo("/none", VideoSource.CAMERA, "m.mp4", 1, null, null, null, null, null), check = VideoCheck("v", VideoCheck.READY, null, null, null, null, 100_000, null, emptyList()),
+            analysis = AnalysisSummary("j", state, mock = false, reviewOpen = 0, reviewTotal = 0, failureCode = failure, listConfirmed = confirmed), marking = marking,
+        )
+        val stopped = listed.copy(atMs = 60_000)
+        listOf(AnalysisSummary.NEEDS_REVIEW, AnalysisSummary.COMPLETE).forEach { state ->
+            assertTrue(state, match(state, stopped).marksOpen)
+            assertTrue("the list was made on another phone, in $state", match(state, null).marksOpen)
+            assertFalse("the person has seen the end, in $state", match(state, stopped.copy(finished = true)).marksOpen)
+            assertFalse("the person has confirmed it, in $state", match(state, stopped, confirmed = true).marksOpen)
+            assertFalse("the analysis made this list, in $state", match(state, stopped, failure = null).marksOpen)
+            assertTrue("a mark waits, in $state", match(state, stopped.serve(70_000)!!.finish(75_000, home)!!.copy(finished = true), confirmed = true).marksOpen)
+            assertTrue("a serve has no end, in $state", match(state, stopped.serve(70_000), failure = null).marksOpen)
+        }
+        assertFalse("nothing is marked yet", match(AnalysisSummary.FAILED, stopped).marksOpen)
+        assertFalse("another analysis runs", match(AnalysisSummary.PROCESSING, stopped.serve(70_000)).marksOpen)
     }
 
     @Test fun theSpeedBelongsToThePartOfTheMatchThatPlays() {

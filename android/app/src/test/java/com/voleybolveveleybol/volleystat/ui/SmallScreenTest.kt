@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -885,8 +886,9 @@ class SmallScreenTest {
     // ----- 19: marking rallies while watching -----
 
     private val listed = Marking(jobId = "j1", listVersion = 4, durationMs = 5_400_000, listed = listOf(Span(20_000, 32_000), Span(50_000, 62_000)))
-    private fun marking(match: MatchRecord, marking: Marking, atMs: Long): @Composable () -> Unit = {
-        MarkRalliesScreen(match, marking, quiet, FakeControl(atMs) { Box(Modifier.fillMaxSize().testTag("picture")) }.video, onMark = { it(marking) }, onOpenList = {}, onBack = {})
+    private fun marking(match: MatchRecord, marking: Marking, atMs: Long, plays: Boolean = false): @Composable () -> Unit = {
+        val control = remember { FakeControl(atMs) { Box(Modifier.fillMaxSize().testTag("picture")) }.also { it.playing = plays } }
+        MarkRalliesScreen(match, marking, quiet, control.video, onMark = { it(marking) }, onOpenList = {}, onBack = {})
     }
     /** What of a node shows without scrolling, in dp. */
     private fun shows(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot.height / density
@@ -901,11 +903,13 @@ class SmallScreenTest {
             Triple(smallest, match(), Bar.BELOW), Triple(large, match(), Bar.BELOW), Triple(large, club, Bar.BELOW),
             Triple(Phone(891, 411, 1f), match(), Bar.SIDE), Triple(Phone(568, 320, 1f), match(), Bar.SIDE), Triple(Phone(568, 320, 1.5f), match(), Bar.SIDE),
         ).forEach { (phone, match, bar) ->
-            listOf(false, true).forEach { dark ->
-                on(phone, bar = bar, dark = dark, content = marking(match, open, 88_000)) {
+            // While the match plays the line says that the rally has begun, and after a return that it is still open.
+            listOf(Triple(false, true, R.string.mark_open_rally), Triple(true, true, R.string.mark_open_rally), Triple(false, false, R.string.mark_still_open)).forEach { (dark, plays, says) ->
+                on(phone, bar = bar, dark = dark, content = marking(match, open, 88_000, plays)) {
                     val picture = compose.onNodeWithTag("picture")
                     assertEquals("the whole picture on $phone", tall(picture), shows(picture), 1f)
-                    assertTrue("the picture on $phone is ${tall(picture)} dp high", tall(picture) >= 130)
+                    // Before the match plays the person reads. The words may take more of a low screen for that long.
+                    assertTrue("the picture on $phone is ${tall(picture)} dp high", tall(picture) >= if (plays) 130 else 100)
                     val both = listOf(match.homeTeam, match.awayTeam)
                     (both + text(R.string.mark_serve)).forEach { label ->
                         val button = button(label)
@@ -915,7 +919,7 @@ class SmallScreenTest {
                     }
                     val (home, away) = both.map { button(it).fetchSemanticsNode().positionInRoot }
                     assertTrue("home is on the left or on top on $phone", home.y < away.y || (home.y == away.y && home.x < away.x))
-                    val line = word(text(R.string.mark_open_rally, 3))
+                    val line = word(text(says, 3))
                     // Two long names one below the other take the room of the lines on the smallest phone. The border of the picture says it there.
                     if (match != club) assertEquals("the line about the tap on $phone", tall(line), shows(line), 1f)
                 }
@@ -957,6 +961,72 @@ class SmallScreenTest {
                 assertReadable("what waits, on $phone", word(text(R.string.mark_waiting_list, 1)))
             }
             on(phone, content = { RalliesScreen(match(), empty, {}, {}, {}, {}, {}, {}, onMark = {}) }) { reach("the way out of an empty list on $phone", button(text(R.string.mark_open))) }
+        }
+    }
+
+    private val six = List(6) { Span(100_000L * it + 20_000, 100_000L * it + 32_000) }
+    private val whole = Marking(jobId = "j1", listVersion = 12, durationMs = 900_000, listed = six)
+
+    /** The marking screen with its picture at [atMs]. A picture that [plays] is one the person has started. */
+    @Composable
+    private fun Marks(marking: Marking, atMs: Long, plays: Boolean = true, ended: Boolean = false, fromServer: Boolean = false) {
+        val control = remember { FakeControl(atMs) { Box(Modifier.fillMaxSize().testTag("picture")) }.also { it.playing = plays; it.ended = ended } }
+        MarkRalliesScreen(match().copy(homeTeam = "Kuzey", awayTeam = "Güney"), marking, quiet, control.video, onMark = { it(marking) }, onOpenList = {}, onBack = {}, fromServer = fromServer)
+    }
+
+    /** The person looks at the match and finds these two buttons by their place. */
+    @Test fun theRareButtonsOfTheMarkingScreenStayWhereTheyAre() {
+        val between = whole.copy(listed = six.dropLast(1), marks = listOf(RallyMark(six.last().startMs, six.last().endMs, "AWAY", held = true)))
+        val states: Map<String, @Composable () -> Unit> = mapOf(
+            "first" to { Marks(whole.copy(listed = emptyList()), 5_000) },
+            "between" to { Marks(between, 540_000) },
+            "near" to { Marks(whole, 115_000) },
+            "inside" to { Marks(whole, 125_000) },
+            "open" to { Marks(whole.copy(openServeMs = 640_000), 645_000) },
+            "long" to { Marks(whole.copy(openServeMs = 640_000), 705_000) },
+            "before the serve" to { Marks(whole.copy(openServeMs = 640_000), 636_000) },
+            "clash" to { Marks(whole.copy(openServeMs = 410_000), 420_000, plays = false) },
+            "ended" to { Marks(whole, 900_000, plays = false, ended = true) },
+            "no rally" to { Marks(whole.copy(listed = six.map { it.copy(rejected = true) }), 125_000) },
+        )
+        listOf(smallest, Phone(360, 640, 1f), usual).forEach { phone ->
+            val tops = states.mapValues { (_, screen) ->
+                var top = 0f
+                on(phone, content = screen) {
+                    top = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().single { node ->
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text(R.string.mark_undo) || it.text == text(R.string.mark_drop_serve) } == true ||
+                            node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.endsWith("geri al") } == true
+                    }.positionInRoot.y / density - compose.onNodeWithTag("picture").fetchSemanticsNode().positionInRoot.y / density
+                }
+                top
+            }
+            assertEquals("$phone: $tops", 1, tops.values.toSet().size)
+        }
+    }
+
+    /** The download is mobile data. Whoever can press Oynat has its size before their eyes. */
+    @Test fun theSizeOfTheVideoStandsOnTheSmallestScreensWithLargeText() {
+        val size = text(R.string.mark_no_copy_size, formatBytesInText(1_000))
+        listOf(large, Phone(568, 320, 1.5f), smallest, Phone(568, 320, 1f)).forEach { phone ->
+            on(phone, content = { Marks(whole, 0, plays = false, fromServer = true) }) {
+                val line = word(size)
+                assertReadable("the size on $phone", line)
+                assertEquals("the size on $phone, without a scroll", tall(line), shows(line), 1f)
+                compose.onNodeWithContentDescription(text(R.string.editor_play)).assertIsDisplayed()
+            }
+        }
+    }
+
+    /** "-10" at the end of one line and "sn" at the start of the next is no label. */
+    @Test fun aStepIsOneWordOnEveryPhone() {
+        listOf(smallest, large, largest, Phone(568, 320, 1.5f), usual).forEach { phone ->
+            on(phone, content = { Marks(whole, 125_000) }) {
+                listOf(R.string.mark_back_10, R.string.mark_back_3, R.string.mark_forward_10, R.string.mark_forward_60).forEach { label ->
+                    val step = word(text(label))
+                    reach("${text(label)} on $phone", step)
+                    assertEquals("${text(label)} on $phone", 1, layoutOf(step).lineCount)
+                }
+            }
         }
     }
 }

@@ -54,6 +54,7 @@ import com.voleybolveveleybol.volleystat.model.gapTarget
 import com.voleybolveveleybol.volleystat.model.keepPlaying
 import com.voleybolveveleybol.volleystat.model.playbackSource
 import com.voleybolveveleybol.volleystat.model.rallyTarget
+import com.voleybolveveleybol.volleystat.model.marksOpen
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.winnerOf
 import com.voleybolveveleybol.volleystat.ui.screens.Clip
@@ -276,8 +277,9 @@ fun VolleyStatApp(
 
     /** One step forward. A second tap during the transition must not open the same screen twice. */
     fun go(route: String) = nav.navigate(route) { launchSingleTop = true }
+    // A match whose list a person is still making opens on its status: the way on stands there, and its report counts a part of it.
     fun open(match: MatchRecord) = go(
-        if (match.status == MatchStatus.NEEDS_REVIEW || match.status == MatchStatus.REPORT_READY) Routes.report(match.localId) else Routes.status(match.localId)
+        if (match.marksOpen && match.analysis?.byHand == true) Routes.status(match.localId) else if (match.status == MatchStatus.NEEDS_REVIEW || match.status == MatchStatus.REPORT_READY) Routes.report(match.localId) else Routes.status(match.localId)
     )
     fun goTab(tab: String) = nav.navigate(tab) {
         popUpTo(Routes.HOME) { saveState = true }
@@ -352,7 +354,8 @@ fun VolleyStatApp(
         // Without a job there is no list to wait for. The screens read the reason from the job itself (jobProblem).
         // While a correction or a rule is on its way, the screen that sent it keeps the list it was made on: a
         // winner answer that lands meanwhile moves the job on, and the list read after the answer replaces it.
-        return own.copy(rallies = own.currentRallies ?: own.rallies.takeIf { own.correcting || own.sendingMarks })
+        // A mark on its way is a correction too, so the list does not go away with each of them.
+        return own.copy(rallies = own.currentRallies ?: own.rallies.takeIf { own.correcting })
     }
 
     /**
@@ -586,7 +589,7 @@ fun VolleyStatApp(
                 list.rules, onSave = { rules -> viewModel.changeMatchRules(rules, entry.id) },
                 // A problem belongs to this screen. Cleared on the way out, it does not flash on the list below.
                 onBack = { viewModel.clearCorrectionProblem(); nav.popBackStack() },
-                onList = true, listConfirmed = list.confirmed, sending = shown.correcting, problem = shown.correctionProblem,
+                onList = true, listConfirmed = list.confirmed, sending = shown.ownCorrection, canSave = !shown.correcting, problem = shown.correctionProblem,
                 onSelectionChanged = { rules ->
                     chosen = intArrayOf(rules.setsToWin, rules.setTarget, rules.decidingSetTarget)
                     viewModel.clearCorrectionProblem()

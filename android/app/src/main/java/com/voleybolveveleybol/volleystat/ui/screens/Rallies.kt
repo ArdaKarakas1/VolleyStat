@@ -275,6 +275,16 @@ fun RalliesScreen(
                 item(key = "no-access") { Notice(stringResource(R.string.match_no_access), Tone.CAUTION) }
             }
             if (list == null) {
+                // The marks of the person are on this phone whatever the server says, and so is the list they were made on.
+                val unreachable = jobProblem == JobLoad.UNREACHABLE || (jobProblem == null && analysis.ralliesLoad == RalliesLoad.UNREACHABLE)
+                if (unreachable || (jobProblem != null && jobProblem != JobLoad.NO_ACCESS)) {
+                    item(key = "marks") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MarksNotice(match.marking, analysis)
+                            if (unreachable && onMark != null && match.marking?.jobId != null) SecondaryButton(markLabel(match), onMark, icon = R.drawable.ic_sports_volleyball)
+                        }
+                    }
+                }
                 if (jobProblem == null && analysis.ralliesLoad !in setOf(RalliesLoad.UNREACHABLE, RalliesLoad.OUTDATED, RalliesLoad.NO_ACCESS)) {
                     item(key = "loading") {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -339,8 +349,9 @@ private fun ListState(
     match: MatchRecord,
     onMark: (() -> Unit)?,
 ) {
-    // Marks on the phone, or marks the server refused: the list lacks a rally the user has seen, so nobody can call it complete.
-    val marksMissing = match.marking?.marks?.isNotEmpty() == true
+    // Marks on the phone, marks the server refused, or a serve without an end: the list lacks a rally the user has seen, so nobody
+    // can call it complete.
+    val marksMissing = match.marking?.left == true
     val waiting = list.rallies.filter { it.waits }
     // An interval the user called "not a rally" stays on the list, and it is not counted as a rally anywhere.
     val rejected = list.rallies.count { it.status == Rally.REJECTED }
@@ -350,7 +361,7 @@ private fun ListState(
             else stringResource(R.string.rallies_count_rejected, list.rallies.size - rejected, rejected),
             style = MaterialTheme.typography.titleSmall,
         )
-        MarksNotice(match.marking)
+        MarksNotice(match.marking, analysis)
         if (list.rallies.isEmpty()) {
             // There is nothing to correct, to count or to confirm yet.
             if (onMark != null) PrimaryButton(markLabel(match), onMark, enabled = !analysis.ownCorrection, icon = R.drawable.ic_sports_volleyball)

@@ -784,6 +784,10 @@ class ScreenshotTest {
         shot("19_isaretle_ilk", content = screen(first, 0, plays = false))
         shot("19_isaretle_ilk_koyu", dark = true, content = screen(first, 0, plays = false))
         shot("19_isaretle_sunucudan", content = screen(first, 0, plays = false, fromServer = true))
+        shot("19_isaretle_donus", content = screen(base, 352_000, plays = false))
+        shot("19_isaretle_donus_koyu", dark = true, content = screen(base, 352_000, plays = false))
+        shot("19_isaretle_donus_oynuyor", content = screen(base, 352_000))
+        shot("19_isaretle_donus_acik_servis", content = screen(open, 368_000, plays = false))
         shot("19_isaretle_kopya_denetimi", content = screen(first, 0, plays = false, checking = true))
         shot("19_isaretle_arada", content = screen(between, 340_000))
         shot("19_isaretle_arada_koyu", dark = true, content = screen(between, 340_000))
@@ -798,6 +802,7 @@ class ScreenshotTest {
         shot("19_isaretle_ralli_sayilmayan", content = screen(base.copy(listed = listed.map { it.copy(rejected = true) }), 115_000))
         shot("19_isaretle_bekleyen", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.RETRYING)))
         shot("19_isaretle_alinmiyor", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.NOT_TAKEN)))
+        shot("19_isaretle_video_silinmis", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.VIDEO_GONE)))
         shot("19_isaretle_reddedilen", content = screen(refused, 340_000))
         shot("19_isaretle_reddedilen_koyu", dark = true, content = screen(refused, 340_000))
         shot("19_isaretle_bitti_acik", content = screen(open.copy(openServeMs = 5_520_000), 5_529_000, plays = false, ended = true))
@@ -808,6 +813,8 @@ class ScreenshotTest {
         shotOn("yan_19_isaretle_arada_koyu", "+w891dp-h411dp-land", dark = true, content = screen(between, 340_000))
         shotOn("yan_kucuk_19_isaretle_arada", "+w568dp-h320dp-land", content = screen(between, 340_000))
         shotOn("yan_kucuk_buyuk_yazi_19_isaretle_cakisma", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(clash, 370_000, plays = false))
+        shotOn("yan_kucuk_buyuk_yazi_19_isaretle_sunucudan", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(first, 0, plays = false, fromServer = true))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_sunucudan", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(first, 0, plays = false, fromServer = true))
         shotOn("kucuk_19_isaretle_acik", "+w320dp-h568dp-port", content = screen(open, 368_000))
         shotOn("kucuk_buyuk_yazi_19_isaretle_acik", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000))
         shotOn("kucuk_buyuk_yazi_19_isaretle_uzun_adlar", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000, of = longNames))
@@ -826,16 +833,24 @@ class ScreenshotTest {
         val refused = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME", refused = "RALLY_OVERLAP")), atMs = 30_000)
         val byHand = job(AnalysisSummary.COMPLETE, mock = false, open = 0, failure = "NO_RALLIES_FOUND").copy(proposed = null)
         val failed = AnalysisSummary("j1", AnalysisSummary.FAILED, mock = false, reviewOpen = 0, reviewTotal = 0)
-        fun status(marking: Marking?, job: AnalysisJob): @Composable () -> Unit = {
-            StatusScreen(match("m3", analysis = failed).copy(marking = marking), null, AnalysisUi("m3", JobLoad.READY, job), null, {}, {}, {}, {}, {}, {}, {}, onMark = {})
+        val openServe = Marking(jobId = "j1", openServeMs = 60_000, atMs = 65_000)
+        fun status(marking: Marking?, job: AnalysisJob?, load: JobLoad = JobLoad.READY): @Composable () -> Unit = {
+            StatusScreen(match("m3", analysis = failed).copy(marking = marking), null, AnalysisUi("m3", load, job), null, {}, {}, {}, {}, {}, {}, {}, onMark = {})
         }
         fun stopped(code: String) = job(AnalysisSummary.FAILED, mock = false, open = 0, failure = code).copy(canAddRallies = true)
         shot("07_analiz_durdu_isaretle", content = status(null, stopped("NO_RALLIES_FOUND")))
         shot("07_analiz_durdu_isaretle_koyu", dark = true, content = status(null, stopped("NO_RALLIES_FOUND")))
         shot("07_analiz_durdu_isaretle_ikinci", content = status(null, stopped("JOB_TIMEOUT")))
         shot("07_analiz_durdu_bekleyen", content = status(waiting, stopped("NO_RALLIES_FOUND")))
-        shot("07_elle_liste", content = status(null, byHand))
-        shot("07_elle_liste_koyu", dark = true, content = status(null, byHand))
+        shot("07_isaretleme_suruyor", content = status(Marking(jobId = "j1", atMs = 30_000), byHand))
+        shot("07_isaretleme_suruyor_koyu", dark = true, content = status(Marking(jobId = "j1", atMs = 30_000), byHand))
+        shot("07_isaretleme_suruyor_acik_servis", content = status(openServe, byHand))
+        shot("07_isaretler_alinmiyor", content = status(waiting, job(AnalysisSummary.CANCELLED, mock = false, open = 0)))
+        shot("07_isaretler_yalniz_telefonda", content = status(waiting, null, JobLoad.VIDEO_MISSING))
+        shot("07_isaretler_baglanti_yok", content = status(waiting.copy(jobId = "j1"), null, JobLoad.UNREACHABLE))
+        // The person has seen the match to its end, or has confirmed the list.
+        shot("07_elle_liste", content = status(Marking(jobId = "j1", atMs = 30_000, finished = true), byHand))
+        shot("07_elle_liste_koyu", dark = true, content = status(Marking(jobId = "j1", atMs = 30_000, finished = true), byHand))
         shotOn("kucuk_buyuk_yazi_07_analiz_durdu_isaretle", "+w320dp-h568dp-port", fontScale = 1.5f, content = status(null, stopped("NO_RALLIES_FOUND")))
         fun list(rallies: RallyList, marking: Marking?): @Composable () -> Unit = { RalliesScreen(finished.copy(marking = marking), listState(rallies), {}, {}, {}, {}, {}, {}, onMark = {}) }
         val empty = decidedList.copy(rallies = emptyList(), matches = emptyList(), version = 0)
@@ -845,12 +860,18 @@ class ScreenshotTest {
         shot("11_ralli_listesi_bekleyen", content = list(decidedList, waiting))
         shot("11_ralli_listesi_bekleyen_koyu", dark = true, content = list(decidedList, waiting))
         shot("11_ralli_listesi_reddedilen", content = list(decidedList, refused))
+        shot("11_ralli_listesi_acik_servis", content = list(decidedList, openServe))
+        shot("11_ralli_listesi_baglanti_yok_isaretler") {
+            RalliesScreen(finished.copy(marking = waiting.copy(jobId = "j1")), AnalysisUi("m1", JobLoad.UNREACHABLE), {}, {}, {}, {}, {}, {}, onMark = {})
+        }
         shotOn("12_ralli_ekle_uzun_bosluk", "+w411dp-h1100dp-port") {
             RallyEditorScreen(EditTarget.OfGap(300_000, 420_000), listState(waitingList), FakeControl(300_000).video, { _, _ -> }, {}, {}, { _, _ -> }, {}, onMark = {})
         }
         val made = report.copy(ralliesProposed = null, ralliesTotal = 42, ralliesUserCreated = 42, failureCode = "NO_RALLIES_FOUND", corrections = 42)
         shotOn("09_mac_raporu_elle_liste", "+w411dp-h2400dp-port") { ReportScreen(finished.copy(marking = Marking(atMs = 5)), ReportLoad.READY, made, {}, {}, {}, {}, {}, onMark = {}) }
         shotOn("09_mac_raporu_elle_liste_bekleyen_koyu", "+w411dp-h2400dp-port", dark = true) { ReportScreen(finished.copy(marking = waiting), ReportLoad.READY, made, {}, {}, {}, {}, {}, onMark = {}) }
+        shotOn("09_mac_raporu_elle_liste_acik_servis", "+w411dp-h2400dp-port") { ReportScreen(finished.copy(marking = openServe), ReportLoad.READY, made, {}, {}, {}, {}, {}, onMark = {}) }
+        shot("09_mac_raporu_baglanti_yok_isaretler") { ReportScreen(finished.copy(marking = waiting.copy(jobId = "j1")), ReportLoad.UNREACHABLE, null, {}, {}, {}, {}, {}, onMark = {}) }
         val marked = state.copy(matches = listOf(match("m5", analysis = failed).copy(marking = waiting), match("m6", analysis = failed)))
         shot("maclar_isaretleme_suruyor") { MatchesScreen(marked, {}, {}) }
         shot("maclar_isaretleme_suruyor_koyu", dark = true) { MatchesScreen(marked, {}, {}) }

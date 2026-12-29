@@ -27,7 +27,7 @@ data class AnalysisJob(
     /** Whether the server takes a new rally for this job now. A server before 0.12 does not say it, and takes one only on a list that is there. */
     val canAddRallies: Boolean = state == AnalysisSummary.NEEDS_REVIEW || state == AnalysisSummary.COMPLETE,
 ) {
-    val summary get() = AnalysisSummary(id, state, mock, reviewOpen, reviewTotal, failureCode)
+    val summary get() = AnalysisSummary(id, state, mock, reviewOpen, reviewTotal, failureCode, listConfirmed)
 
     /** The server still works on it, and its state changes without anybody's doing. */
     val running get() = state == AnalysisSummary.QUEUED || state == AnalysisSummary.PROCESSING

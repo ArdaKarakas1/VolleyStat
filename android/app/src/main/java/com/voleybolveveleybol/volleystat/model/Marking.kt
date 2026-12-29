@@ -59,6 +59,11 @@ data class Marking(
     val listVersion: Int = 0,
     val durationMs: Long = 0,
     val listed: List<Span> = emptyList(),
+    /**
+     * The person has seen the match to its end, or has confirmed the list of [jobId]. A rally that is missing after that is a
+     * correction, and nobody is in the middle of marking any more.
+     */
+    val finished: Boolean = false,
 ) {
     /** Everything that is taken, in the order of the video. A mark the server refused takes no place on the list. */
     val spans: List<Span> by lazy {
@@ -75,7 +80,9 @@ data class Marking(
     val waiting get() = marks.count { it.refused == null && !it.held }
     val refused get() = marks.filter { it.refused != null }
     /** Something a person would lose by starting over. */
-    val started get() = marks.isNotEmpty() || openServeMs != null || atMs > 0
+    val started get() = left || atMs > 0
+    /** A rally the person has seen is on this phone and on no list: one that is marked, or one whose serve has no end. */
+    val left get() = marks.isNotEmpty() || openServeMs != null
     /** Whether the picture plays at double speed now. */
     val fast get() = if (openServeMs != null) fastPlay else fastPause
 
@@ -109,8 +116,8 @@ data class Marking(
             }
             val finish = step != MarkStep.BEFORE_SERVE && endAt(serve, hereMs) > serve
             return MarkState(
-                // The open rally counts too: it takes its number, and the one it ran into gets the next.
-                step, number = if (step == MarkStep.CLASH) numberAt(ahead!!.startMs) + 1 else numberAt(serve), span = ahead.takeIf { step == MarkStep.CLASH },
+                // The rally in the way gets no number: the open one is on no list yet, so any number would be another one than the list shows.
+                step, number = numberAt(serve).takeIf { step != MarkStep.CLASH }, span = ahead.takeIf { step == MarkStep.CLASH },
                 serve = step == MarkStep.BEFORE_SERVE && spanAt(hereMs) == null, finish = finish,
                 long = step == MarkStep.OPEN && hereMs - serve > LONG_RALLY_MS, drop = true,
             )
@@ -181,8 +188,14 @@ data class Marking(
     /** Takes the list the server holds now. An older read of the same job changes nothing. */
     fun withList(job: String, list: RallyList): Marking = when {
         job == jobId && list.version < listVersion -> this
-        else -> copy(jobId = job, listVersion = list.version, durationMs = list.videoDurationMs, listed = list.rallies.map { Span(it.startMs, it.endMs, it.status == Rally.REJECTED) })
+        else -> copy(
+            jobId = job, listVersion = list.version, durationMs = list.videoDurationMs, listed = list.rallies.map { Span(it.startMs, it.endMs, it.status == Rally.REJECTED) },
+            finished = finished && job == jobId,
+        )
     }
+
+    /** [span] is on the list of [job] now, and that list could not be read. */
+    fun withSpan(job: String, span: Span) = copy(jobId = job, listed = listed + span, finished = finished && job == jobId)
 
     /** Changes the mark that starts at [startMs] and is on its way. A refused mark of the same place is another one. */
     fun changeMark(startMs: Long, change: (RallyMark) -> RallyMark?) =
@@ -214,7 +227,7 @@ enum class MarkStep {
 /** What the person can do at one moment of the video (Marking.stateAt). A field that is false belongs to a button that is off. */
 data class MarkState(
     val step: MarkStep,
-    /** The number of the rally the first line names. */
+    /** The number of the rally the first line names. None on CLASH. */
     val number: Int? = null,
     /** The interval the first line speaks about, on NEAR, INSIDE and CLASH. */
     val span: Span? = null,

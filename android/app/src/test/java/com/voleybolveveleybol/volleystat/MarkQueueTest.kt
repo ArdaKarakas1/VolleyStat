@@ -14,6 +14,7 @@ import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.model.marksOpen
 import com.voleybolveveleybol.volleystat.model.status
 import org.json.JSONObject
 import org.junit.After
@@ -658,6 +659,35 @@ class MarkQueueTest {
         assertEquals(0, vm.marking.waiting)
         vm.openMarking("A")
         assertEquals(1, vm.marking.waiting)
+    }
+
+    /** A pause of the list far behind an open serve would show a rally that nobody can end there. */
+    @Test fun aPauseOfTheListDoesNotLeadAwayFromAnOpenServe() {
+        val vm = app().open()
+        vm.mark("A") { it.serve(12_000) }
+        vm.mark("A") { it.copy(atMs = 15_000) }
+        vm.openMarking("A", atMs = 90_000)
+        assertEquals(12_000L to 12_000L, vm.marking.openServeMs to vm.marking.atMs)
+        vm.mark("A") { it.copy(atMs = 15_000) }
+        vm.openMarking("A")
+        assertEquals("without a pause the person comes back to where they stopped", 15_000L, vm.marking.atMs)
+    }
+
+    /** What a person adds to a list they have confirmed is a correction. It does not turn the whole match into an unfinished one. */
+    @Test fun aConfirmedListIsNoUnfinishedMarkingAnyMore() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, HOME)
+        vm.leave()
+        await("the rally") { vm.marking.marks.isEmpty() && vm.analysis.value.run { !sendingMarks && !correcting && currentRallies != null } }
+        val match = { vm.state.value.matches.single() }
+        assertTrue("one rally of a whole match", match().marksOpen)
+        vm.confirmRallyList()
+        await("the confirmation") { match().analysis!!.listConfirmed }
+        assertFalse(match().marksOpen)
+        server.put(40_000, 50_000, byUser = true, winner = AWAY)
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the list of now") { !match().analysis!!.listConfirmed }
+        assertFalse(match().marksOpen)
     }
 
     @Test fun aTapThatTheRulesRefuseWritesNothing() {

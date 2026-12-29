@@ -34,6 +34,7 @@ import com.voleybolveveleybol.volleystat.UploadRefusal
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
+import com.voleybolveveleybol.volleystat.model.marksOpen
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
@@ -132,8 +133,19 @@ fun StatusScreen(
     // The way out of an analysis that found nothing: the user makes the list. Where the server takes no rally there is none.
     val markInstead = onMark?.takeIf { check != null && !noAccess && job?.state == AnalysisSummary.FAILED && job.offersMarking }
     val markLabel = markLabel(match)
-    // A list that a person makes is often not complete when they leave. They go on from here.
-    val markOn = onMark?.takeIf { !noAccess && job?.byHand == true && job.offersMarking }
+    // A person is making the list of this match, and it is not known to be whole. No headline calls the match ready for that long.
+    val goesOn = job?.byHand == true && match.copy(analysis = job.summary).marksOpen
+    val marks = match.marking
+    val markOn = onMark?.takeIf {
+        when {
+            noAccess || check == null -> false
+            // A list that a person makes is often not complete when they leave. They go on from here. On any other list a rally that
+            // the server refused, or one without an end, waits for them on the marking screen and nowhere else.
+            job != null -> job.offersMarking && (job.byHand || (job.summary.hasList && (marks?.refused?.isNotEmpty() == true || marks?.openServeMs != null)))
+            // The phone keeps the list it has read, so the marking screen needs no answer of the server.
+            else -> jobLoad == JobLoad.UNREACHABLE && marks?.jobId != null
+        }
+    }
     // The analysis found nothing in this file. It runs in the same way again, so trying again is not the main button then.
     val markFirst = job?.failureCode == "NO_RALLIES_FOUND"
 
@@ -232,6 +244,13 @@ fun StatusScreen(
                 spinning = true
             }
         }
+        goesOn -> {
+            headline = stringResource(R.string.status_marking)
+            // Where the person has seen the end, the notice below says what is left.
+            detail = if (markOn != null && marks?.finished != true) stringResource(R.string.analysis_marking_body, job.rallies, markLabel) else null
+            fraction = 0f
+            ringIcon = R.drawable.ic_sports_volleyball
+        }
         job.state == AnalysisSummary.NEEDS_REVIEW -> {
             headline = stringResource(R.string.analysis_review_title)
             detail = stringResource(if (job.byHand) R.string.analysis_by_hand_body else R.string.analysis_review_body)
@@ -284,6 +303,11 @@ fun StatusScreen(
                     stringResource(if (own?.failure == UploadFailure.SERVER_REFUSED || own?.failure == UploadFailure.CHECKSUM_KEEPS_FAILING) R.string.action_retry else R.string.action_resume),
                     onResume, enabled = !busyElsewhere,
                 )
+                goesOn && markOn != null -> {
+                    PrimaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
+                    if (job?.state == AnalysisSummary.NEEDS_REVIEW) SecondaryButton(stringResource(R.string.action_start_review), onOpenReview, icon = R.drawable.ic_fact_check)
+                    SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
+                }
                 job?.state == AnalysisSummary.NEEDS_REVIEW -> {
                     PrimaryButton(stringResource(R.string.action_start_review), onOpenReview, icon = R.drawable.ic_fact_check)
                     SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
@@ -302,8 +326,10 @@ fun StatusScreen(
                     SecondaryButton(markLabel, markInstead, icon = R.drawable.ic_sports_volleyball)
                 }
                 job?.state == AnalysisSummary.FAILED || job?.state == AnalysisSummary.CANCELLED || jobLoad == JobLoad.UNREACHABLE ||
-                    (jobLoad == JobLoad.NO_JOB && check.status == VideoCheck.READY) ->
+                    (jobLoad == JobLoad.NO_JOB && check.status == VideoCheck.READY) -> {
                     PrimaryButton(stringResource(if (jobLoad == JobLoad.NO_JOB) R.string.action_start_analysis else R.string.action_retry), onRestartAnalysis)
+                    if (markOn != null) SecondaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
+                }
                 else -> Unit
             }
             if (check == null && !noAccess) {
@@ -327,7 +353,7 @@ fun StatusScreen(
             Text(match.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        if (!noAccess) MarksNotice(match.marking)
+        if (!noAccess) MarksNotice(marks, analysis.takeIf { it.matchId == match.localId })
         // Two buttons, and each does something else with the same video. The main one is named first.
         if (markInstead != null) {
             val mark = stringResource(R.string.analysis_failed_mark_help, markLabel)
@@ -424,6 +450,7 @@ fun StatusScreen(
                             !fileOk -> StageState.WAITING
                             jobLoad == JobLoad.NO_ANALYZER -> StageState.NOT_YET
                             job?.state == AnalysisSummary.PROCESSING -> StageState.ACTIVE
+                            goesOn -> StageState.CAUTION
                             job?.state == AnalysisSummary.NEEDS_REVIEW || job?.state == AnalysisSummary.COMPLETE -> StageState.DONE
                             job?.state == AnalysisSummary.FAILED -> StageState.FAILED
                             else -> StageState.WAITING
@@ -433,16 +460,17 @@ fun StatusScreen(
                         stringResource(R.string.stage_review),
                         when (job?.state) {
                             AnalysisSummary.NEEDS_REVIEW -> stringResource(R.string.stage_review_open, job.reviewOpen)
-                            AnalysisSummary.COMPLETE -> stringResource(R.string.stage_review_done)
+                            // The rallies so far have their winners. The rest of the match has not been asked about.
+                            AnalysisSummary.COMPLETE -> if (goesOn) null else stringResource(R.string.stage_review_done)
                             else -> null
                         },
                         when (job?.state) {
                             AnalysisSummary.NEEDS_REVIEW -> StageState.CAUTION
-                            AnalysisSummary.COMPLETE -> StageState.DONE
+                            AnalysisSummary.COMPLETE -> if (goesOn) StageState.WAITING else StageState.DONE
                             else -> StageState.WAITING
                         },
                     ),
-                    Stage(stringResource(R.string.stage_report), null, if (job?.state == AnalysisSummary.COMPLETE) StageState.DONE else StageState.WAITING),
+                    Stage(stringResource(R.string.stage_report), null, if (job?.state == AnalysisSummary.COMPLETE && !goesOn) StageState.DONE else StageState.WAITING),
                 )
             )
         }

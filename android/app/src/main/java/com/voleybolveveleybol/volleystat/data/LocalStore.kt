@@ -106,6 +106,7 @@ class LocalStore(private val file: File) {
                 .putOpt("analysis", match.analysis?.let {
                     JSONObject().put("jobId", it.jobId).put("state", it.state).put("mock", it.mock)
                         .put("reviewOpen", it.reviewOpen).put("reviewTotal", it.reviewTotal).putOpt("failureCode", it.failureCode)
+                        .apply { if (it.listConfirmed) put("listConfirmed", true) }
                 })
                 .put("rules", encodeRules(match.rules))
                 .apply { if (match.noAccess) put("noAccess", true) }
@@ -125,6 +126,7 @@ class LocalStore(private val file: File) {
         .putOpt("openServeMs", marking.openServeMs).put("atMs", marking.atMs)
         .put("fastPause", marking.fastPause).put("fastPlay", marking.fastPlay)
         .putOpt("jobId", marking.jobId).put("listVersion", marking.listVersion).put("durationMs", marking.durationMs)
+        .apply { if (marking.finished) put("finished", true) }
         .put("listed", JSONArray(marking.listed.map { JSONArray(listOfNotNull(it.startMs, it.endMs, it.rejected.takeIf { rejected -> rejected })) }))
 
     private fun decodeMarking(json: JSONObject): Marking {
@@ -142,6 +144,7 @@ class LocalStore(private val file: File) {
             fastPause = json.optBoolean("fastPause", true), fastPlay = json.optBoolean("fastPlay", false),
             jobId = json.string("jobId"), listVersion = json.optInt("listVersion", 0), durationMs = json.optLong("durationMs", 0),
             listed = List(listed.length()) { index -> listed.getJSONArray(index).let { Span(it.getLong(0), it.getLong(1), it.optBoolean(2, false)) } },
+            finished = json.optBoolean("finished", false),
         )
     }
 
@@ -221,6 +224,7 @@ class LocalStore(private val file: File) {
                         AnalysisSummary(
                             jobId = it.getString("jobId"), state = it.getString("state"), mock = it.optBoolean("mock", false),
                             reviewOpen = it.optInt("reviewOpen", 0), reviewTotal = it.optInt("reviewTotal", 0), failureCode = it.string("failureCode"),
+                            listConfirmed = it.optBoolean("listConfirmed", false),
                         )
                     },
                     rules = decodeRules(match.optJSONObject("rules")),

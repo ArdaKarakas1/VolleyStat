@@ -183,7 +183,7 @@ class RallyMarkRealServerTest {
 
         // Unfinished, the report counts the list and says that it counts nothing else.
         back()
-        waitFor(text(R.string.analysis_by_hand_body))
+        waitFor(text(R.string.analysis_marking_body, 4, text(R.string.mark_resume)))
         assertFalse("the analysis is no failure any more", shown(text(R.string.analysis_failed_title)))
         tap(R.string.action_open_report)
         waitFor(text(R.string.report_open_review, 1))

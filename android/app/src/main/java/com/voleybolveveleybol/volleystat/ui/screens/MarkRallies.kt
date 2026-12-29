@@ -53,6 +53,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -97,9 +98,14 @@ private const val WAIT_SHOWN_MS = 10_000L
 private const val NEWS_MS = 5_000L
 /** The place in the video goes to the disk this often while the video plays. */
 private const val PLACE_MS = 10_000L
+/** The line of the whole match. It is a drawing, and only a test looks for it. */
+internal const val MARK_BAR_TAG = "mark-bar"
 
 /** How the two team names stand. Both always get the same form, and no name is cut. */
 private enum class NameFit { USUAL, TIGHT, STACKED }
+
+/** Which rows of steps stand in one place. With large text on a small phone the last row leaves the bar, so that the video keeps its room. */
+private enum class StepRows { ALL, UPPER, LAST }
 
 /** What a rare tap did. The first line says it, until the next tap or [NEWS_MS] of the video. */
 private enum class News { DROPPED, UNDONE }
@@ -138,8 +144,12 @@ fun MarkRalliesScreen(
 
     var news by rememberSaveable { mutableStateOf<News?>(null) }
     var newsAtMs by rememberSaveable { mutableLongStateOf(0) }
-    // The person has started this visit: they have read where the video comes from.
+    // The screen opens with a picture that stands. The person has begun once it plays or stands elsewhere, or once they have tapped.
+    // Until then a tap on "Servis" would make a rally of a moment that nobody chose.
+    val openedAtMs = rememberSaveable { position }
     var begun by rememberSaveable { mutableStateOf(false) }
+    // They have let the match play or marked in it, so they have read where the video comes from. A step alone does not show that.
+    var watched by rememberSaveable { mutableStateOf(false) }
     // The screen stopped the picture at a rally of the list. The tap that solves it lets the match go on.
     var stopped by rememberSaveable { mutableStateOf(false) }
     var rareTaps by remember { mutableIntStateOf(0) }
@@ -166,12 +176,14 @@ fun MarkRalliesScreen(
         val at = here()
         onMark { it.serve(at, control?.ended == true) } ?: return
         tapped()
+        watched = true
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
     fun finish(winner: String?) {
         val at = here()
         onMark { it.finish(at, winner, control?.ended == true) } ?: return
         tapped()
+        watched = true
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         goOn()
     }
@@ -204,8 +216,9 @@ fun MarkRalliesScreen(
         // An open rally never runs into the next one of the list, and the video ends a little before the length the server reports.
         LaunchedEffect(control) {
             snapshotFlow { Triple(control.positionMs, control.ended, control.playing) }.collect { (at, over, playing) ->
+                if (playing || at != openedAtMs) begun = true
                 if (!playing) return@collect
-                begun = true
+                watched = true
                 // Asked where the marks live: the tap that lets a stopped match go on has changed them, and this screen shows that a frame later.
                 val now = ask { it }?.stateAt(at, over) ?: return@collect
                 when (now.step) {
@@ -232,6 +245,10 @@ fun MarkRalliesScreen(
         DisposableEffect(control) { onDispose { if (begun) place(control.positionMs) } }
     }
 
+    // Whoever has seen the end of the match is not in the middle of marking it any more.
+    val over = state.step == MarkStep.ENDED || state.step == MarkStep.ENDED_OPEN
+    LaunchedEffect(over) { if (over) onMark { if (it.finished) it else it.copy(finished = true) } }
+
     // ----- The two lines -----
 
     var waitedLong by remember { mutableStateOf(false) }
@@ -243,24 +260,43 @@ fun MarkRalliesScreen(
         }
     }
     val said = news?.takeIf { position - newsAtMs in 0 until NEWS_MS && state.step in setOf(MarkStep.FIRST, MarkStep.BETWEEN, MarkStep.INSIDE, MarkStep.OPEN) }
-    val source = fromServer && !begun
+    val serveName = stringResource(R.string.mark_serve)
+    // The player can not start at a rally that is in the way, so the way out of it comes before the source.
+    val source = fromServer && !watched && state.step != MarkStep.CLASH
+    val stillOpen = !begun && state.step == MarkStep.OPEN
+    val free = state.step == MarkStep.FIRST || state.step == MarkStep.BETWEEN
+    // The rallies before the picture are on the server, and no mark says which one was the last.
+    val coming = marking.numberAt(position).takeIf { it > 1 && (state.step == MarkStep.FIRST || (free && !begun)) }
     val line = when {
         checkingCopy -> stringResource(R.string.mark_checking_copy)
-        source -> stringResource(R.string.mark_no_copy)
+        // The size comes first: the video costs mobile data, and on a small phone the second line may need a scroll.
+        source -> stringResource(R.string.mark_no_copy_size, formatBytesInText(match.video.sizeBytes))
         said == News.DROPPED -> stringResource(R.string.mark_dropped)
         said == News.UNDONE && state.number != null -> stringResource(R.string.mark_undone, state.number)
+        stillOpen -> stringResource(R.string.mark_still_open, state.number ?: 0)
+        coming != null -> stringResource(R.string.mark_next, coming)
+        free && !begun -> stringResource(R.string.mark_first_play, serveName)
         else -> firstLine(state, marking, match)
     }
     val more = when {
         saveFailed -> stringResource(R.string.store_save_failed)
         checkingCopy -> null
-        source -> stringResource(R.string.mark_no_copy_size, formatBytesInText(match.video.sizeBytes))
+        source -> stringResource(R.string.mark_no_copy)
         // Nothing is marked any more, so the next step is the first one again.
-        said == News.DROPPED && state.step == MarkStep.FIRST -> stringResource(R.string.mark_first, stringResource(R.string.mark_serve))
+        said == News.DROPPED && state.step == MarkStep.FIRST -> stringResource(R.string.mark_first, serveName)
+        stillOpen -> stringResource(R.string.mark_still_open_help, stringResource(R.string.mark_drop_serve))
+        coming != null && !begun -> stringResource(R.string.mark_first_play, serveName)
+        coming != null -> serverScore(analysis, position) ?: stringResource(R.string.mark_first, serveName)
         else -> secondLine(state, marking, analysis, position, waits = marking.waiting > 0 && !match.noAccess, waitedLong)
     }
-    val lines: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val low = LocalConfiguration.current.screenHeightDp < LOW_WINDOW_DP * LocalDensity.current.fontScale
+    // The lines have one or two rows each. They keep the room of four, so that the buttons below stay under the thumb. A small
+    // phone with large text has no height to spare, and there the person scrolls anyway.
+    val linesHigh = if (low && LocalDensity.current.fontScale > 1f) 0.dp else with(LocalDensity.current) {
+        (MaterialTheme.typography.titleMedium.lineHeight.toDp() + MaterialTheme.typography.bodySmall.lineHeight.toDp()) * 2 + 2.dp
+    }
+    val lines: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.announced(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (checkingCopy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Text(line, style = MaterialTheme.typography.titleMedium)
@@ -279,23 +315,28 @@ fun MarkRalliesScreen(
             else Surface(Modifier.aspectRatio(16f / 9f), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.scrim) {}
         }
     }
-    val steps: @Composable (Dp) -> Unit = { room ->
-        val labels = listOf(stringResource(R.string.mark_back_10), stringResource(R.string.mark_forward_10))
-        // A step of two digits must not break inside its number on a narrow phone with large text.
+    val stepLabels = listOf(stringResource(R.string.mark_back_10), stringResource(R.string.mark_forward_10))
+    // How many rows the steps need. A step of two digits must not break on a narrow phone with large text.
+    val stepRows: @Composable (Dp) -> Int = { room ->
         val style = MaterialTheme.typography.labelMedium
-        val wide = showWhole(labels, style, (room - 32.dp) / 5 - 8.dp)
-        val oneRow = wide || showWhole(labels, style, (room - 8.dp) / 5 - 8.dp)
+        if (showWhole(stepLabels, style, (room - 8.dp) / 5 - 8.dp)) 1 else if (showWhole(stepLabels, style, (room - 16.dp) / 3 - 8.dp)) 2 else 3
+    }
+    val steps: @Composable (Dp, StepRows) -> Unit = { room, part ->
+        val count = stepRows(room)
+        val wide = showWhole(stepLabels, MaterialTheme.typography.labelMedium, (room - 32.dp) / 5 - 8.dp)
         val on = control != null && !control.failed
-        val over = state.step == MarkStep.CLASH || state.step == MarkStep.ENDED || state.step == MarkStep.ENDED_OPEN
+        val stuck = over || state.step == MarkStep.CLASH
         // A step does not stop a picture that plays.
         fun by(ms: Long) {
             tapped()
             move(marking.step(here(), ms))
         }
         val back: @Composable RowScope.() -> Unit = {
-            StepButton(labels[0], on && position > 0, stringResource(R.string.mark_back_10_description)) { by(-10_000) }
+            StepButton(stepLabels[0], on && position > 0, stringResource(R.string.mark_back_10_description)) { by(-10_000) }
             StepButton(stringResource(R.string.mark_back_3), on && position > 0, stringResource(R.string.mark_back_3_description)) { by(-3_000) }
-            PlayButton(control?.playing == true, enabled = on && (control?.playing == true || !over)) {
+        }
+        val play: @Composable RowScope.() -> Unit = {
+            PlayButton(control?.playing == true, enabled = on && (control?.playing == true || !stuck)) {
                 stopped = false
                 if (control?.playing == true) control.pause() else {
                     tapped()
@@ -304,22 +345,24 @@ fun MarkRalliesScreen(
             }
         }
         val ahead: @Composable RowScope.() -> Unit = {
-            StepButton(labels[1], on && !over, stringResource(R.string.mark_forward_10_description)) { by(10_000) }
-            StepButton(stringResource(R.string.mark_forward_60), on && !over, stringResource(R.string.mark_forward_60_description)) { by(60_000) }
+            StepButton(stepLabels[1], on && !stuck, stringResource(R.string.mark_forward_10_description)) { by(10_000) }
+            StepButton(stringResource(R.string.mark_forward_60), on && !stuck, stringResource(R.string.mark_forward_60_description)) { by(60_000) }
         }
-        val gap = Arrangement.spacedBy(if (wide || !oneRow) 8.dp else 2.dp)
-        if (oneRow) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) {
-                back()
-                ahead()
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(back, ahead).forEach { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap, content = it) }
-            }
+        val gap = Arrangement.spacedBy(if (wide || count > 1) 8.dp else 2.dp)
+        val all = when (count) {
+            1 -> listOf(listOf(back, play, ahead))
+            2 -> listOf(listOf(back, play), listOf(ahead))
+            else -> listOf(listOf(back), listOf(play), listOf(ahead))
+        }
+        val rows = when (part) {
+            StepRows.ALL -> all
+            StepRows.UPPER -> all.dropLast(1)
+            StepRows.LAST -> all.takeLast(1)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.forEach { row -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) { row.forEach { it() } } }
         }
     }
-    val low = LocalConfiguration.current.screenHeightDp < LOW_WINDOW_DP * LocalDensity.current.fontScale
     val high = if (low) 56.dp else 72.dp
     val teams: @Composable (NameFit) -> Unit = { fit ->
         val on = usable && state.finish
@@ -335,7 +378,7 @@ fun MarkRalliesScreen(
             }
         }
     }
-    val serveButton: @Composable () -> Unit = { ServeButton(usable && state.serve, high, onClick = ::serve) }
+    val serveButton: @Composable () -> Unit = { ServeButton(usable && state.serve && (begun || state.step == MarkStep.BEFORE_SERVE), high, onClick = ::serve) }
     val rareLeft: @Composable RowScope.() -> Unit = {
         if (state.drop) {
             StepButton(stringResource(R.string.mark_drop_serve), usable) {
@@ -412,7 +455,7 @@ fun MarkRalliesScreen(
             }
         }
         Text(
-            stringResource(R.string.mark_help, stringResource(R.string.mark_back_10), stringResource(R.string.mark_drop_serve), stringResource(R.string.mark_serve)),
+            stringResource(R.string.mark_help, stringResource(R.string.mark_back_10), stringResource(R.string.mark_drop_serve), stringResource(R.string.mark_serve), stringResource(R.string.mark_undo)),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -431,7 +474,7 @@ fun MarkRalliesScreen(
             title = stringResource(R.string.mark_title), onBack = onBack, formScroll = form,
             pinned = {
                 picture(Modifier.weight(1f, fill = false))
-                Column(Modifier.heightIn(max = (window.screenHeightDp * 0.3f).dp).verticalScroll(rememberScrollState())) { lines() }
+                Column(Modifier.heightIn(max = (window.screenHeightDp * 0.3f).dp).verticalScroll(rememberScrollState())) { lines(Modifier) }
             },
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -439,7 +482,7 @@ fun MarkRalliesScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     teams(nameFit(match, room))
                     serveButton()
-                    steps(room)
+                    steps(room, StepRows.ALL)
                     rareRow(room)
                 }
             }
@@ -450,19 +493,20 @@ fun MarkRalliesScreen(
         val fit = nameFit(match, room)
         // Two long names below each other and the steps would leave a small phone no room for the video.
         val stepsInForm = low && fit == NameFit.STACKED
+        val lastInForm = low && !stepsInForm && stepRows(room) > 1
         FlowScaffold(
             title = stringResource(R.string.mark_title), onBack = onBack, formScroll = form,
             // The two taps of every rally are the lowest buttons, where the thumb is.
             actions = {
-                if (!stepsInForm) steps(room)
+                if (!stepsInForm) steps(room, if (lastInForm) StepRows.UPPER else StepRows.ALL)
                 teams(fit)
                 serveButton()
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 picture(Modifier)
-                lines()
-                if (stepsInForm) steps(room)
+                lines(Modifier.heightIn(min = linesHigh))
+                if (stepsInForm || lastInForm) steps(room, if (lastInForm) StepRows.LAST else StepRows.ALL)
                 rareRow(room)
             }
             rest()
@@ -492,9 +536,15 @@ private fun firstLine(state: MarkState, marking: Marking, match: MatchRecord): S
         MarkStep.INSIDE -> if (state.span?.rejected == true) stringResource(R.string.mark_inside_rejected) else stringResource(R.string.mark_inside, number)
         MarkStep.OPEN -> stringResource(R.string.mark_open_rally, number)
         MarkStep.BEFORE_SERVE -> stringResource(R.string.mark_before_serve)
-        MarkStep.CLASH -> if (state.span?.rejected == true) stringResource(R.string.mark_clash_rejected) else stringResource(R.string.mark_clash, number)
+        MarkStep.CLASH -> if (state.span?.rejected == true) stringResource(R.string.mark_clash_rejected) else stringResource(R.string.mark_clash)
         MarkStep.ENDED_OPEN, MarkStep.ENDED -> stringResource(R.string.mark_ended)
     }
+}
+
+/** The score of the server before this moment of the match. The number of the rally says which taps it knows. */
+@Composable
+private fun serverScore(analysis: AnalysisUi, position: Long): String? = analysis.rallies?.scoreBefore(position)?.let { rally ->
+    rally.scoreAfter?.let { stringResource(R.string.mark_server_score, rally.sequence, it.set, it.home, it.away) }
 }
 
 /** The help for the next tap, or how the marks and the score stand on the server. */
@@ -502,11 +552,10 @@ private fun firstLine(state: MarkState, marking: Marking, match: MatchRecord): S
 private fun secondLine(state: MarkState, marking: Marking, analysis: AnalysisUi, position: Long, waits: Boolean, waitedLong: Boolean): String? = when (state.step) {
     MarkStep.FIRST -> stringResource(R.string.mark_first_next)
     MarkStep.BETWEEN -> when {
+        waits && analysis.markTrouble == MarkTrouble.VIDEO_GONE -> stringResource(R.string.mark_video_gone)
         waits && analysis.markTrouble == MarkTrouble.NOT_TAKEN -> stringResource(R.string.mark_not_taken)
         waits && (waitedLong || analysis.markTrouble == MarkTrouble.RETRYING) -> stringResource(R.string.mark_waiting, marking.waiting)
-        else -> analysis.rallies?.scoreBefore(position)?.let { rally ->
-            rally.scoreAfter?.let { stringResource(R.string.mark_server_score, rally.sequence, it.set, it.home, it.away) }
-        }
+        else -> serverScore(analysis, position)
     }
     MarkStep.NEAR -> stringResource(R.string.mark_near_help)
     MarkStep.INSIDE -> stringResource(R.string.mark_inside_help, stringResource(R.string.mark_to_end))
@@ -590,7 +639,7 @@ private fun MarkBar(marking: Marking, position: Long) {
     val here = MaterialTheme.colorScheme.primary
     val band = here.copy(alpha = 0.45f)
     val spans = marking.spans
-    Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+    Canvas(Modifier.fillMaxWidth().height(14.dp).testTag(MARK_BAR_TAG)) {
         val scale = size.width / marking.durationMs
         val top = 2.dp.toPx()
         val thick = size.height - 2 * top
@@ -602,16 +651,33 @@ private fun MarkBar(marking: Marking, position: Long) {
 }
 
 /**
- * What another screen of the match says while marks are not on the server: they wait on the phone, or the server refused them.
- * The count of the list and of the report lacks them.
+ * What another screen of the match says while rallies are not on the server: they wait on the phone, the server refused them, or
+ * their serve has no end. The count of the list and of the report lacks them. [analysis] is what the app knows about the job:
+ * nobody is asked to wait for a request that the app does not send, or to go to a screen that is not open to them.
  */
 @Composable
-fun MarksNotice(marking: Marking?, onReport: Boolean = false) {
+fun MarksNotice(marking: Marking?, analysis: AnalysisUi?, onReport: Boolean = false) {
     if (marking == null) return
-    if (marking.waiting > 0) Notice(stringResource(if (onReport) R.string.mark_waiting_report else R.string.mark_waiting_list, marking.waiting), Tone.CAUTION)
-    if (marking.refused.isNotEmpty()) Notice(stringResource(R.string.mark_refused_list, marking.refused.size), Tone.CAUTION)
+    val shut = analysis?.markingShut == true
+    if (marking.waiting > 0) {
+        val waits = if (onReport) R.string.mark_waiting_report else when (analysis?.marksBarred) {
+            MarkTrouble.VIDEO_GONE -> R.string.mark_only_here
+            MarkTrouble.NOT_TAKEN -> R.string.mark_not_taken_list
+            else -> R.string.mark_waiting_list
+        }
+        Notice(stringResource(waits, marking.waiting), Tone.CAUTION)
+    }
+    if (marking.refused.isNotEmpty()) Notice(stringResource(if (shut) R.string.mark_refused_only else R.string.mark_refused_list, marking.refused.size), Tone.CAUTION)
+    val open = marking.openServeMs?.takeUnless { shut } ?: return
+    Notice(stringResource(if (onReport) R.string.mark_open_serve_report else R.string.mark_open_serve_list, formatClock(open)), Tone.CAUTION)
 }
 
-/** The words of the way to the marking screen: a person who has begun goes on where they stopped. */
+/**
+ * The words of the way to the marking screen. A person who has begun goes on where they stopped. Once they have confirmed the
+ * list there is nothing to go on with, and a rally they add is a new one.
+ */
 @Composable
-fun markLabel(match: MatchRecord): String = stringResource(if (match.marking?.started == true) R.string.mark_resume else R.string.mark_open)
+fun markLabel(match: MatchRecord): String {
+    val through = match.analysis?.listConfirmed == true && match.marking?.left != true
+    return stringResource(if (match.marking?.started == true && !through) R.string.mark_resume else R.string.mark_open)
+}
