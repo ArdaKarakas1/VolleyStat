@@ -1203,6 +1203,52 @@ class AppViewModelTest {
         assertEquals("c2", vm.analysis.value.card!!.id)
     }
 
+    @Test fun cardsThatLeftTheServerBeforeACorrectionDoNotTakeThePlaceOfTheOnesAfterIt() {
+        val vm = withRallyList { rallies(3, rally("rally-c1", 1, 2_000, 9_000), rally("rally-c2", 2, 15_000, 24_000)) }
+        val slow = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("GET /analyses/J/review-cards") {
+            when (reads.incrementAndGet()) {
+                1 -> ok(deck(card("c1", 1), card("c2", 2)))
+                2 -> { slow.await(8, TimeUnit.SECONDS); ok(deck(card("c1", 1), card("c2", 2))) }
+                else -> ok(deck(card("c1", 1), card("c2", 2), card("c-new", 3)))
+            }
+        }
+        on("POST /rallies/rally-c2/split") { ok(corrected(job("J", "video-A", "NEEDS_REVIEW"), rally("rally-c2", 2, 15_000, 20_000))) }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        vm.loadReview(keepCursor = true)
+        await("the slow read") { reads.get() == 2 }
+        var done = false
+        vm.splitRally("rally-c2", 20_000) { done = true }
+        await("the correction") { done }
+        assertEquals("c2", vm.analysis.value.card!!.id)
+        slow.countDown()
+        settle()
+        assertEquals("the two halves of the rally stay two questions", listOf("c1", "c2", "c-new"), vm.analysis.value.deck!!.cards.map { it.id })
+        assertFalse(vm.analysis.value.readingCards)
+    }
+
+    @Test fun theGoalOfAReviewThatWasLeftBeforeItsCardsCameDoesNotMoveTheReviewBelowIt() {
+        var down = false
+        val vm = reviewing { _, _ -> if (down) refuse(503, "INTERNAL") else ok(deck(card("A1", 1, "HOME"), card("A2", 2, "UNSURE"), card("A3", 3))) }
+        assertEquals("A3", vm.analysis.value.card?.id)
+        // From the rally list the person opened rally 2 in a second review, which got no cards, and went back to the first one.
+        down = true
+        vm.loadReview(atRally = "rally-A2", screen = "second")
+        await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+        assertNull(vm.analysis.value.reviewOpenedOn)
+        down = false
+        vm.loadReview(keepCursor = true, screen = "first")
+        await("the cards") { vm.analysis.value.reviewProblem == null && !vm.analysis.value.readingCards }
+        assertEquals("A3", vm.analysis.value.card?.id)
+
+        // The second review again, this time with its cards: it has shown its rally, and says so to its screen.
+        vm.loadReview(atRally = "rally-A2", screen = "second")
+        await("its rally") { vm.analysis.value.card?.id == "A2" }
+        assertEquals("second", vm.analysis.value.reviewOpenedOn)
+    }
+
     @Test fun confirmingTheListLeavesTheReviewOnTheCardItShowed() {
         val vm = withRallyList { rallies(7, rally("rally-c1", 1, 2_000, 9_000, "VERIFIED"), rally("rally-c2", 2, 15_000, 24_000, "VERIFIED")) }
         on("GET /analyses/J/review-cards") { ok(deck(card("c1", 1, "HOME"), card("c2", 2, "AWAY"))) }
