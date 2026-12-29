@@ -147,6 +147,15 @@ def test_a_player_who_leaves_an_open_match_draws_a_new_mark(client, storage):
     assert mark_of(storage) != before
 
 
+@pytest.mark.parametrize("column", ["logo", "logo_small"])
+def test_either_picture_of_a_logo_draws_a_new_mark(client, storage, column):
+    """The old bytes of one picture are gone from the row, whatever the other one does."""
+    team = with_logo(client)
+    before = mark_of(storage)
+    execute(storage, f"UPDATE teams SET {column}=? WHERE id=?", b"baska", team)
+    assert mark_of(storage) != before
+
+
 def test_a_deletion_that_did_not_commit_leaves_the_mark(storage):
     migrate(storage / "volleystat.sqlite3")
     session_for(storage)

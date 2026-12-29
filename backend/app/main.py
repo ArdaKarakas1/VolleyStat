@@ -242,6 +242,13 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                             " longer work, until their captains renew the invites. The links themselves still work.",
                             link_key.path, live)
 
+    def write_down_settings() -> None:
+        """The operator's commands run in another terminal, where the settings of this server may be missing."""
+        with connect(write=True) as db:
+            db.execute("INSERT INTO server_run(id, backup_folder, disk_floor) VALUES(1, ?, ?) ON CONFLICT(id) DO UPDATE"
+                       " SET backup_folder = excluded.backup_folder, disk_floor = excluded.disk_floor",
+                       (str(backup_folder) if backup_folder is not None else None, floor))
+
     def recover() -> None:
         """Give the open attempts back the time that the server was off. The connector does it before it hands out the
         first write transaction, which can be an earlier one than this."""
@@ -254,6 +261,8 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
             if start_worker:
                 # One server per storage folder (storagelock.py): a second one stops here, before its threads start.
                 storage_lock.acquire()
+                # The lock says that no restore is running, so what one left behind is nobody's.
+                await run_in_threadpool(backup.clear_restores, storage)
             # In worker threads: these steps read or write the database, and the event loop never waits for the writer lock.
             await run_in_threadpool(open_link_key)
             if start_worker:
@@ -261,6 +270,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                 await run_in_threadpool(sweeper.start)
             await run_in_threadpool(recover)
             if start_worker:
+                await run_in_threadpool(write_down_settings)
                 await queue.start()
                 # Last, because nothing waits for a copy.
                 keeper.start()

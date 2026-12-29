@@ -9,7 +9,9 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -17,7 +19,7 @@ import pytest
 from app import backup, links
 from app.db import connector, migrate
 from app.main import VERSION
-from app.storagelock import BACKUP_LOCK_FILE, StorageInUse, StorageLock
+from app.storagelock import BACKUP_LOCK_FILE, StorageInUse, StorageLock, in_use
 from tests.helpers import (
     OWNER, as_account, create_team, database_bytes, execute, rows, seed_member, serve, session_for, user_id_of, wait_for,
 )
@@ -313,7 +315,7 @@ CRASHES = {
                         "def die(self, raw):\n    real(self, raw)\n    os._exit(9)\nbackup.Backups._copy = die", 1, 1),
     "after the check": ("backup._flush = lambda path: os._exit(9)", 1, 2),
     "before the name": ("os.replace = lambda *paths: os._exit(9)", 1, 2),
-    "after the name": ("backup._flush_folder = lambda folder: os._exit(9)", 2, 1),
+    "after the name": ("real = os.replace\ndef die(*paths):\n    real(*paths)\n    os._exit(9)\nos.replace = die", 2, 1),
     "before the old copy goes": ("backup.Backups._drop = lambda *_: os._exit(9)", 2, 0),
     "before the old copy's row goes": ("real = Path.unlink\ndef die(self, missing_ok=False):\n"
                                        "    real(self, missing_ok=missing_ok)\n"
@@ -348,6 +350,50 @@ def test_the_next_start_finishes_what_a_crash_left(storage, folder, copies, fake
     after = names(folder)
     assert len(after) == 1 and after != [first.name] and after == [copy.name for copy in copies.known()[1]]
     assert b"test.giden" not in all_bytes(folder) and b"test.kalan" in all_bytes(folder)
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+@pytest.mark.parametrize("where", ["while it copies", "after the check", "before the name", "after the name"])
+def test_the_first_copy_by_hand_that_died_leaves_nothing(storage, folder, copies, fake_clock, where, deleted):
+    """The operator closes the terminal in the middle of `backup --to`. No setting names the folder and no copy was there
+    before, and still the server finds the file with every row of the database, the sessions among them."""
+    session_for(storage, "test.giden")
+    token = rows(storage, "SELECT token_hash FROM sessions")[0]["token_hash"].encode()
+    program = (f"import os\nfrom pathlib import Path\nfrom app import backup\nfrom app.db import connector\n{CRASHES[where][0]}\n"
+               "storage, folder = Path(%r), Path(%r)\n"
+               "backup.Backups(storage, connector(storage / backup.DATABASE), %r).keep(folder, at_once=True)\n"
+               % (str(storage), str(folder), VERSION))
+    died = subprocess.run([sys.executable, "-c", program], cwd=BACKEND, capture_output=True, text=True, timeout=60)
+    assert died.returncode == 9, died
+    assert token in all_bytes(folder)
+    assert {name for name in names(folder) if name.endswith((".raw", ".sqlite3"))} <= {copy.name for copy in copies.known()[1]}
+    if deleted:
+        delete_user(storage, "test.giden")
+
+    keeper(storage, None, fake_clock).run_once()
+
+    assert token not in all_bytes(folder) and [name for name in names(folder) if name.startswith(".")] == []
+    assert names(folder) == [copy.name for copy in copies.known()[1]] and all(copy.whole for copy in copies.known()[1])
+    assert not deleted or b"test.giden" not in all_bytes(folder)
+
+
+def test_a_disk_that_is_pulled_out_during_a_copy_is_cleaned_when_it_is_back(storage, folder, fake_clock, caplog):
+    """The file on it holds the whole database, and nothing of it could be removed."""
+    migrate(storage / backup.DATABASE)
+    session_for(storage, "test.giden")
+    away = folder.with_name("cekmecede")
+    connect = connector(storage / backup.DATABASE)
+    copies = backup.Backups(storage, connect, VERSION, fake_clock, During(lambda: folder.rename(away)))
+    with pytest.raises(backup.Refused):
+        copies.keep(folder, at_once=True)
+    left = names(away)
+    assert left and [copy.name for copy in copies.known()[1]] == [name for name in left if name.endswith(".raw")]
+    looking = keeper(storage, None, fake_clock)
+    looking.run_once()
+    assert "is not there" in said(caplog)[0]
+    away.rename(folder)
+    looking.run_once()
+    assert names(folder) == [] and copies.known()[1] == []
 
 
 # --- the folder is not there ---------------------------------------------------------------------------------
@@ -420,6 +466,97 @@ def test_the_empty_place_of_an_unplugged_disk_gets_no_copy(storage, folder, copi
     assert len(names(folder)) == 1
 
 
+def test_two_disks_take_turns_at_one_path(storage, folder, copies, fake_clock, caplog):
+    """Two sticks of one name, or two that both get the letter D. The server never sees both, and a deletion has to
+    reach both."""
+    session_for(storage, "test.giden")
+    session_for(storage, "test.kalan")
+    first, second = folder.with_name("birinci"), folder.with_name("ikinci")
+    looking = keeper(storage, folder, fake_clock)
+    looking.run_once()
+    folder.rename(first)
+    folder.mkdir()
+    # What the program itself tells the operator to do with an empty disk.
+    assert copies.forget(folder) == 0
+    fake_clock.advance(DAY)
+    looking.run_once()
+    old = names(folder)
+    assert len(old) == 1
+
+    # The first one comes back. Its copy joins the table, and the copy on the other one is not forgotten.
+    folder.rename(second)
+    first.rename(folder)
+    fake_clock.advance(DAY)
+    looking.run_once()
+    assert {copy.name for copy in copies.known()[1]} == {*names(folder), *old}
+    delete_user(storage, "test.giden")
+    caplog.clear()
+    looking.run_once()
+    looking.run_once()
+    assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
+    mark, known = copies.known()
+    assert [copy.name for copy in known if copy.mark != mark] == old
+    assert len(said(caplog)) == 1 and "another disk" in said(caplog)[0] and "before a deletion: 1." in said(caplog)[0]
+
+    folder.rename(first)
+    second.rename(folder)
+    fake_clock.advance(backup.RETRY_SECONDS)
+    looking.run_once()
+    assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
+    mark, known = copies.known()
+    assert [copy for copy in known if copy.mark != mark] == []
+
+
+def test_a_copy_that_somebody_deleted_by_hand_is_not_looked_for(storage, folder, copies, fake_clock):
+    """It lay beside others that are still there, so it lies on no other disk."""
+    looking = keeper(storage, folder, fake_clock)
+    for _day in range(3):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    (folder / names(folder)[1]).unlink()
+    looking.run_once()
+    assert sorted(copy.name for copy in copies.known()[1]) == names(folder)
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_a_folder_under_two_names_is_one_folder(storage, folder, tmp_path, copies, fake_clock, renamed, caplog):
+    """A link here. On Windows and macOS a letter in another case does it."""
+    link = tmp_path / "baglanti"
+    link.symlink_to(folder, target_is_directory=True)
+    session_for(storage, "test.giden")
+    if renamed:
+        # The setting named the link first, and the link goes away later.
+        keeper(storage, link, fake_clock).run_once()
+    looking = keeper(storage, folder, fake_clock)
+    looking.run_once()
+    if renamed:
+        link.unlink()
+    else:
+        fake_clock.advance(60)
+        copies.keep(link, at_once=True)
+    for _day in range(3):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    assert len(names(folder)) == 3
+    delete_user(storage, "test.giden")
+    looking.run_once()
+    assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
+    assert [(copy.folder, copy.name) for copy in copies.known()[1]] == [(folder, names(folder)[0])]
+    assert not [line for line in said(caplog) if "shows none" in line]
+
+
+@pytest.mark.parametrize("platform, one, other, same", [
+    ("win32", r"D:\Yedek", r"d:\yedek", True),
+    ("win32", r"D:\Yedek", "D:/Yedek", True),
+    ("darwin", "/Volumes/Yedek", "/volumes/yedek", True),
+    ("darwin", "/Volumes/Yede\u015f", "/Volumes/Yedes\u0327", True),
+    ("linux", "/media/Yedek", "/media/yedek", False),
+    ("linux", "/media/Yede\u015f", "/media/Yedes\u0327", False),
+])
+def test_the_letters_that_name_one_folder(platform, one, other, same):
+    assert (backup._spelling(one, platform) == backup._spelling(other, platform)) is same
+
+
 def test_only_copies_that_are_gone_are_forgotten(storage, folder, tmp_path, copies):
     made = copies.keep(folder, at_once=True).made
     for asked, code in ((folder, "STILL_THERE"), (tmp_path / "hic", "NOT_KNOWN")):
@@ -438,6 +575,169 @@ def test_the_server_makes_no_folder(storage, folder, copies, fake_clock, caplog)
     missing.mkdir()
     looking.run_once()
     assert len(names(missing)) == 1
+
+
+# --- what can not be removed --------------------------------------------------------------------------------
+
+@pytest.fixture
+def locked(monkeypatch):
+    """Names of files that another program holds open, as on Windows."""
+    held, real = set(), Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.name in held:
+            raise PermissionError(13, "Permission denied")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    return held
+
+
+def test_a_copy_that_can_not_be_removed_protects_no_other(storage, folder, copies, fake_clock, caplog, locked):
+    session_for(storage, "test.giden")
+    looking = keeper(storage, folder, fake_clock)
+    for _day in range(5):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    held = names(folder)[-1]
+    locked.add(held)
+    delete_user(storage, "test.giden")
+    caplog.clear()
+    looking.run_once()
+
+    assert len(names(folder)) == 2 and held in names(folder)
+    mark, known = copies.known()
+    assert [copy.name for copy in known if copy.mark != mark] == [held]
+    assert len(said(caplog)) == 1 and held in said(caplog)[0] and "before a deletion: 1." in said(caplog)[0]
+    # The daily copies go on, and so does their number.
+    for _day in range(backup.KEEP_DAYS + 3):
+        fake_clock.advance(DAY)
+        looking.run_once()
+    assert len(names(folder)) == backup.KEEP_DAYS + 1 and len(said(caplog)) == 1
+
+    locked.clear()
+    fake_clock.advance(backup.RETRY_SECONDS)
+    looking.run_once()
+    assert len(names(folder)) == backup.KEEP_DAYS and b"test.giden" not in all_bytes(folder)
+    assert "in order again" in said(caplog)[-1] and "removed: 1." in said(caplog)[-1]
+
+
+def test_an_unfinished_file_that_can_not_be_removed_is_remembered(storage, folder, copies, fake_clock, caplog, monkeypatch, locked):
+    """It holds the sessions, and the folder is one that no setting names."""
+    session_for(storage, "test.giden")
+    real = backup._private_file
+    monkeypatch.setattr(backup, "_private_file", lambda path: (locked.add(path.name), real(path))[1])
+    kept = copies.keep(folder, at_once=True)
+    raw = next(iter(name for name in names(folder) if name.endswith(".raw")))
+    assert kept.made.path.is_file() and {copy.name: copy.whole for copy in copies.known()[1]} == {kept.made.name: True, raw: False}
+    looking = keeper(storage, None, fake_clock)
+    looking.run_once()
+    assert raw in said(caplog)[0]
+    locked.clear()
+    fake_clock.advance(backup.RETRY_SECONDS)
+    looking.run_once()
+    assert names(folder) == [kept.made.name] == [copy.name for copy in copies.known()[1]]
+
+
+def test_the_row_of_an_old_copy_goes_after_its_removal_is_on_the_disk(storage, folder, copies, fake_clock, monkeypatch):
+    """A power cut can bring the file back. Without its row nobody would look into a folder that no setting names."""
+    first = copies.keep(folder, at_once=True).made
+    execute(storage, "INSERT INTO matches(id, home_team, away_team) VALUES('m1','A','B')")
+    execute(storage, "DELETE FROM matches")
+    fake_clock.advance(60)
+    seen, real = [], backup._flush_folder
+
+    def flush(path):
+        real(path)
+        seen.append((first.path.exists(), first.name in {copy.name for copy in copies.known()[1]}))
+
+    monkeypatch.setattr(backup, "_flush_folder", flush)
+    copies.keep(folder)
+    assert seen[-1] == (False, True) and first.name not in {copy.name for copy in copies.known()[1]}
+
+
+def test_a_disk_that_goes_while_the_old_copies_go_keeps_its_rows(storage, folder, copies, fake_clock, monkeypatch):
+    session_for(storage, "test.giden")
+    copies.keep(folder, at_once=True)
+    delete_user(storage, "test.giden")
+    fake_clock.advance(60)
+    away, real = folder.with_name("cekmecede"), copies._drop
+    monkeypatch.setattr(copies, "_drop", lambda *args: (folder.exists() and folder.rename(away), real(*args))[1])
+    copies.keep(folder)
+    monkeypatch.setattr(copies, "_drop", real)
+    mark, known = copies.known()
+    assert len(names(away)) == 2 and [copy.mark != mark for copy in known] == [False, True]
+    away.rename(folder)
+    keeper(storage, None, fake_clock).run_once()
+    assert len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder)
+
+
+# --- a small disk -------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def small_disk(monkeypatch, folder):
+    """A disk that has room for so many bytes in the folder of the copies, and no other."""
+    monkeypatch.setattr(backup, "SPARE_BYTES", 0)
+    disk = types.SimpleNamespace(size=0)
+
+    def usage(path):
+        assert Path(path) == folder
+        used = sum(file.stat().st_size for file in folder.iterdir())
+        return shutil._ntuple_diskusage(disk.size, used, max(disk.size - used, 0))
+
+    monkeypatch.setattr(backup.shutil, "disk_usage", usage)
+    return disk
+
+
+def test_a_copy_needs_room_for_two_files_of_the_database_and_its_log(storage, folder, copies, small_disk):
+    """The first file and the second one stand side by side, and the log counts as well: the copy holds its pages."""
+    with closing(sqlite3.connect(storage / backup.DATABASE, isolation_level=None)) as held:
+        held.execute("PRAGMA wal_autocheckpoint=0")
+        for number in range(200):
+            held.execute("INSERT INTO matches(id, home_team, away_team) VALUES(?,'A','B')", (f"m{number}",))
+        copies._storage_id()
+        log = (storage / (backup.DATABASE + "-wal")).stat().st_size
+        needed = 2 * ((storage / backup.DATABASE).stat().st_size + log)
+        assert log > 100_000
+        small_disk.size = needed - 1
+        with pytest.raises(backup.Refused) as refused:
+            copies.keep(folder, at_once=True)
+        assert refused.value.code == "NO_SPACE" and refused.value.values["needed"] == needed and names(folder) == []
+        assert copies.obstacle(folder).code == "NO_SPACE"
+        small_disk.size = needed
+        assert copies.obstacle(folder) is None and copies.keep(folder, at_once=True).made
+
+
+def test_old_copies_make_room_for_the_fresh_one(storage, folder, copies, fake_clock, small_disk, monkeypatch, caplog):
+    """A small stick is full of daily copies. All of them have to go after a deletion, and one stays until the fresh one
+    is whole."""
+    session_for(storage, "test.giden")
+    monkeypatch.setattr(backup, "SPARE_BYTES", 2_000_000)
+    small_disk.size = 10 ** 9
+    looking = keeper(storage, folder, fake_clock)
+    for _day in range(3):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    old = names(folder)
+    size = (storage / backup.DATABASE).stat().st_size
+    used = sum(path.stat().st_size for path in folder.iterdir())
+    delete_user(storage, "test.giden")
+    # Without the newest one there would be room, and that one has to stay.
+    small_disk.size = used + 2 * size + backup.SPARE_BYTES - sum((folder / name).stat().st_size for name in old[:-1]) - 1
+    caplog.clear()
+    looking.run_once()
+    assert names(folder) == old and "bytes free" in said(caplog)[0] and "before a deletion: 3." in said(caplog)[0]
+    assert copies.obstacle(folder).code == "NO_SPACE"
+
+    small_disk.size += 1
+    assert copies.obstacle(folder) is None
+    during, real = [], backup.Backups._copy
+    monkeypatch.setattr(backup.Backups, "_copy", lambda self, raw: (during.append(names(folder)), real(self, raw))[1])
+    fake_clock.advance(backup.RETRY_SECONDS)
+    looking.run_once()
+    assert [name for name in during[0] if name.endswith(".sqlite3")] == old[-1:]
+    assert len(names(folder)) == 1 and names(folder) != old[-1:] and b"test.giden" not in all_bytes(folder)
+    assert "in order again" in said(caplog)[-1] and "removed: 3." in said(caplog)[-1]
 
 
 # --- how many and how often ---------------------------------------------------------------------------------
@@ -497,6 +797,44 @@ def test_a_clock_that_was_wrong_does_not_stop_the_daily_copies(storage, folder, 
     assert len(names(folder)) == backup.KEEP_DAYS
 
 
+def test_an_old_copy_beside_a_fresh_one_makes_no_other_due(storage, folder, copies, fake_clock):
+    looking = keeper(storage, folder, fake_clock)
+    for _day in range(3):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    looking.run_once()
+    fake_clock.advance(3600)
+    assert not copies.due(folder, copies.known()[1])
+    # Also at the next start, which looks into the folder itself.
+    before = names(folder)
+    keeper(storage, folder, fake_clock).run_once()
+    assert names(folder) == before
+
+
+def test_a_name_that_could_not_be_given_is_tried_again_soon(storage, folder, copies, fake_clock, monkeypatch, caplog):
+    """On Windows a scanner can hold the new file for a moment."""
+    looking = keeper(storage, folder, fake_clock)
+    looking.run_once()
+    first = names(folder)
+    fake_clock.advance(DAY)
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda *_: (_ for _ in ()).throw(PermissionError(13, "Access is denied")))
+    looking.run_once()
+    assert names(folder) == first == [copy.name for copy in copies.known()[1]] and "Access is denied" in said(caplog)[-1]
+    monkeypatch.setattr(os, "replace", real)
+    fake_clock.advance(backup.RETRY_SECONDS)
+    looking.run_once()
+    assert len(names(folder)) == 2
+
+
+def test_an_unfinished_copy_counts_for_no_day(storage, folder, copies, fake_clock):
+    whole = copies.keep(folder, at_once=True).made
+    fake_clock.advance(DAY)
+    begun = replace(whole, name=whole.name.replace("1117", "1118"), at=fake_clock.time(), whole=False)
+    assert copies.due(folder, [begun, whole]) and copies.due(folder, [begun])
+    assert not copies.due(folder, [replace(begun, whole=True), whole])
+
+
 def test_the_folder_is_left_alone_without_a_reason(storage, folder, copies, fake_clock, monkeypatch):
     looking = keeper(storage, folder, fake_clock)
     looking.run_once()
@@ -549,6 +887,66 @@ def test_the_setting_needs_a_full_path(storage, tmp_path, monkeypatch):
 def test_folders_of_one_disk_are_known(storage, folder, monkeypatch):
     monkeypatch.undo()
     assert backup.same_disk(folder, storage)
+    # A disk that went since the last look is no reason to stop.
+    assert not backup.same_disk(folder / "yok", storage)
+
+
+def test_a_folder_in_the_program_is_known(tmp_path):
+    assert backup.in_checkout(BACKEND) and backup.in_checkout(BACKEND.parent) and backup.in_checkout(BACKEND / "yok" / "a")
+    assert not backup.in_checkout(BACKEND.parent.parent) and not backup.in_checkout(tmp_path)
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_the_log_says_that_the_copies_lie_in_the_program(storage, folder, copies, fake_clock, monkeypatch, caplog, inside):
+    monkeypatch.setattr(backup, "in_checkout", lambda asked: inside and asked == folder)
+    keeper(storage, folder, fake_clock).run_once()
+    assert len([line for line in said(caplog) if "the folder of the program" in line]) == int(inside)
+
+
+@pytest.mark.parametrize("folder, text", [
+    (PurePosixPath("/Volumes/Yedek Disk"), '"/Volumes/Yedek Disk"'),
+    (PureWindowsPath("D:\\yedek"), '"D:\\yedek"'),
+    (PureWindowsPath("D:\\"), '"D:\\\\"'),
+])
+def test_a_folder_as_the_operator_can_paste_it(folder, text):
+    """Windows takes a backslash before a quote for the letter of a quote, and the root of a disk ends in one."""
+    assert backup.quoted(folder) == text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows flushes no folder")
+def test_the_copy_is_on_the_disk_before_its_name_and_the_name_before_the_old_copy_goes(storage, folder, copies, fake_clock,
+                                                                                       monkeypatch):
+    first = copies.keep(folder, at_once=True).made
+    execute(storage, "INSERT INTO matches(id, home_team, away_team) VALUES('m1','A','B')")
+    execute(storage, "DELETE FROM matches")
+    fake_clock.advance(60)
+    steps, sync, rename, unlink = [], os.fsync, os.replace, Path.unlink
+
+    def fsync(fd):
+        steps.append(("flush", os.fstat(fd).st_ino))
+        sync(fd)
+
+    def give_name(old, new):
+        steps.append(("name", os.stat(old).st_ino))
+        rename(old, new)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", give_name)
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: (steps.append(("remove", self.name)),
+                                                                        unlink(self, missing_ok=missing_ok))[1])
+    made = copies.keep(folder).made
+    file, place, named = made.path.stat().st_ino, folder.stat().st_ino, ("name", made.path.stat().st_ino)
+    assert ("flush", file) in steps[:steps.index(named)]
+    after = steps[steps.index(named):]
+    assert ("flush", place) in after[:after.index(("remove", first.name))]
+
+
+def test_a_second_file_with_another_schema_gets_no_name(storage, folder, copies, monkeypatch):
+    real, asked = backup._schema, []
+    monkeypatch.setattr(backup, "_schema", lambda db: real(db)[len(asked.append(1) or asked) - 1:])
+    with pytest.raises(backup.Refused) as refused:
+        copies.keep(folder, at_once=True)
+    assert refused.value.code == "COPY_DAMAGED" and len(asked) == 2 and names(folder) == []
 
 
 @pytest.mark.parametrize("same", [True, False])
@@ -579,8 +977,11 @@ def test_two_storages_share_a_folder(storage, folder, tmp_path, copies, fake_clo
     copies.keep(folder, at_once=True)
     delete_user(storage, "test.giden")
     fake_clock.advance(60)
+    # The other server is in the middle of a copy.
+    begun = folder / f"{backup._UNFINISHED}{theirs.storage_id}-0a1b2c3d.raw"
+    begun.write_bytes(b"")
     copies.keep(folder)
-    assert len(names(folder)) == 2 and theirs.name in names(folder)
+    assert len(names(folder)) == 3 and {theirs.name, begun.name} < set(names(folder))
 
 
 def test_two_processes_do_not_work_on_the_copies_at_once(storage, folder, copies, fake_clock, caplog):
@@ -634,5 +1035,41 @@ def test_a_pass_that_fails_does_not_end_the_thread(storage, folder, copies, fake
     with caplog.at_level(logging.ERROR):
         looking.run_once()
     assert "could not be looked after" in said(caplog)[0]
+
+
+@pytest.mark.parametrize("broken", ["run_once", "_introduce"])
+def test_nothing_ends_the_thread_but_the_stop(storage, folder, copies, fake_clock, monkeypatch, caplog, broken):
+    """Without the thread no copy follows a deletion until the next start."""
+    session_for(storage, "test.giden")
+    monkeypatch.setattr(backup, "PASS_SECONDS", 0.01)
+    looking = keeper(storage, folder, fake_clock)
+    real, failed = getattr(looking, broken), []
+
+    def once(*args):
+        if not failed:
+            failed.append(True)
+            raise OSError(5, "Input/output error")
+        return real(*args)
+
+    monkeypatch.setattr(looking, broken, once)
+    looking.start()
+    try:
+        wait_for(lambda: failed)
+        fake_clock.advance(backup.RETRY_SECONDS)
+        wait_for(lambda: [name for name in names(folder) if name.startswith("volleystat-")])
+        delete_user(storage, "test.giden")
+        wait_for(lambda: len(names(folder)) == 1 and b"test.giden" not in all_bytes(folder))
+    finally:
+        looking.stop()
+    assert [record for record in caplog.records if record.levelno == logging.ERROR]
+
+
+def test_the_storage_stays_locked_until_the_last_copy_ended(storage, monkeypatch):
+    """The next server would work on the copies beside this one."""
+    held, real = [], backup.Keeper.stop
+    monkeypatch.setattr(backup.Keeper, "stop", lambda self: (held.append(in_use(self._backups.storage)), real(self))[1])
+    with serve(storage, "none", start_worker=True):
+        pass
+    assert held == [True] and not in_use(storage)
 
 

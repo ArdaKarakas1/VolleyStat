@@ -465,7 +465,8 @@ CREATE TABLE IF NOT EXISTS backup_state (
   copied_from TEXT,
   server_version TEXT
 );
--- Every copy the server made and did not remove yet. The rows stay while the disk of the copies is unplugged.
+-- Every file with a copy that the server or the command began and nobody saw go yet. The rows stay while the disk of
+-- the copies is unplugged.
 CREATE TABLE IF NOT EXISTS backup_copies (
   folder TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -473,9 +474,19 @@ CREATE TABLE IF NOT EXISTS backup_copies (
   -- Server clock in seconds since 1970
   copied_at REAL NOT NULL,
   size_bytes INTEGER NOT NULL,
-  -- 0 from just before the file gets its name until just after
+  -- 0 for an unfinished file from before its first byte and for a copy until it has its name for good
   whole INTEGER NOT NULL DEFAULT 0,
+  -- Eight random hex digits for the disk that stood in this folder. Two disks can take turns at one path
+  disk TEXT NOT NULL,
   PRIMARY KEY (folder, name)
+);
+-- What the server that runs now, or ran last, was started with. The operator's commands run in another terminal and
+-- do not see its settings.
+CREATE TABLE IF NOT EXISTS server_run (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  -- NULL when it was started without a folder for the copies
+  backup_folder TEXT,
+  disk_floor INTEGER NOT NULL
 );
 """
 

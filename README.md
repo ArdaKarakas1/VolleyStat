@@ -51,34 +51,64 @@ Sunucu davet kodlarının özetini bir anahtarla hesaplar. Anahtar depolama klas
 
 #### Yedek ve geri yükleme
 
-Sunucu siz bir klasör gösterene kadar veritabanının kopyasını almaz. O bilgisayarın diski bozulursa bütün hesaplar, takımlar ve maçlar kaybolur. Başka bir diskte bir klasör oluşturun ve sunucuyu bu klasörün tam yoluyla başlatın:
+Sunucu siz bir klasör gösterene kadar veritabanının günlük kopyasını almaz. O bilgisayarın diski bozulursa bütün hesaplar, takımlar ve maçlar kaybolur. Başka bir diskte bir klasör oluşturun ve klasörün tam yolunu ayara bir kez yazın. macOS'ta:
 
 ```bash
-VOLLEYSTAT_BACKUP_DIR="/Volumes/Yedek/volleystat" python -m app      # macOS
-$env:VOLLEYSTAT_BACKUP_DIR = "D:\volleystat"; python -m app           # Windows PowerShell
+mkdir "/Volumes/Yedek/volleystat"
+echo 'export VOLLEYSTAT_BACKUP_DIR="/Volumes/Yedek/volleystat"' >> ~/.zprofile
 ```
+
+Windows PowerShell'de:
+
+```powershell
+mkdir "D:\volleystat"
+setx VOLLEYSTAT_BACKUP_DIR "D:\volleystat"
+```
+
+Sonra yeni bir terminal açın ve sunucuyu `python -m app` komutuyla başlatın. Açık duran terminaller yeni ayarı görmez. Sunucu ilk kopyadan sonra klasörün adını günlüğe yazar.
 
 Sunucu her gün bir kopya alır ve son yedi günün birer kopyasını tutar. Sunucu kopya alırken çalışmayı sürdürür. Sunucu klasörü kendisi oluşturmaz, çünkü takılı olmayan bir diskin klasörü de yok görünür. Disk takılı değilse sunucu bunu günlüğe yazar ve disk gelince kopyayı alır.
 
-- **Kopyada olanlar:** Hesaplar, takımlar, logolar, maçlar, ralliler, kararlar ve raporların verisi.
+- **Kopyada olanlar:** Hesaplar, takımlar, logolar, maçlar, ralliler, kararlar ve raporların verisi. Kopya şifreli değildir. Diski eline geçiren kişi bu bilgileri okuyabilir.
 - **Kopyada olmayanlar:** Videolar, davetler ve davet kodlarının anahtarı (`link.key`). Disk bozulursa videolar kaybolur ve kaptanlar davetlerini yeniler.
-- **Silme:** Bir kişi hesabını ya da maçını silince sunucu yeni bir kopya alır ve eski kopyaların hepsini siler. Klasör o anda yoksa sunucu bunu unutmaz ve klasör gelince tamamlar. Kopyayı başka bir yere elle taşırsanız sunucu o dosyayı silemez.
-- **Klasörün yeri:** Buluta eşitlenen bir klasör göstermeyin. Böyle bir klasör kişilerin bilgisini internete gönderir ve silinen dosyaların eski sürümlerini saklayabilir. SSD de silinen baytları bir süre tutabilir.
+- **Silme:** Bir kişi hesabını ya da maçını silince sunucu yeni bir kopya alır ve eski kopyaların hepsini siler. Bu yüzden kopyalar yanlışlıkla silinen bir maçı geri getirmez. Klasör o anda yoksa sunucu bunu unutmaz ve klasör gelince işi tamamlar. Kopyayı başka bir yere elle taşırsanız sunucu o dosyayı silemez.
+- **Klasörün yeri:** Diskin kökü yerine diskte açtığınız bir klasörü gösterin. Buluta eşitlenen bir klasör göstermeyin. Böyle bir klasör kişilerin bilgisini internete gönderir ve silinen dosyaların eski sürümlerini saklayabilir. SSD de silinen baytları bir süre tutabilir.
+- **İki disk:** İki diski sırayla takıyorsanız klasörlere farklı adlar verin, örneğin `volleystat-a` ve `volleystat-b`. Sunucu takılı olmayan diskteki eski kopyaları ancak siz o diski takınca siler.
+
+Sunucunun durumunu ve kopyaları şu komutlar gösterir ve yönetir:
 
 ```bash
-python -m app.admin status                       # sunucu çalışıyor mu, ne eksik, en yeni kopya kaç saatlik
-python -m app.admin backup                       # ayardaki klasöre hemen bir kopya alır
-python -m app.admin backup --to /yol/klasor      # başka bir klasöre kopya alır
-python -m app.admin backup --forget /yol/klasor  # kaybolan bir diskteki kopyaları izlemeyi bırakır
+python -m app.admin status
+python -m app.admin backup
+python -m app.admin backup --to "/yol/klasor"
+python -m app.admin backup --forget "/yol/klasor"
 ```
+
+- `status` sunucunun çalışıp çalışmadığını, eksikleri ve en yeni kopyanın yaşını yazar.
+- `backup` hemen bir kopya alır. Komut önce ayardaki klasörü, ayar o terminalde yoksa sunucunun son açılıştaki klasörünü kullanır.
+- `backup --to` başka bir klasöre kopya alır. Sunucu bu klasöre her gün kopya almaz, ama her silmeden sonra oradaki kopyayı da yeniler.
+- `backup --forget` kaybolan bir diskteki kopyaların kaydını siler. Sunucu o kopyaları artık silemez. Diski bulursanız klasördeki adında `volleystat` geçen bütün dosyaları siz silin.
 
 Sunucunun diski bozulduysa sunucuyu yeni bilgisayara kurun ve ilk açılıştan önce veritabanını geri yükleyin:
 
 ```bash
-python -m app.admin restore --from /yol/klasor/volleystat-<tarih>-<kimlik>-<işaret>.sqlite3
+python -m app.admin restore --from "/yol/klasor/volleystat-<tarih>-<kimlik>-<işaret>.sqlite3"
 ```
 
-Komut veritabanını sunucunun depolama klasörüne yükler: `VOLLEYSTAT_STORAGE` klasörüne, ayar boşsa `backend/storage` klasörüne. Komut önce dosyayı denetler ve içinde veritabanı olan bir klasöre dokunmaz. Komut sonunda neyin eksik olduğunu yazar. Herkes yeniden giriş yapar. Videosu kaybolan maçın rallileri ve raporu kalır. Yalnız veritabanı bozulduysa `volleystat.sqlite3` ile başlayan dosyaları depolama klasöründen başka bir yere taşıyın ve aynı komutu çalıştırın. Sunucu `media` klasöründeki videoları yeniden kullanır.
+En yeni kopyayı seçin. Dosyanın adındaki tarih ve saat UTC'dir. `--from` ile klasörün kendisini verirseniz komut en yeni kopyanın adını yazar ve hiçbir şey yüklemez. Komut yükledikten sonra 0 hesap yazarsa boş bir sunucunun kopyasını seçmiş olabilirsiniz. Klasörde başka bir kimlik taşıyan kopya varsa komut onun adını da yazar.
+
+Komut veritabanını sunucunun depolama klasörüne yükler: `VOLLEYSTAT_STORAGE` klasörüne, ayar boşsa `backend/storage` klasörüne. Komut önce dosyayı denetler ve içinde veritabanı olan bir klasöre dokunmaz. Komut sonunda neyin eksik olduğunu yazar. Herkes yeniden giriş yapar. Videosu kaybolan maçın rallileri ve raporu kalır.
+
+Yalnız veritabanı bozulduysa sunucu açılışta tek satırlık bir hata yazar ve kapanır. `status` komutu da veritabanını okuyamadığını yazar ve ayar o terminalde varsa en yeni kopyanın adını verir. `volleystat.sqlite3` ile başlayan dosyaları depolama klasöründen başka bir yere taşıyın ve `restore` komutunu çalıştırın. Sunucu `media` klasöründeki videoları yeniden kullanır. Yarım kalan yüklemeler dosyaları duruyorsa sürer. Taşıdığınız bozuk dosyaları sonra silin, çünkü sunucu onları silmelerden sonra temizleyemez.
+
+Geri yüklemeyi disk bozulmadan bir kez deneyin. Deneme sunucusuna ayrı bir depolama klasörü verin ve kopya klasörü ayarını boş bırakın. macOS'ta:
+
+```bash
+python -m app.admin --storage "/yol/deneme" restore --from "/yol/klasor/volleystat-<tarih>-<kimlik>-<işaret>.sqlite3"
+VOLLEYSTAT_BACKUP_DIR= VOLLEYSTAT_STORAGE="/yol/deneme" python -m app --port 8001
+```
+
+Denemeden sonra `/yol/deneme` klasörünü silin. Asıl sunucu oradaki bilgileri silmelerden sonra temizleyemez.
 
 #### Disk sınırı ve eski maçlar
 

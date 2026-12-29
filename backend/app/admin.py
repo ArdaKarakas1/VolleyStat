@@ -12,7 +12,8 @@ legacy --delete [--match ID]...
                          delete those matches with their uploads, videos, analyses and bytes
 storage --top [N]        list the N accounts (10 without a number) that keep the most personal video,
                          and what all accounts keep together; it changes nothing
-backup [--to FOLDER]     copy the database into FOLDER, or into the folder of VOLLEYSTAT_BACKUP_DIR
+backup [--to FOLDER]     copy the database into FOLDER, or into the folder of VOLLEYSTAT_BACKUP_DIR, or into the
+                         folder the server was started with
 backup --forget FOLDER   stop looking after the copies in a folder whose disk is gone for good
 restore --from FILE      make the database of an empty storage folder from a copy
 status                   say whether a server runs, what it lacks, which analyses failed, and how old the newest
@@ -28,6 +29,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import accounts, backup, deletion, jobs, media, quotas, storagelock, sweep
@@ -164,16 +166,23 @@ FAILURES_SHOWN = 5
 # server's log says the same in English (backup.Refused.LINES).
 REFUSALS = {
     "NOT_FULL_PATH": "{setting} değişkeni klasörün tam yolunu ister. Değişkenin şimdiki değeri: {folder}",
-    "INSIDE_STORAGE": "{folder} klasörü depolama klasörünün içinde duruyor. Depolama klasörü kaybolursa kopyalar da"
-                      " kaybolur. Başka bir klasör seç.",
+    "INSIDE_STORAGE": "{folder} klasörü depolama klasörünün kendisi ya da onun içinde. Depolama klasörü kaybolursa"
+                      " kopyalar da kaybolur. Başka bir klasör seç.",
     "FOLDER_MISSING": "{folder} klasörü yok. Klasör başka bir diskteyse o diski tak. Yeni bir klasör istiyorsan önce"
                       " klasörü oluştur.",
     "NOT_THE_FOLDER": "Sunucu {folder} klasörüne daha önce kopya yazdı ve klasör şimdi hiçbir kopya göstermiyor. Burası"
                       " takılı olmayan bir diskin boş yeri olabilir, bu yüzden komut klasöre kopya yazmadı. Kopyalar"
-                      " kaybolduysa önce şu komutu çalıştır: python -m app.admin backup --forget \"{folder}\"",
+                      " kaybolduysa önce şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
+    "OTHER_DISK": "Komut {folder} klasöründe bu sunucunun kopyalarını buldu, ama kayıtlı {count} eski dosya orada yok. Bu"
+                  " dosyalar o klasörün yerinde daha önce duran başka bir diskte olabilir. O diski takınca sunucu onları"
+                  " siler. Disk kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
     "OTHER_STORAGE": "{folder} klasöründeki kopyalar {storage} depolama klasörüne ait ve o klasör hâlâ duruyor. Komut bu"
-                     " kopyalara dokunmadı. Başka bir kopya klasörü seç ya da eski depolama klasörünü kaldır.",
-    "NO_SPACE": "{folder} klasörünün diskinde {free} boş yer var. Kopya {needed} yer ister.",
+                     " kopyalara dokunmadı. Bu depolama klasörü için --to ile başka bir kopya klasörü seç. {storage}"
+                     " klasörünü artık kullanmıyorsan o klasörün adını değiştir.",
+    "STAYS": "Komut eski {file} dosyasını silemedi: {reason}. Dosyayı başka bir program açık tutuyor olabilir. Çalışan"
+             " sunucu dosyayı silmeyi yeniden dener.",
+    "NO_SPACE": "{folder} klasörünün diskinde {free} boş yer var. Kopya {needed} yer ister. Diskte yer aç ya da başka bir"
+                " klasör seç.",
     "DAMAGED": "{file} veritabanının kopyası denetimden geçmedi ({reason}). Veritabanı ya da {folder} klasörünün diski"
                " bozuk olabilir. Komut eski kopyalara dokunmadı.",
     "COPY_DAMAGED": "{folder} klasöründeki yeni kopya denetimden geçmedi. Komut yeni kopyayı sildi ve eski kopyalara"
@@ -185,16 +194,22 @@ REFUSALS = {
     "UNUSABLE": "Komut {file} dosyasını kullanamadı: {reason}",
     "NEWER": "{file} dosyasını sunucunun {version} sürümü yazdı. Buradaki sunucu {own} sürümünde. Önce sunucuyu güncelle.",
     "HAS_DATABASE": "{storage} klasöründe {file} dosyası var. Komut var olan bir veritabanının üstüne yazmaz. Boş bir"
-                    " klasör seç ya da bu dosyayı başka bir yere taşı.",
+                    " klasör seç ya da adı volleystat.sqlite3 ile başlayan dosyaları başka bir yere taşı.",
     "IN_USE": "{storage} klasöründe bir sunucu çalışıyor. Önce sunucuyu durdur.",
     "NOT_KNOWN": "Sunucunun {folder} klasöründe kayıtlı bir kopyası yok.",
     "STILL_THERE": "{folder} klasöründe sunucunun kopyaları duruyor. Bu kopyaları istemiyorsan önce dosyaları sil.",
 }
+# Where `status` says it otherwise: it asked only, and it wrote nothing.
+SEEN = {
+    "FOLDER_MISSING": "{folder} klasörü şu anda yok, diski takılı olmayabilir.",
+    "NOT_THE_FOLDER": "{folder} klasörü kayıtlı kopyaların hiçbirini göstermiyor. Sunucu bu klasöre kopya yazmaz. Doğru diski"
+                      " tak. Kopyalar kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
+}
 
 
-def refused_line(problem: backup.Refused) -> str:
+def refused_line(problem: backup.Refused, lines: dict[str, str] = REFUSALS) -> str:
     sizes = {name: _mib(problem.values[name]) for name in ("free", "needed") if name in problem.values}
-    return REFUSALS[problem.code].format(**{**problem.values, **sizes})
+    return lines.get(problem.code, REFUSALS[problem.code]).format(**{**problem.values, **sizes})
 
 
 def _mib(size: int) -> str:
@@ -208,37 +223,60 @@ def _ago(seconds: float) -> str:
     return "az önce"
 
 
+def _settings_of_the_server(db_path: Path) -> tuple[Path | None, int] | None:
+    """The backup folder and the disk floor that the server was started with last, or None when none ran yet. This
+    terminal may lack the settings that the server has."""
+    with connector(db_path)() as db:
+        row = db.execute("SELECT backup_folder, disk_floor FROM server_run WHERE id = 1").fetchone()
+    return None if row is None else (Path(row["backup_folder"]) if row["backup_folder"] else None, row["disk_floor"])
+
+
 def backup_now(db_path: Path, storage: Path, named: str | None) -> int:
     folder = backup.backup_folder(named, storage) if named is not None else backup.configured_folder(storage)
+    if folder is None and named is None:
+        folder = (_settings_of_the_server(db_path) or (None,))[0]
     if folder is None:
         print(f"Komut kopyayı yazacağı klasörü bilmiyor. Klasörü --to ile ya da {backup.SETTING} değişkeniyle ver.",
               file=sys.stderr)
         return 1
     kept = backup.Backups(storage, connector(db_path), VERSION).keep(folder, at_once=True, wait=backup.LOCK_WAIT_SECONDS)
     print(f"Komut veritabanını kopyaladı: {kept.made.path} ({_mib(kept.made.size)})")
-    print("Kopya hesapları, takımları, logoları, maçları ve analiz sonuçlarını içerir.")
-    print("Kopya videoları ve davet kodlarının anahtarını içermez. Sunucunun diski bozulursa videolar kaybolur ve"
+    print("Kopyada hesaplar, takımlar, logolar, maçlar ve analiz sonuçları var.")
+    print("Kopyada videolar, davetler ve davet kodlarının anahtarı yok. Sunucunun diski bozulursa videolar kaybolur ve"
           " kaptanlar davetlerini yeniler.")
     if kept.outdated:
         print(f"Komut silinen bilgileri hâlâ tutan {kept.outdated} eski kopyayı sildi.")
     if backup.same_disk(folder, storage):
         print("Kopya klasörü ile depolama klasörü aynı diskte görünüyor. Bu disk bozulursa ikisi birlikte kaybolur.")
+    if backup.in_checkout(folder):
+        print("Kopya klasörü sunucunun program klasörünün içinde. Program klasörünü silen kişi kopyaları da siler.")
+    if kept.problem is not None:
+        print(refused_line(kept.problem), file=sys.stderr)
+        return 1
     return 0
 
 
 def backup_forget(db_path: Path, storage: Path, named: str) -> int:
     folder = Path(os.path.abspath(named))
     outdated = backup.Backups(storage, connector(db_path), VERSION).forget(folder)
-    print(f"Sunucu {folder} klasöründeki kopyaları artık izlemiyor.")
+    print(f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.")
     if outdated:
-        print(f"Bu kopyalardan {outdated} tanesi silinen bilgileri hâlâ tutuyor. Diski bulursan bu dosyaları elle sil.")
+        print(f"Bu kopyalardan {outdated} tanesi bir silmeden önceye ait. Sunucu onları artık silemez. Diski bulursan"
+              " klasördeki adında volleystat geçen bütün dosyaları sil.")
     return 0
 
 
 def restore(source: Path, storage: Path) -> int:
+    if source.is_dir():
+        newest = backup.newest_copy(source)
+        print(f"{source} bir klasör. --from ile klasördeki kopya dosyasını ver." + (
+            f" Klasördeki en yeni kopya: {newest}" if newest is not None else ""), file=sys.stderr)
+        return 1
     found = backup.restore(source, storage, VERSION)
     print(f"Komut veritabanını {storage} klasörüne geri yükledi.")
     print(f"Veritabanında {found.accounts} hesap, {found.matches} maç ve {found.videos} video kaydı var.")
+    if not found.accounts and found.another is not None:
+        print(f"Bu kopyada hiç hesap yok. Aynı klasörde başka bir depolama klasörünün kopyası da var: {found.another}")
     if found.copied_at is not None:
         print(f"Kopyanın zamanı: {found.copied_at} (UTC). Kişilerin daha sonra ekledikleri kopyada yok. Kişilerin daha"
               " sonra sildikleri kopyada duruyor olabilir.")
@@ -253,57 +291,137 @@ def restore(source: Path, storage: Path) -> int:
     if found.newer is not None:
         print(f"Aynı klasörde daha yeni bir kopya var: {found.newer}. O kopyayı istiyorsan sunucuyu başlatmadan"
               f" {storage / backup.DATABASE} dosyasını sil ve bu komutu o kopyayla yeniden çalıştır.")
+    if found.videos == found.missing_videos and not found.unknown_files:
+        # A folder with videos is the storage of a server and no place of a rehearsal. Nobody may read here that it can go.
+        print(f"Bu bir denemeyse deneme sunucusuna asıl kopya klasörünü verme ve denemeden sonra {storage} klasörünü sil,"
+              " çünkü asıl sunucu bu klasördeki bilgileri silemez.")
     return 0
+
+
+def _point_to_a_copy(storage: Path) -> None:
+    """In the hour the copies are made for, the operator should not have to look for them."""
+    newest = None
+    with suppress(backup.Refused, OSError):
+        folder = backup.configured_folder(storage)
+        newest = backup.newest_copy(folder) if folder is not None else None
+    if newest is not None:
+        print(f"En yeni kopya: {newest}. Veritabanını geri yüklemek için README dosyasındaki Yedek ve geri yükleme bölümünü"
+              " izle.", file=sys.stderr)
 
 
 def status(db_path: Path, storage: Path) -> int:
     """What the operator can not see in the app. It names no person, no team and no video."""
     print(f"Depolama klasörü: {storage}")
     print(f"Sunucu sürümü: {VERSION}")
-    print("Bu klasörde şu anda bir sunucu çalışıyor." if storagelock.in_use(storage)
+    running = storagelock.in_use(storage)
+    print("Bu klasörde şu anda bir sunucu çalışıyor." if running
           else "Bu klasörde şu anda hiçbir sunucu çalışmıyor.")
-    free, floor = quotas.free_bytes(storage), quotas.settings()
-    print(f"Boş disk alanı: {_gib(free)}. " + (
-        f"Sunucu bu alanın {floor // quotas.GIB} GiB kadarını yeni videolara vermez." if free >= floor else
-        f"Alan {floor // quotas.GIB} GiB sınırının altında olduğu için sunucu yeni video kabul etmez."))
+    last = _settings_of_the_server(db_path)
+    _disk_status(storage, last[1] if running and last is not None else None)
     print("Komut ffprobe programını buldu." if media.probe_available() else
           "Komut ffprobe programını bulamadı. Sunucu ffprobe olmadan hiçbir videoyu denetleyemez ve analiz edemez.")
     print(f"Analizör ayarı (VOLLEYSTAT_ANALYZER): {os.environ.get('VOLLEYSTAT_ANALYZER') or 'boş'}. Sunucuyu --analyzer"
           " seçeneğiyle başlattıysan komut o seçimi göremez.")
     with connector(db_path)() as db:
-        waiting, running = (db.execute("SELECT COUNT(*) FROM analysis_jobs WHERE state=?", (state,)).fetchone()[0]
-                            for state in jobs.ACTIVE_STATES)
+        waiting, going = (db.execute("SELECT COUNT(*) FROM analysis_jobs WHERE state=?", (state,)).fetchone()[0]
+                          for state in jobs.ACTIVE_STATES)
         failed = db.execute("SELECT finished_at, failure_code, id FROM analysis_jobs WHERE state=?"
                             " ORDER BY finished_at DESC, rowid DESC LIMIT ?", (jobs.FAILED, FAILURES_SHOWN)).fetchall()
-    print(f"Bekleyen analiz: {waiting}. Süren analiz: {running}.")
+    print(f"Bekleyen analiz: {waiting}. Süren analiz: {going}.")
     print("Son başarısız analizler:" if failed else "Başarısız analiz yok.")
     for row in failed:
         print("  ".join(("", row["finished_at"] or "-", row["failure_code"] or "-", row["id"])))
-    _backup_status(db_path, storage)
+    _backup_status(db_path, storage, running, last)
     return 0
 
 
-def _backup_status(db_path: Path, storage: Path) -> None:
-    try:
-        folder = backup.configured_folder(storage)
-        if folder is None:
-            print(f"{backup.SETTING} değişkeni bu komutun ortamında boş. Sunucu bu değişken olmadan her gün kopya almaz.")
-        else:
-            print(f"Kopya klasörü: {folder}" + ("" if folder.is_dir() else ". Klasör şu anda yok, diski takılı olmayabilir."))
-    except backup.Refused as problem:
-        print(refused_line(problem))
-    mark, copies = backup.Backups(storage, connector(db_path), VERSION).known()
-    if not copies:
-        print("Veritabanının kayıtlı hiçbir kopyası yok. Disk bozulursa bütün hesaplar, takımlar ve maçlar kaybolur.")
+def _disk_status(storage: Path, floor: int | None) -> None:
+    """The free space against the floor of the server that runs. Without one (None), the floor of this terminal has to
+    do, and the line says so."""
+    free = quotas.free_bytes(storage)
+    print(f"Boş disk alanı: {_gib(free)}.", end=" ")
+    if floor is not None:
+        print(f"Sunucu bu alanın {floor // quotas.GIB} GiB kadarını yeni videolara vermez." if free >= floor else
+              f"Alan {floor // quotas.GIB} GiB sınırının altında olduğu için sunucu yeni video kabul etmez.")
         return
-    newest = copies[0]
-    print(f"En yeni kopya: {newest.path} ({_mib(newest.size)}, {_ago(time.time() - newest.at)})")
-    outdated = [copy for copy in copies if copy.mark != mark]
-    print(f"Silinen bilgileri hâlâ tutan kopya: {len(outdated)}")
+    try:
+        floor = quotas.settings()
+    except ValueError:
+        print("VOLLEYSTAT_DISK_FLOOR_GIB değişkeni GiB olarak bir tam sayı ister, bu yüzden sunucu bu terminalde açılmaz."
+              f" Değişkenin şimdiki değeri: {os.environ.get('VOLLEYSTAT_DISK_FLOOR_GIB')}")
+        return
+    print(f"Sunucu bu terminaldeki ayarla bu alanın {floor // quotas.GIB} GiB kadarını yeni videolara vermez."
+          if free >= floor else
+          f"Alan bu terminaldeki {floor // quotas.GIB} GiB sınırının (VOLLEYSTAT_DISK_FLOOR_GIB) altında, bu yüzden sunucu"
+          " bu ayarla yeni video kabul etmez.")
+
+
+def _backup_status(db_path: Path, storage: Path, running: bool, last: tuple[Path | None, int] | None) -> None:
+    """Which folder gets the copies, whether the server can write there, and what the folders hold."""
+    said = set()
+
+    def say(problem: backup.Refused | None) -> None:
+        line = refused_line(problem, {**REFUSALS, **SEEN}) if problem is not None else None
+        if line is not None and line not in said:
+            said.add(line)
+            print(line)
+
+    copies_of_it = backup.Backups(storage, connector(db_path), VERSION)
+    folder = None
+    if running and last is not None:
+        folder = last[0]
+        print(f"Çalışan sunucunun kopya klasörü: {folder}" if folder is not None else
+              f"Çalışan sunucu {backup.SETTING} değişkeni olmadan açıldı ve günlük kopya almıyor.")
+    else:
+        try:
+            folder = backup.configured_folder(storage)
+            print(f"Kopya klasörü: {folder}" if folder is not None else
+                  f"Bu terminalde {backup.SETTING} değişkeni boş. Sunucu bu değişken olmadan günlük kopya almaz." + (
+                      f" Sunucu son açılışta {last[0]} klasörünü kullandı." if last is not None and last[0] else ""))
+        except backup.Refused as problem:
+            say(problem)
+    if folder is not None:
+        say(copies_of_it.obstacle(folder))
+    mark, known = copies_of_it.known()
+    _newest_status([copy for copy in known if copy.whole])
+    outdated = [copy for copy in known if copy.mark != mark]
+    if known:
+        print(f"Silinen bilgileri hâlâ tutan kopya: {len(outdated)}")
+    full = True
     for path in dict.fromkeys(copy.folder for copy in outdated):
         print(f"  {path}: {sum(copy.folder == path for copy in outdated)}")
+        problem = copies_of_it.obstacle(path)
+        say(problem)
+        full = full and problem is not None and problem.code == "NO_SPACE"
     if outdated:
-        print("Sunucu çalışırken ve bu klasörler yerindeyken yeni bir kopya alır ve eskilerini siler.")
+        print("Sen diskte yer açınca çalışan sunucu yeni bir kopya alır ve eski kopyaları siler." if full else
+              "Sunucu çalışırken bu klasörlere ulaşınca yeni bir kopya alır ve eski kopyaları siler.")
+    for path in dict.fromkeys(copy.folder for copy in known if not copy.whole and copy.mark == mark):
+        print(f"Bir kopya {path} klasöründe henüz tamamlanmadı. Kopya yarım kaldıysa çalışan sunucu klasöre ulaşınca yarım"
+              " dosyayı siler.")
+
+
+def _newest_status(copies: list[backup.Copy]) -> None:
+    """The newest copy, and whether it can be seen. The table alone would name a copy whose disk died."""
+    if not copies:
+        print("Sunucu bu veritabanının hiçbir kopyasını kaydetmemiş. Kopya yoksa ve disk bozulursa bütün hesaplar, takımlar"
+              " ve maçlar kaybolur.")
+        return
+    now = time.time()
+    dated = [copy for copy in copies if not backup.from_the_future(copy, now)]
+    if not dated:
+        print(f"Kayıtlı bütün kopyalar gelecekteki bir tarihi taşıyor: {copies[0].path}. Bilgisayarın saati ya kopya"
+              " alınırken yanlıştı ya da şimdi yanlış.")
+        return
+    seen = next((copy for copy in dated if copy.path.is_file()), None)
+    if seen != dated[0]:
+        print(f"Kayıtlı en yeni kopya: {_described(dated[0], now)}. Komut bu dosyayı şu anda bulamadı.")
+    if seen is not None:
+        print(f"En yeni kopya: {_described(seen, now)}")
+
+
+def _described(copy: backup.Copy, now: float) -> str:
+    return f"{copy.path} ({_mib(copy.size)}, {_ago(now - copy.at)})"
 
 
 def _count(text: str) -> int:
@@ -313,6 +431,10 @@ def _count(text: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        # Output that Windows writes into a file can lack the letters of a line. The line loses them, and the command
+        # does not end between two lines.
+        sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="python -m app.admin", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--storage", type=Path, default=None, help="Storage folder of the server")
@@ -348,6 +470,12 @@ def main(argv: list[str] | None = None) -> int:
             legacy.error("--assign needs --match ID for each match, or --all on a server with one account")
         if args.all and args.match:
             legacy.error("--all can not be used with --match")
+    if args.command == "backup":
+        # What a variable gives that this terminal does not have. An empty path means the folder of the terminal, and
+        # that is the checkout.
+        if args.forget is not None and not args.forget.strip():
+            copy.error("--forget needs a folder")
+        args.to = args.to if args.to is not None and args.to.strip() else None
     storage = (args.storage or default_storage()).resolve()
     if args.command == "storage":
         # A mistyped folder must not become an empty server that says nobody keeps a video.
@@ -365,6 +493,7 @@ def main(argv: list[str] | None = None) -> int:
             db_path = storage / backup.DATABASE
             if not db_path.is_file():
                 print(f"{storage} klasöründe VolleyStat veritabanı yok.", file=sys.stderr)
+                _point_to_a_copy(storage)
                 return 1
             migrate(db_path)
             if args.command == "status":
@@ -374,8 +503,16 @@ def main(argv: list[str] | None = None) -> int:
             return backup_now(db_path, storage, args.to)
         except backup.Refused as problem:
             print(refused_line(problem), file=sys.stderr)
+            if problem.code == "DAMAGED":
+                _point_to_a_copy(storage)
+        except OSError as error:
+            print(f"Komut {storage} klasörünü kullanamadı: {error.strerror or error}", file=sys.stderr)
         except sqlite3.Error as error:
-            print(f"Komut {storage} klasöründeki veritabanını okuyamadı: {error}", file=sys.stderr)
+            print(f"Komut {storage} klasöründeki veritabanını okuyamadı: {error}" if args.command != "restore" else
+                  f"Komut {storage} klasörünü kullanamadı: {error}", file=sys.stderr)
+            # SQLite calls only a damaged file a DatabaseError. A locked one, for instance, has a class of its own.
+            if args.command != "restore" and type(error) is sqlite3.DatabaseError:
+                _point_to_a_copy(storage)
         return 1
     storage.mkdir(parents=True, exist_ok=True, mode=0o700)
     db_path = storage / "volleystat.sqlite3"

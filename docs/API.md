@@ -128,7 +128,7 @@ Sunucu aldığı veriyi bir silme çağrısı gelene kadar saklar. Sunucu iki t�
 
 Operatör veritabanının kopyalarını açtıysa sunucu her silmeden sonra kopyaları da yeniler (ADR-0125):
 
-- Sunucu silmeden sonra 15 saniye içinde yeni bir kopya almaya başlar ve yeni kopya tamamlanınca silmeden önceki kopyaların hepsini siler. Silme isteğinin yanıtı kopyayı beklemez.
+- Sunucu silmeden sonra 15 saniye içinde yeni bir kopya almaya başlar ve yeni kopya tamamlanınca silmeden önceki kopyaların hepsini siler. Silme isteği yeni kopyayı beklemez. O anda bir kopya sürüyorsa yanıt en çok yaklaşık 3 saniye gecikir. Bir kopya başarısız olduysa sunucu 10 dakika sonra yeniden dener.
 - Kopya klasörü yerinde yoksa sunucu bunu günlüğe yazar, eski kopyaları veritabanında kayıtlı tutar ve klasör geri gelince işi tamamlar. Bu kayıt sunucu yeniden başlayınca da durur.
 - Kopya oturumları, telefon anahtarlarını, tek kullanımlık kodları, davetleri, katılma denemelerini ve videoları içermez.
 - Sunucu bir kopyayı işletim sisteminin silme çağrısıyla siler. SSD silinen baytları bir süre tutabilir ve bulut hizmeti eşitlediği klasörün eski sürümlerini saklayabilir. Sunucu ikisini de denetleyemez.

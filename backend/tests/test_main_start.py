@@ -3,6 +3,7 @@ news at a stop, and what health says of links."""
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import types
@@ -17,7 +18,7 @@ from app import __main__ as command
 from app import backup, links, media
 from app.jointypes import JoinSettings
 from app.main import create_app
-from tests.helpers import OWNER, create_team, serve, session_for, sign_in, wait_for
+from tests.helpers import OWNER, create_team, rows, serve, session_for, sign_in, wait_for
 from tests.test_join_routes import Club
 
 BACKEND = Path(__file__).parent.parent
@@ -132,7 +133,7 @@ def test_a_start_without_ffprobe_or_a_backup_folder_says_so_once(monkeypatch, st
     run = started.start()
     assert run.app is not None
     said = [record.getMessage() for record in caplog.records]
-    assert len(said) == 2 and "ffprobe" in said[0] and backup.SETTING in said[1], said
+    assert len(said) == 2 and "ffprobe" in said[0] and backup.SETTING in said[1] and "no daily copies" in said[1], said
     assert all("\n" not in line for line in said)
 
 
@@ -231,6 +232,37 @@ def test_a_backup_folder_that_can_not_be_right_ends_the_start(monkeypatch, start
     monkeypatch.setenv(backup.SETTING, named)
     assert named in refused_start(started, capsys)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_damaged_database_ends_the_start_with_one_line(started, capsys):
+    started.storage.mkdir()
+    (started.storage / "volleystat.sqlite3").write_bytes(b"x" * 5000)
+    said = refused_start(started, capsys)
+    assert said.count("\n") == 1 and "file is not a database" in said and "README" in said
+
+
+def test_another_error_of_the_database_keeps_its_traceback(monkeypatch, started):
+    """A wrong statement is a bug of the program and no damage, and its line has to say where it stands."""
+    def broken(*_args, **_kwargs):
+        raise sqlite3.OperationalError("no such column: x")
+
+    monkeypatch.setattr(command, "create_app", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        started.start()
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_start_writes_down_what_the_commands_can_not_see(monkeypatch, tmp_path, named):
+    storage, folder = tmp_path / "storage", tmp_path / "kopyalar"
+    monkeypatch.setenv(backup.SETTING, str(folder) if named else "")
+    monkeypatch.setenv("VOLLEYSTAT_DISK_FLOOR_GIB", "3")
+    with serve(storage, "none", start_worker=True):
+        assert rows(storage, "SELECT backup_folder, disk_floor FROM server_run") == [
+            {"backup_folder": str(folder) if named else None, "disk_floor": 3 * 1024 ** 3}]
+    # The next start may go without the folder.
+    monkeypatch.delenv(backup.SETTING)
+    with serve(storage, "none", start_worker=True):
+        assert rows(storage, "SELECT backup_folder FROM server_run") == [{"backup_folder": None}]
 
 
 def key_warnings(caplog, key) -> list[str]:

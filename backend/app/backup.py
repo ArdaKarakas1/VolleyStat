@@ -8,34 +8,43 @@ The app promises that the server deletes what a person deletes. A copy from befo
 the copies follow every deletion:
 
 1. A deletion commits its rows and a new random mark in one transaction (db.DELETIONS), and the route empties the
-   write-ahead log and answers. Nobody waits for the copies.
+   write-ahead log and answers. It does not wait for the new copy. One that reads the database at that moment holds the
+   answer up for about three seconds at most, because the log can not be emptied before it is done.
 2. Within PASS_SECONDS the thread below finds copies with another mark in its table. The name of a copy carries the
    mark that the database had when the copy was made, so a copy with another mark is from before a deletion.
-3. It copies the database with sqlite3's backup into a file of its own in the folder. One read transaction gives one
-   moment of the database, no write waits for it, and the writer lock stays free.
+3. It makes an empty file of its own in the folder, writes it down in its table, and copies the database into it with
+   sqlite3's backup. One read transaction gives one moment of the database, no write waits for it, and the writer lock
+   stays free.
 4. It checks that file, deletes the rows of STRIPPED in it, and lets SQLite write the rest into a second file.
    secure_delete overwrites a deleted row, but the parts of a page that a row left when SQLite moved it to another
    page can keep its text. The second file holds only live rows.
-5. It checks the second file, flushes it to the disk, writes the copy down in its table, gives the file its name, and
-   flushes the folder.
-6. Only then it removes every copy with another mark: first the file, then its row.
+5. It checks the second file, flushes it to the disk, writes the copy down in its table, gives the file its name,
+   removes the first file, and flushes the folder. The row of the first file goes last.
+6. Only then it removes every copy with another mark: first the files, then their rows. When the disk has no room for a
+   fresh copy beside several old ones, all of them but the newest go before 3, so one whole copy is there at any moment.
 
 What a crash leaves at each step: before 1 commits, nothing happened. After 1 the new mark is in the file, and the
-next start goes on at 2. In 3 and 4 it leaves files without the name of a copy, which the next pass removes. In 5 it
-leaves a row without a file or a whole file, and the next pass sets the table right by the names in the folder. In 6 it
-leaves some old copies, and their rows still say so.
+next start goes on at 2. In 3 and 4 it leaves files without the name of a copy, and in 5 perhaps a whole copy beside
+them. The table names the folder since before the first byte, so the next pass visits it, also when no setting names
+it, removes the unfinished files, and sets the table right by the names it finds. In 6 it leaves some old copies, and
+their rows still say so.
 
 An unplugged disk is a folder that is not there. The table remembers its copies, so the server knows, also after a
 restart, that copies from before a deletion exist. It says so once, looks for the folder at every pass, and goes on at
 2 when the folder is back. The server never makes the folder: a missing folder on /Volumes/X or D:\\ means a missing
 disk far more often than a new folder, and a folder made there by mistake would lie on the disk of the system. Some
-systems leave an empty folder where the disk was. So a folder where the server made copies, and that shows none of
-them, counts as another folder, and the server writes nothing there until the disk is back or the operator says
+systems leave an empty folder where the disk was. So a folder where the server made copies, and that shows none at all,
+counts as another folder, and the server writes nothing there until the disk is back or the operator says
 `backup --forget`.
+
+Two disks can take turns at one path. Each row carries a random name for the disk that stood in the folder. A row whose
+file is gone from the disk that is there goes with it. A row of the other disk stays until that disk is back.
 """
 from __future__ import annotations
 
+import errno
 import logging
+import ntpath
 import os
 import re
 import secrets
@@ -44,8 +53,9 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from urllib.parse import quote
@@ -63,8 +73,9 @@ NO_DELETION = "0" * 16
 # What a copy never holds. Sessions, phones and one-time codes would let somebody in again who signed out or whose
 # password changed since. Attempts to join and links belong to an hour or a week that is over when a copy is needed,
 # and the key of the links' codes is in no copy anyway. The sweep deletes the rows of joining every day, and without
-# them no copy has to follow that. The table of the copies speaks of the folders of one server.
-STRIPPED = ("join_attempts", "share_links", "link_signups", "sessions", "login_devices", "operator_codes", "backup_copies")
+# them no copy has to follow that. The last two speak of the folders and the settings of one server.
+STRIPPED = ("join_attempts", "share_links", "link_signups", "sessions", "login_devices", "operator_codes", "backup_copies",
+            "server_run")
 
 # One copy for each of the last seven days that have one. A team plays every week, so a mistake that nobody notices
 # before the next match still has a copy from before it.
@@ -86,6 +97,8 @@ STEP_PAGES = 1024
 STEP_INSTRUCTIONS = 100_000
 # Room the folder needs beside twice the database.
 SPARE_BYTES = 16 * 1024 * 1024
+# A copy dated later than this from now was made with a wrong clock. Two computers rarely agree to the second.
+CLOCK_SLACK_SECONDS = 300.0
 
 _NAME = re.compile(r"volleystat-(\d{8}T\d{6}Z)-([0-9a-f]{8})-([0-9a-f]{16})\.sqlite3")
 _STAMP = "%Y%m%dT%H%M%SZ"
@@ -105,10 +118,17 @@ class Refused(Exception):
         "FOLDER_MISSING": "The backup folder {folder} is not there. Plug its disk in, or make the folder if it is new.",
         "NOT_THE_FOLDER": "The server made copies in the backup folder {folder}, and it shows none of them now, so it"
                           " may be the empty place of an unplugged disk. The server writes nothing there. If the"
-                          " copies are gone for good, run: python -m app.admin backup --forget \"{folder}\"",
+                          " copies are gone for good, run: python -m app.admin backup --forget {quoted}",
+        "OTHER_DISK": "The backup folder {folder} shows copies of this server, but {count} copies that the server made"
+                      " there are not among them. They may lie on another disk that stood there before, and the server"
+                      " removes them when that disk is back. If it is gone for good, run: python -m app.admin backup"
+                      " --forget {quoted}",
         "OTHER_STORAGE": "The copies in the backup folder {folder} belong to the storage folder {storage}, which still"
-                         " exists. The server leaves them alone. Name another backup folder, or remove that storage.",
-        "NO_SPACE": "The backup folder {folder} has {free} bytes free and a copy needs {needed}.",
+                         " exists. The server leaves them alone. Name another backup folder for this storage. If"
+                         " {storage} is no longer in use, rename that folder.",
+        "STAYS": "The server could not remove the old file {file} from the backup folder ({reason}). It tries again.",
+        "NO_SPACE": "The backup folder {folder} has {free} bytes free and a copy needs {needed}. Make room there, or name"
+                    " another folder.",
         "DAMAGED": "A copy of the database {file} failed its check ({reason}). The database or the disk of the backup"
                    " folder {folder} may be damaged. The server keeps the older copies.",
         "COPY_DAMAGED": "The new copy in {folder} failed its check. The server removed it and keeps the older ones.",
@@ -131,6 +151,18 @@ class Refused(Exception):
     def __str__(self) -> str:
         return self.LINES[self.code].format(**self.values)
 
+    @classmethod
+    def forgettable(cls, code: str, folder: Path, **values) -> Refused:
+        """A reason whose line names the command that forgets the copies in the folder."""
+        return cls(code, folder=folder, quoted=quoted(folder), **values)
+
+
+def quoted(folder: Path) -> str:
+    """The folder as an argument of a command line. The backslash at the end of D:\\ would make a letter of the quote
+    after it, so Windows wants it twice."""
+    text = str(folder)
+    return f'"{text}{chr(92) if text.endswith(chr(92)) else ""}"'
+
 
 class Stopped(Exception):
     """The server stops while it makes a copy."""
@@ -138,13 +170,16 @@ class Stopped(Exception):
 
 @dataclass(frozen=True)
 class Copy:
-    """One finished copy, by its name and its size."""
+    """One copy, by its name and its size. Without `whole` it is a file on the way to a copy, or was one when a process
+    died."""
     folder: Path
     name: str
     at: float
     storage_id: str
     mark: str
     size: int
+    whole: bool = True
+    disk: str = ""
 
     @property
     def path(self) -> Path:
@@ -153,10 +188,11 @@ class Copy:
 
 @dataclass(frozen=True)
 class Kept:
-    """What one look at a folder did: the copy it made, if any, and how many it removed because they were from before
-    a deletion."""
+    """What one look at a folder did: the copy it made, if any, how many it removed because they were from before a
+    deletion, and what it could not remove."""
     made: Copy | None
     outdated: int
+    problem: Refused | None = None
 
 
 # --- the folder ---------------------------------------------------------------------------------------------
@@ -191,7 +227,38 @@ def configured_folder(storage: Path) -> Path | None:
 
 def same_disk(folder: Path, storage: Path) -> bool:
     """Whether both folders seem to lie on one disk. Two partitions of one disk look like two disks here."""
-    return folder.stat().st_dev == storage.stat().st_dev
+    try:
+        return folder.stat().st_dev == storage.stat().st_dev
+    except OSError:
+        # The disk went a moment ago, so it is another one.
+        return False
+
+
+def in_checkout(folder: Path) -> bool:
+    """Whether the folder lies in the folder of the program. Whoever deletes the project takes the copies along, and
+    the storage folder lies there as well when no setting names one."""
+    return _real(Path(__file__)).parents[2] in (_real(folder), *_real(folder).parents)
+
+
+def same_folder(one: Path, other: Path) -> bool:
+    """Whether two paths name one folder: through a link, or in letters that the system takes for the same ones."""
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        # One of them is not there, so only their letters can tell.
+        return _spelling(str(one)) == _spelling(str(other))
+
+
+def _spelling(path: str, platform: str = sys.platform) -> str:
+    """What two spellings of one path have in common. Windows and macOS take D:\\Yedek and d:\\yedek for one folder, and
+    macOS also takes an ş in one letter and an s with a cedilla after it for the same."""
+    if platform == "win32":
+        return ntpath.normcase(path)
+    return unicodedata.normalize("NFC", path).casefold() if platform == "darwin" else path
+
+
+def from_the_future(copy: Copy, now: float) -> bool:
+    return copy.at > now + CLOCK_SLACK_SECONDS
 
 
 def _copies_in(folder: Path, storage_id: str | None = None) -> list[Copy]:
@@ -231,20 +298,30 @@ def _flush(path: Path) -> None:
 
 
 def _flush_folder(folder: Path) -> None:
-    """Wait until a new name is on the disk. Windows opens no folder and needs no flush of one."""
-    with suppress(OSError):
-        fd = os.open(folder, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    """Wait until new and removed names are on the disk. Raises OSError when the disk is gone. Windows opens no folder
+    and needs no flush of one."""
+    if sys.platform == "win32":
+        return
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as error:
+        # Some network folders know no such flush.
+        if error.errno in (errno.EIO, errno.ENXIO, errno.ENODEV):
+            raise
+    finally:
+        os.close(fd)
 
 
-def _remove(path: Path) -> None:
-    """Remove a file on the way to a copy, with what SQLite put beside it."""
+def _remove(path: Path) -> bool:
+    """Remove a file on the way to a copy, with what SQLite put beside it. Returns whether nothing of it stays."""
+    clear = True
     for suffix in _SIDECARS:
-        with suppress(OSError):
+        try:
             path.with_name(path.name + suffix).unlink(missing_ok=True)
+        except OSError:
+            clear = False
+    return clear
 
 
 # --- the database -------------------------------------------------------------------------------------------
@@ -301,15 +378,16 @@ class Backups:
         self._made: dict[Path, float] = {}
 
     def known(self) -> tuple[str, list[Copy]]:
-        """The mark of the last deletion, and every copy that the table remembers, newest first."""
+        """The mark of the last deletion, and every file that the table remembers, the newest copy first."""
         with self._connect() as db:
             storage_id, mark = _state(db)
             rows = db.execute("SELECT * FROM backup_copies ORDER BY name DESC").fetchall()
         return mark, [Copy(Path(row["folder"]), row["name"], row["copied_at"], storage_id, row["deletion_mark"],
-                           row["size_bytes"]) for row in rows]
+                           row["size_bytes"], bool(row["whole"]), row["disk"]) for row in rows]
 
     def due(self, folder: Path, copies: list[Copy]) -> bool:
         """Whether the folder waits for its daily copy."""
+        copies = [copy for copy in copies if copy.whole]
         if not copies:
             return True
         age = self._clock.time() - max(copy.at for copy in copies)
@@ -330,48 +408,96 @@ class Backups:
             try:
                 if not folder.is_dir():
                     raise Refused("FOLDER_MISSING", folder=folder)
+                self._one_spelling(folder)
                 return self._keep(folder, daily, at_once)
             except (OSError, sqlite3.Error) as error:
                 if self._stopping.is_set():
                     raise Stopped from None
                 # SQLite tells a damaged file (DatabaseError itself) from a disk that is full or gone.
                 code = "DAMAGED" if type(error) is sqlite3.DatabaseError else "FAILED"
-                raise Refused(code, folder=folder, file=self._file,
-                              reason=getattr(error, "strerror", None) or error) from error
+                raise Refused(code, folder=folder, file=self._file, reason=_reason(error)) from error
 
     def _keep(self, folder: Path, daily: bool, at_once: bool) -> Kept:
         storage_id = self._storage_id()
-        copies = self._look(folder, storage_id)
+        problems: list[Refused] = []
+        copies, disk = self._look(folder, storage_id, problems)
         mark = self.known()[0]
         outdated = [copy for copy in copies if copy.mark != mark]
         current = [copy for copy in copies if copy.mark == mark]
         owed = at_once or bool(outdated and not current) or (daily and self.due(folder, copies))
         if owed or outdated:
             self._refuse_copies_of_another(folder, copies)
-        made = None
+        made, removed = None, 0
+        if current:
+            # A whole copy from after the last deletion is there, so the older ones wait for no other.
+            removed = self._drop(folder, outdated, problems)
+            copies, outdated = current, []
         if owed:
-            made = self._make(folder, storage_id)
+            try:
+                made = self._make(folder, storage_id, disk)
+            except Refused as problem:
+                # All of the older ones go in the end. When that makes the room, all but the newest go now, and one
+                # whole copy stays until the fresh one has its name.
+                spare = outdated[1:]
+                if problem.code != "NO_SPACE" or problem.values["free"] + _size(spare) < problem.values["needed"]:
+                    raise
+                removed += self._drop(folder, spare, problems)
+                copies = [copy for copy in copies if copy not in spare]
+                made = self._make(folder, storage_id, disk)
             self._made[folder] = self._clock.monotonic()
             # A deletion during the copy is not in it. The mark of the copy says so, and the next pass goes on.
             outdated = [copy for copy in copies if copy.mark != made.mark]
             current = [made, *(copy for copy in copies if copy.mark == made.mark and copy.name != made.name)]
-        self._drop(folder, outdated)
-        self._drop(folder, self._thin(current, made))
-        return Kept(made, len(outdated))
+        removed += self._drop(folder, outdated, problems)
+        self._drop(folder, self._thin(current, made), problems)
+        mark, known = self.known()
+        away = self._on_another_disk(folder, [copy for copy in known if copy.folder == folder and copy.disk != disk], mark)
+        return Kept(made, removed, problems[0] if problems else away)
+
+    def obstacle(self, folder: Path) -> Refused | None:
+        """What would keep the server from a copy in the folder now, or None. It only looks."""
+        try:
+            if not folder.is_dir():
+                return Refused("FOLDER_MISSING", folder=folder)
+            with self._connect() as db:
+                storage_id, mark = _state(db)
+            if storage_id is None:
+                rows, found, seen = {}, {}, set()
+            else:
+                rows, found, _unfinished, seen = self._files(folder, storage_id)
+            outdated = [copy for copy in found.values() if copy.mark != mark]
+            # As in _keep: one whole copy stays.
+            spare = outdated if len(outdated) < len(found) else outdated[1:]
+            needed, free = self._room(folder)
+            if free + _size(spare) < needed:
+                return Refused("NO_SPACE", folder=folder, free=free, needed=needed)
+            return self._on_another_disk(folder, [copy for copy in rows.values() if copy.disk not in seen], mark)
+        except Refused as problem:
+            return problem
+        except OSError as error:
+            return Refused("FAILED", folder=folder, reason=_reason(error))
+
+    @staticmethod
+    def _on_another_disk(folder: Path, rows: list[Copy], mark: str) -> Refused | None:
+        """The reason for files that have to go and lie on a disk which stood in this folder before."""
+        count = sum(copy.mark != mark or not copy.whole for copy in rows)
+        return Refused.forgettable("OTHER_DISK", folder, count=count) if count else None
 
     def forget(self, folder: Path) -> int:
-        """Forget the copies of a folder that is gone for good, and return how many of them were from before a
-        deletion. Raises Refused while the folder still shows them, because then they can be removed."""
+        """Forget the copies that the folder no longer shows, because they are gone for good, and return how many of
+        them were from before a deletion. Raises Refused while it shows them all, because then they can be removed."""
         with self._alone(LOCK_WAIT_SECONDS):
+            self._one_spelling(folder)
             mark, copies = self.known()
             copies = [copy for copy in copies if copy.folder == folder]
             if not copies:
                 raise Refused("NOT_KNOWN", folder=folder)
-            if any(copy.path.is_file() for copy in copies):
+            gone = [copy for copy in copies if not copy.path.is_file()]
+            if not gone:
                 raise Refused("STILL_THERE", folder=folder)
             with self._connect(write=True) as db:
-                db.execute("DELETE FROM backup_copies WHERE folder=?", (str(folder),))
-        return sum(copy.mark != mark for copy in copies)
+                self._forget(db, folder, [copy.name for copy in gone])
+        return sum(copy.mark != mark for copy in gone)
 
     @contextmanager
     def _alone(self, wait: float):
@@ -400,32 +526,60 @@ class Backups:
                 storage_id = _state(db)[0]
         return storage_id
 
-    def _look(self, folder: Path, storage_id: str) -> list[Copy]:
-        """The copies of this storage in the folder, with the table set right by them. The files on the way to a copy
-        go: this process holds the lock, so whoever made them is gone."""
-        found = {copy.name: copy for copy in _copies_in(folder, storage_id)}
+    def _one_spelling(self, folder: Path) -> None:
+        """Write every row of this folder under the path that names it now. One folder under two paths would look like
+        two: a copy made through one of them would be missing in the other."""
         with self._connect() as db:
-            rows = {row["name"]: bool(row["whole"]) for row in db.execute(
-                "SELECT name, whole FROM backup_copies WHERE folder=?", (str(folder),))}
-        whole = {name for name, done in rows.items() if done}
-        if whole and not whole & found.keys():
-            raise Refused("NOT_THE_FOLDER", folder=folder)
-        for path in folder.glob(f"{_UNFINISHED}{storage_id}-*"):
-            _remove(path)
-        if whole != found.keys() or whole != rows.keys():
+            known = [row["folder"] for row in db.execute("SELECT DISTINCT folder FROM backup_copies WHERE folder<>?",
+                                                         (str(folder),))]
+        others = [other for other in known if same_folder(Path(other), folder)]
+        if others:
             with self._connect(write=True) as db:
-                db.executemany("DELETE FROM backup_copies WHERE folder=? AND name=?",
-                               [(str(folder), name) for name in rows.keys() - found.keys()])
-                for name in found.keys() - whole:
-                    self._write_down(db, found[name], whole=True)
-        return list(found.values())
+                db.executemany("UPDATE OR REPLACE backup_copies SET folder=? WHERE folder=?",
+                               [(str(folder), other) for other in others])
+
+    def _files(self, folder: Path, storage_id: str) -> tuple[dict[str, Copy], dict[str, Copy], dict[str, Path], set[str]]:
+        """What the table knows of the folder and what the folder shows, by name: the rows, the copies of this storage,
+        its unfinished files, and the disks of the rows whose files are there. Raises Refused when the table knows
+        files and the folder shows nothing of this storage."""
+        known = self.known()[1]
+        paths = {path for path in dict.fromkeys(copy.folder for copy in known) if same_folder(path, folder)}
+        rows = {copy.name: copy for copy in known if copy.folder in paths}
+        found = {copy.name: copy for copy in _copies_in(folder, storage_id)}
+        unfinished = {path.name: path for path in folder.glob(f"{_UNFINISHED}{storage_id}-*")}
+        if rows and not found and not unfinished:
+            raise Refused.forgettable("NOT_THE_FOLDER", folder)
+        return rows, found, unfinished, {row.disk for name, row in rows.items() if name in found or name in unfinished}
+
+    def _look(self, folder: Path, storage_id: str, problems: list[Refused]) -> tuple[list[Copy], str]:
+        """The copies of this storage in the folder, newest first, with the table set right by them, and the name of
+        the disk they lie on. The files on the way to a copy go: this process holds the lock, so whoever made them is
+        gone."""
+        rows, found, unfinished, seen = self._files(folder, storage_id)
+        # Copies that the table does not know, beside none that it knows, came with another disk or from before a
+        # restore.
+        disk = min(seen, default="") or secrets.token_hex(4)
+        gone = {name for name, row in rows.items() if row.disk in seen and name not in found and name not in unfinished}
+        gone |= self._unlink(folder, unfinished.values(), problems)
+        new = [replace(copy, disk=disk) for name, copy in found.items()
+               if name not in rows or not rows[name].whole or rows[name].disk != disk]
+        if new or gone & rows.keys():
+            with self._connect(write=True) as db:
+                self._forget(db, folder, gone)
+                for copy in new:
+                    self._write_down(db, copy)
+        return list(found.values()), disk
 
     @staticmethod
-    def _write_down(db, copy: Copy, whole: bool) -> None:
-        db.execute("INSERT INTO backup_copies(folder, name, deletion_mark, copied_at, size_bytes, whole)"
-                   " VALUES(?,?,?,?,?,?) ON CONFLICT(folder, name) DO UPDATE SET whole = excluded.whole,"
-                   " size_bytes = excluded.size_bytes",
-                   (str(copy.folder), copy.name, copy.mark, copy.at, copy.size, int(whole)))
+    def _write_down(db, copy: Copy) -> None:
+        db.execute("INSERT INTO backup_copies(folder, name, deletion_mark, copied_at, size_bytes, whole, disk)"
+                   " VALUES(?,?,?,?,?,?,?) ON CONFLICT(folder, name) DO UPDATE SET whole = excluded.whole,"
+                   " size_bytes = excluded.size_bytes, disk = excluded.disk",
+                   (str(copy.folder), copy.name, copy.mark, copy.at, copy.size, int(copy.whole), copy.disk))
+
+    @staticmethod
+    def _forget(db, folder: Path, names) -> None:
+        db.executemany("DELETE FROM backup_copies WHERE folder=? AND name=?", [(str(folder), name) for name in names])
 
     def _refuse_copies_of_another(self, folder: Path, copies: list[Copy]) -> None:
         """Stop before this storage replaces the copies of the storage it was restored from. A restore keeps the name
@@ -445,11 +599,33 @@ class Backups:
             if theirs == copies[0].storage_id:
                 raise Refused("OTHER_STORAGE", folder=folder, storage=origin)
 
-    def _drop(self, folder: Path, copies: list[Copy]) -> None:
-        for copy in copies:
-            copy.path.unlink(missing_ok=True)
+    @staticmethod
+    def _unlink(folder: Path, paths, problems: list[Refused]) -> set[str]:
+        """Remove the files and return the names of those that are gone for good. One that can not be removed holds
+        no other up."""
+        gone = set()
+        for path in paths:
+            try:
+                path.unlink()
+                gone.add(path.name)
+            except FileNotFoundError:
+                # It was there a moment ago, so perhaps its disk went. Its row stays, and the next look decides.
+                continue
+            except OSError as error:
+                problems.append(Refused("STAYS", file=path, reason=_reason(error)))
+        if gone:
+            # A power cut can bring back a file whose removal is not on the disk yet. Its row goes after that, because
+            # without it nobody would look into a folder that no setting names.
+            _flush_folder(folder)
+        return gone
+
+    def _drop(self, folder: Path, copies: list[Copy], problems: list[Refused]) -> int:
+        """Remove the copies, then their rows. Returns how many went."""
+        gone = self._unlink(folder, [copy.path for copy in copies], problems)
+        if gone:
             with self._connect(write=True) as db:
-                db.execute("DELETE FROM backup_copies WHERE folder=? AND name=?", (str(folder), copy.name))
+                self._forget(db, folder, gone)
+        return len(gone)
 
     @staticmethod
     def _thin(copies: list[Copy], made: Copy | None) -> list[Copy]:
@@ -464,33 +640,57 @@ class Backups:
 
     # --- making one copy ---
 
-    def _make(self, folder: Path, storage_id: str) -> Copy:
+    def _room(self, folder: Path) -> tuple[int, int]:
+        """The bytes a copy needs in the folder, and the bytes its disk has free."""
         size = sum(path.stat().st_size for path in (self._file, self._file.with_name(DATABASE + "-wal"))
                    if path.exists())
-        needed, free = 2 * size + SPARE_BYTES, shutil.disk_usage(folder).free
+        return 2 * size + SPARE_BYTES, shutil.disk_usage(folder).free
+
+    def _make(self, folder: Path, storage_id: str, disk: str) -> Copy:
+        needed, free = self._room(folder)
         if free < needed:
             raise Refused("NO_SPACE", folder=folder, free=free, needed=needed)
-        unfinished = folder / f"{_UNFINISHED}{storage_id}-{secrets.token_hex(4)}"
-        raw, clean = unfinished.with_name(unfinished.name + ".raw"), unfinished.with_name(unfinished.name + ".new")
+        raw = _private_file(folder / f"{_UNFINISHED}{storage_id}-{secrets.token_hex(4)}.raw")
+        clean, begun = raw.with_suffix(".new"), [raw.name]
         try:
-            at, mark = self._copy(_private_file(raw))
+            _flush_folder(folder)
+            # The table hears of the folder before the first byte goes there. The file holds everything the database
+            # holds, and when this process dies nobody else would know of it.
+            with self._connect(write=True) as db:
+                self._write_down(db, Copy(folder, raw.name, self._clock.time(), storage_id, _state(db)[1], 0, False, disk))
+            at, mark = self._copy(raw)
             self._rebuild(raw, clean, at, folder)
             _flush(clean)
             stamp = datetime.fromtimestamp(at, timezone.utc).strftime(_STAMP)
             copy = Copy(folder, f"volleystat-{stamp}-{storage_id}-{mark}.sqlite3", at, storage_id, mark,
-                        clean.stat().st_size)
-            # The table hears of the copy before the folder does: a server that dies in between knows of a copy that
-            # does not exist, and never the other way round.
+                        clean.stat().st_size, False, disk)
+            begun.append(copy.name)
             with self._connect(write=True) as db:
-                self._write_down(db, copy, whole=False)
+                self._write_down(db, copy)
             os.replace(clean, copy.path)
+            cleared = raw.is_file() and _remove(raw)
+            _flush_folder(folder)
+            copy = replace(copy, whole=True)
+            with self._connect(write=True) as db:
+                self._write_down(db, copy)
+                self._forget(db, folder, [raw.name] if cleared else [])
+            return copy
+        except BaseException:
+            self._give_up(folder, raw, clean, begun)
+            raise
+
+    def _give_up(self, folder: Path, raw: Path, clean: Path, begun: list[str]) -> None:
+        """Remove what a copy left that did not come to its end. Its rows go only when its files were there to be
+        removed: a disk that was pulled out still has them."""
+        there = raw.is_file()
+        clear = _remove(clean)
+        if not (_remove(raw) and clear and there):
+            return
+        # The caller raises the reason why the copy failed. Rows that stay make the next pass look again.
+        with suppress(Exception):
             _flush_folder(folder)
             with self._connect(write=True) as db:
-                self._write_down(db, copy, whole=True)
-            return copy
-        finally:
-            _remove(raw)
-            _remove(clean)
+                self._forget(db, folder, [name for name in begun if not (folder / name).exists()])
 
     def _copy(self, raw: Path) -> tuple[int, str]:
         """Copy one moment of the database into `raw`. Returns the time and the mark of that moment."""
@@ -537,6 +737,14 @@ class Backups:
                 raise Refused("COPY_DAMAGED", folder=folder)
 
 
+def _reason(error: Exception) -> object:
+    return getattr(error, "strerror", None) or error
+
+
+def _size(copies: list[Copy]) -> int:
+    return sum(copy.size for copy in copies)
+
+
 def _iso(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -573,59 +781,74 @@ class Keeper:
 
     def _loop(self) -> None:
         while not self._stopping.is_set():
-            self.run_once()
+            try:
+                self.run_once()
+            except Exception:
+                # Without this thread no copy would follow a deletion until the next start.
+                log.exception("A look at the copies of the database failed")
             self._stopping.wait(PASS_SECONDS)
 
     def run_once(self) -> None:
-        """One pass over the folder of the setting and every folder that holds a copy from before a deletion."""
+        """One pass over the folder of the setting, and every folder that holds a copy from before a deletion or what
+        a copy left that did not come to its end."""
         try:
-            mark, copies = self._backups.known()
+            folders = dict.fromkeys(copy.folder for copy in self._backups.known()[1])
         except Exception:
             log.exception("The server could not read which copies of the database exist")
             return
-        folders = dict.fromkeys(copy.folder for copy in copies)
         if self.configured is not None:
             folders = {self.configured: None, **folders}
         for folder in folders:
+            # Read again for each folder: the look at one gives its rows a new path when another path names it too.
+            mark, copies = self._backups.known()
             there = [copy for copy in copies if copy.folder == folder]
-            outdated = sum(copy.mark != mark for copy in there)
             daily = folder == self.configured
             # Without a reason the folder is left alone, so that its disk may sleep.
-            if outdated or (daily and (not self._seen or self._backups.due(folder, there))):
-                self._look_after(folder, daily, outdated)
+            if any(copy.mark != mark or not copy.whole for copy in there) or (
+                    daily and (not self._seen or self._backups.due(folder, there))):
+                self._look_after(folder, daily)
 
-    def _look_after(self, folder: Path, daily: bool, outdated: int) -> None:
+    def _look_after(self, folder: Path, daily: bool) -> None:
         if self._clock.monotonic() < self._retry.get(folder, float("-inf")):
             return
         try:
             kept = self._backups.keep(folder, daily=daily)
+            if daily and not self._seen:
+                self._seen = True
+                self._introduce(folder)
+            problem = kept.problem
         except Stopped:
             return
-        except Refused as problem:
-            if problem.code == "BUSY":
-                return
-            if problem.code not in ("FOLDER_MISSING", "NOT_THE_FOLDER"):
-                self._retry[folder] = self._clock.monotonic() + RETRY_SECONDS
-            self._say(folder, str(problem) + (
-                f" Copies there from before a deletion: {outdated}. They still hold what was deleted, and the server"
-                " replaces them once it can." if outdated else ""))
-            return
+        except Refused as refused:
+            problem = refused
         except Exception:
             self._retry[folder] = self._clock.monotonic() + RETRY_SECONDS
             log.exception("The copies in the backup folder %s could not be looked after", folder)
             return
-        self._retry.pop(folder, None)
-        if daily and not self._seen:
-            self._seen = True
-            log.warning("The server copies its database into the backup folder %s. The copies hold no videos and no"
-                        " invites: if the disk of the server fails, the videos are lost, and the captains renew their"
-                        " invites.", folder)
-            if same_disk(folder, self._backups.storage):
-                log.warning("The backup folder %s seems to be on the same disk as the storage folder. If that disk"
-                            " fails, the copies are lost with it.", folder)
-        if self._said.pop(folder, None) is not None:
-            log.warning("The backup folder %s is in order again. Copies from before a deletion that the server"
-                        " removed: %d.", folder, kept.outdated)
+        if problem is None:
+            if self._said.pop(folder, None) is not None:
+                log.warning("The backup folder %s is in order again. Copies from before a deletion that the server"
+                            " removed: %d.", folder, kept.outdated)
+        elif problem.code != "BUSY":
+            if problem.code not in ("FOLDER_MISSING", "NOT_THE_FOLDER"):
+                self._retry[folder] = self._clock.monotonic() + RETRY_SECONDS
+            mark, copies = self._backups.known()
+            outdated = sum(copy.folder == folder and copy.mark != mark for copy in copies)
+            self._say(folder, str(problem) + (
+                f" Copies there from before a deletion: {outdated}. They still hold what was deleted, and the server"
+                " replaces them once it can." if outdated else ""))
+
+    def _introduce(self, folder: Path) -> None:
+        """Say once at each start what the copies are not."""
+        log.warning("The server copies its database into the backup folder %s. The copies hold no videos and no"
+                    " invites: if the disk of the server fails, the videos are lost, and the captains renew their"
+                    " invites.", folder)
+        if same_disk(folder, self._backups.storage):
+            log.warning("The backup folder %s seems to be on the same disk as the storage folder. If that disk"
+                        " fails, the copies are lost with it.", folder)
+        if in_checkout(folder):
+            log.warning("The backup folder %s lies in the folder of the program. Whoever deletes that folder deletes"
+                        " the copies with it.", folder)
 
     def _say(self, folder: Path, text: str) -> None:
         # The same problem comes back at every pass. The log hears of it once, and again when it changes.
@@ -638,7 +861,8 @@ class Keeper:
 
 @dataclass(frozen=True)
 class Restored:
-    """What a restore found: the time of the copy (None for a database that is no copy), and what is missing."""
+    """What a restore found: the time of the copy (None for a database that is no copy), and what is missing. `newer`
+    and `another` name copies beside the chosen file: a newer one, and the newest one of another storage."""
     copied_at: str | None
     accounts: int
     matches: int
@@ -646,6 +870,24 @@ class Restored:
     missing_videos: int
     unknown_files: int
     newer: str | None
+    another: str | None
+
+
+def newest_copy(folder: Path) -> Path | None:
+    """The newest copy in the folder, of whatever storage. One that a wrong clock dated into the future does not
+    count."""
+    now = time.time()
+    return next((copy.path for copy in _copies_in(folder) if not from_the_future(copy, now)), None)
+
+
+def clear_restores(storage: Path) -> None:
+    """Remove what a restore left that died on its way: a whole database, which no deletion would ever reach. The
+    caller holds the lock of the storage, so no restore is running."""
+    for path in storage.glob(f"{_UNFINISHED}*.restore*"):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            log.warning("The file %s holds a copy of a database, and the server could not remove it: %s", path, error)
 
 
 def _version(text: str) -> list[int]:
@@ -667,6 +909,7 @@ def restore(source: Path, storage: Path, version: str) -> Restored:
     except StorageInUse:
         raise Refused("IN_USE", storage=storage) from None
     try:
+        clear_restores(storage)
         target = storage / DATABASE
         for suffix in _SIDECARS:
             # A log without its database belongs to a database that somebody moved away, and SQLite would read it.
@@ -712,9 +955,11 @@ def _settle(unfinished: Path, storage: Path, source: Path) -> Restored:
 
     An older copy gets its new tables and columns as an older storage does. A video whose bytes are gone keeps its
     row, its rallies and its report, and the server answers for it as for any lost file (VIDEO_FILE_MISSING). Its
-    upload no longer counts against the quota, because it holds no byte. An unfinished upload ends: its bytes are gone
-    or older than what the phone sent, and the app starts an upload that ended again from the first byte. A job that
-    waited stays: the worker ends it with VIDEO_UNREADABLE when it finds no file.
+    upload no longer counts against the quota, because it holds no byte. An unfinished upload without its bytes ends,
+    and the app starts it again from the first byte. One whose bytes are there stays open, as after any stop of the
+    server: the phone goes on, or the sweep deletes the bytes after its day. They are not deleted here, because they can
+    be a whole video that a newer copy knows. A job that waited stays: the worker ends it with VIDEO_UNREADABLE when it
+    finds no file.
     """
     database.migrate(unfinished)
     files = MediaFiles(storage)
@@ -726,8 +971,12 @@ def _settle(unfinished: Path, storage: Path, source: Path) -> Restored:
         videos = db.execute("SELECT * FROM videos").fetchall()
         missing = [row for row in videos if not files.video(row).is_file()]
         db.executemany("UPDATE uploads SET status='DELETED' WHERE id=?", [(row["upload_id"],) for row in missing])
-        db.execute("UPDATE uploads SET status='ABORTED', finalize_started_at=NULL, finalize_started_uptime=NULL,"
-                   " finalize_token=NULL WHERE status IN ('UPLOADING', 'FINALIZING')")
+        begun = [row["id"] for row in db.execute("SELECT id FROM uploads WHERE status IN ('UPLOADING', 'FINALIZING')")]
+        db.executemany("UPDATE uploads SET status='ABORTED', finalize_started_at=NULL, finalize_started_uptime=NULL,"
+                       " finalize_token=NULL WHERE id=?",
+                       [(upload,) for upload in begun
+                        if not files.upload(upload).is_file() and not files.old_part(upload).is_file()])
+        known = {files.upload(row["id"]) for row in db.execute("SELECT id FROM uploads")}
         state = db.execute("SELECT * FROM backup_state WHERE id = 1").fetchone()
         db.execute("UPDATE backup_state SET copied_at=NULL, copied_from=NULL, server_version=NULL")
         counted = [db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("users", "matches")]
@@ -736,11 +985,11 @@ def _settle(unfinished: Path, storage: Path, source: Path) -> Restored:
         db.execute("PRAGMA journal_mode=DELETE")
     media = storage / "media"
     unknown = {path for path in media.iterdir() if path.is_file()} if media.is_dir() else set()
-    unknown -= {files.video(row) for row in videos}
-    newer = None
-    own = _NAME.fullmatch(source.name)
-    if own is not None:
-        newest = _copies_in(source.absolute().parent, own[2])[0].name
-        newer = newest if newest > source.name else None
+    unknown -= known | {files.video(row) for row in videos}
+    now, own = time.time(), _NAME.fullmatch(source.name)
+    beside = [copy for copy in _copies_in(source.absolute().parent) if not from_the_future(copy, now)]
+    newer = next((copy.name for copy in beside if own is not None and copy.storage_id == own[2]
+                  and copy.name > source.name), None)
+    another = next((copy.name for copy in beside if own is not None and copy.storage_id != own[2]), None)
     return Restored(state["copied_at"] if state is not None else None, *counted, len(videos), len(missing),
-                    len(unknown), newer)
+                    len(unknown), newer, another)

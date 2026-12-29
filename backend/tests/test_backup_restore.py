@@ -1,14 +1,21 @@
 """Making a server from a copy (backup.restore, ADR-0125): what comes back, what does not, and what is refused."""
+import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
 from app import backup
+from app import db as database
 from app.db import connector, migrate
+from app.deletion import MediaFiles
 from app.main import VERSION
-from app.storagelock import LOCK_FILE, StorageLock
+from app.storagelock import LOCK_FILE, StorageLock, in_use
+from app.sweep import IDLE_UPLOAD_SECONDS, Sweeper
 from tests.helpers import (
     NO_SESSION, OWNER, ScriptedAnalyzer, as_account, bearer, create_team, execute, request_job, reviewed_job, rows, run_pending,
     seed_member, serve, session_for, tiny_clip, user_id_of,
@@ -18,6 +25,7 @@ from tests.test_media import store
 from tests.test_migration_accounts import back_to_before_accounts
 from tests.webp_fixtures import LARGE, logo_body
 
+BACKEND = Path(__file__).resolve().parents[1]
 PASSWORD = "uzun bir parola"
 
 
@@ -133,6 +141,99 @@ def test_videos_that_survived_a_damaged_database_play_again(storage, folder, mak
     assert [row["status"] for row in rows(storage, "SELECT status FROM uploads ORDER BY rowid")] == ["COMPLETED", "DELETED"]
 
 
+def test_an_upload_goes_on_when_its_bytes_are_there(storage, folder, make_clip, fake_clock):
+    """The database was damaged and the folder was not. The phone sends the rest, and nothing is counted as a stray."""
+    data = tiny_clip(make_clip)
+    with serve(storage, "none") as client:
+        going, lost = (create_upload(client, create_match(client), size=len(data)).json()["uploadId"] for _ in range(2))
+        for upload in (going, lost):
+            assert client.put(f"/v1/uploads/{upload}/chunks?offset=0", content=data[:100]).status_code == 200
+        copy = copy_of(storage, folder)
+        # The file on the disk is ahead of the copy.
+        assert client.put(f"/v1/uploads/{going}/chunks?offset=100", content=data[100:200]).status_code == 200
+    for path in storage.glob(backup.DATABASE + "*"):
+        path.unlink()
+    files = MediaFiles(storage)
+    files.upload(lost).unlink()
+
+    assert backup.restore(copy, storage, VERSION).unknown_files == 0
+
+    with serve(storage, "none", clock=fake_clock) as client:
+        assert client.get(f"/v1/uploads/{lost}").json()["status"] == "ABORTED"
+        shown = client.get(f"/v1/uploads/{going}").json()
+        assert (shown["status"], shown["nextOffset"]) == ("UPLOADING", 100)
+        assert client.put(f"/v1/uploads/{going}/chunks?offset=100", content=data[100:]).status_code == 200
+        done = client.post(f"/v1/uploads/{going}/complete")
+        assert done.status_code == 200, done.text
+        assert client.get(f"/v1/videos/{done.json()['id']}/content").content == data
+
+
+def test_the_bytes_of_an_upload_nobody_goes_on_with_are_deleted(storage, folder):
+    """The person ended the upload after the copy. The restored row is what the sweep finds the bytes by."""
+    with serve(storage, "none") as client:
+        upload = create_upload(client, create_match(client), size=10).json()["uploadId"]
+        assert client.put(f"/v1/uploads/{upload}/chunks?offset=0", content=b"12345").status_code == 200
+        copy = copy_of(storage, folder)
+    for path in storage.glob(backup.DATABASE + "*"):
+        path.unlink()
+    backup.restore(copy, storage, VERSION)
+    # A sweeper that did not start reads the uptime of the server from the database.
+    sweeper = Sweeper(connector(storage / backup.DATABASE), MediaFiles(storage))
+    assert sweeper.abort_idle_uploads() == 0 and MediaFiles(storage).upload(upload).is_file()
+    execute(storage, "INSERT INTO server_clock(id, uptime) VALUES(1, 0) ON CONFLICT(id) DO NOTHING")
+    execute(storage, "UPDATE server_clock SET uptime = uptime + ?", IDLE_UPLOAD_SECONDS + 1)
+    assert sweeper.abort_idle_uploads() == 1 and not MediaFiles(storage).upload(upload).exists()
+
+
+def test_an_upload_that_was_ending_ends_when_its_bytes_are_gone(storage, folder, after):
+    with serve(storage, "none") as client:
+        upload = create_upload(client, create_match(client), size=10).json()["uploadId"]
+    execute(storage, "UPDATE uploads SET status='FINALIZING', finalize_token='jeton', finalize_started_uptime=5")
+    backup.restore(copy_of(storage, folder), after, VERSION)
+    assert rows(after, "SELECT id, status, finalize_token, finalize_started_uptime, finalize_started_at FROM uploads") == [
+        {"id": upload, "status": "ABORTED", "finalize_token": None, "finalize_started_uptime": None,
+         "finalize_started_at": None}]
+
+
+@pytest.mark.parametrize("by", ["restore", "server"])
+def test_a_restore_that_died_leaves_no_database_behind(storage, folder, after, by):
+    """Its file holds what the copy held, and no deletion would ever reach it."""
+    session_for(storage, "test.giden")
+    copy = copy_of(storage, folder)
+    after.mkdir()
+    program = ("import os\nfrom pathlib import Path\nfrom app import backup\nbackup._settle = lambda *_: os._exit(9)\n"
+               "backup.restore(Path(%r), Path(%r), %r)\n" % (str(copy), str(after), VERSION))
+    died = subprocess.run([sys.executable, "-c", program], cwd=BACKEND, capture_output=True, text=True, timeout=60)
+    assert died.returncode == 9, died
+    assert [path for path in after.iterdir() if path.name.startswith(".") and b"test.giden" in path.read_bytes()]
+    if by == "restore":
+        backup.restore(copy, after, VERSION)
+    else:
+        with serve(after, "none", start_worker=True):
+            pass
+    assert [path.name for path in after.iterdir() if path.name.startswith(".")] == []
+
+
+def test_a_restored_file_holds_nothing_that_the_restore_took_out(storage, folder, after):
+    """A raw file of the database carries the sessions. Their bytes go from the file as well, not only their rows."""
+    session_for(storage, "test.kisi")
+    token = rows(storage, "SELECT token_hash FROM sessions")[0]["token_hash"].encode()
+    database.empty_write_ahead_log(storage / backup.DATABASE)
+    assert token in (storage / backup.DATABASE).read_bytes()
+    backup.restore(storage / backup.DATABASE, after, VERSION)
+    assert token not in (after / backup.DATABASE).read_bytes()
+
+
+def test_a_restore_flushes_before_the_name_and_holds_the_folder(storage, folder, after, monkeypatch):
+    """A power cut after the name must not leave a half database, and no server may start before the name."""
+    copy = copy_of(storage, folder)
+    steps, flush, rename = [], backup._flush, os.replace
+    monkeypatch.setattr(backup, "_flush", lambda path: (steps.append("flush"), flush(path)))
+    monkeypatch.setattr(os, "replace", lambda old, new: (steps.append(("name", in_use(after))), rename(old, new)))
+    backup.restore(copy, after, VERSION)
+    assert steps == ["flush", ("name", True)] and not in_use(after)
+
+
 def test_a_raw_database_file_loses_its_sessions_too(storage, after):
     """The operator kept a file of the database itself, not a copy of the server."""
     with serve(storage, "none") as client:
@@ -157,6 +258,7 @@ def test_a_copy_of_an_older_server_gets_its_new_tables(storage, folder, after):
             db.execute(f"DROP TRIGGER {name}")
         db.execute("DROP TABLE backup_state")
         db.execute("DROP TABLE backup_copies")
+        db.execute("DROP TABLE server_run")
     old = folder / "eski.sqlite3"
     shutil.copy(storage / backup.DATABASE, old)
     assert backup.restore(old, after, VERSION).matches == 1
@@ -194,6 +296,40 @@ def test_a_rehearsal_leaves_the_copies_of_the_running_server_alone(storage, fold
     backup.Keeper(after, connector(after / backup.DATABASE), folder, VERSION, fake_clock).run_once()
     assert [path.name for path in folder.iterdir()] == [copy.name]
     assert "belong to the storage folder" in caplog.text and str(storage) in caplog.text
+
+
+def test_another_storage_at_the_place_of_the_old_one_owns_no_copy(storage, folder, after, fake_clock):
+    """The old storage is gone, and a new server with a database of its own stands in its folder."""
+    session_for(storage, "test.kalan")
+    old = copy_of(storage, folder)
+    backup.restore(old, after, VERSION)
+    shutil.rmtree(storage)
+    storage.mkdir()
+    other = folder.with_name("baska")
+    other.mkdir()
+    copy_of(storage, other)
+    with connector(after / backup.DATABASE)(write=True) as db:
+        db.execute("DELETE FROM users")
+    backup.Keeper(after, connector(after / backup.DATABASE), folder, VERSION, fake_clock).run_once()
+    assert len(list(folder.iterdir())) == 1 and not old.exists()
+
+
+def test_the_old_copies_of_the_running_server_stay_beside_a_current_one(storage, folder, after, fake_clock, caplog):
+    """The rehearsal deletes something. No copy of its own is owed yet, and still nothing of the other server goes."""
+    session_for(storage, "test.kalan")
+    copies = backup.Backups(storage, connector(storage / backup.DATABASE), VERSION, fake_clock)
+    first = copies.keep(folder, at_once=True).made
+    fake_clock.advance(3600)
+    execute(storage, "INSERT INTO matches(id, home_team, away_team) VALUES('m1','A','B')")
+    with connector(storage / backup.DATABASE)(write=True) as db:
+        db.execute("DELETE FROM matches")
+    shutil.copy(first.path, folder.with_name("ilk"))
+    second = copies.keep(folder, at_once=True).made
+    shutil.copy(folder.with_name("ilk"), first.path)
+    backup.restore(second.path, after, VERSION)
+    looking = backup.Keeper(after, connector(after / backup.DATABASE), folder, VERSION, fake_clock)
+    looking.run_once()
+    assert {path.name for path in folder.iterdir()} == {first.name, second.name} and "still" in caplog.text
 
 
 def test_the_restore_names_a_newer_copy_beside_the_chosen_one(storage, folder, after, fake_clock):

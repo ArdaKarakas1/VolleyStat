@@ -326,6 +326,7 @@ Sunucunun 0.13.0 sürümüne kadar hiçbir yedeği yoktu ve bu belge bu boşluğ
 - **Videolar:** Kopya videoları içermez. Disk bozulursa videolar kaybolur.
 - **Asıl veritabanındaki parçalar:** SQLite bir satırı başka bir sayfaya taşıyınca eski yerinde silinmiş metin kalabilir. Kopyalarda bu metin yoktur. Asıl dosyayı düzenli olarak yeniden yazmak (`VACUUM`) ayrı bir iştir.
 - **Windows, macOS ve USB disk:** Kimse kopyayı bu sistemlerde ve gerçek bir USB diskle denemedi.
+- **Uygulamanın silme cümleleri:** Takılı olmayan bir diskteki eski kopya silinen bilgiyi tutarken uygulama kişiye sunucunun bilgiyi sildiğini yazar. ADR-0125 bu metinleri ve durumları listeler. Ürün sahibi bu metinlerin değişip değişmeyeceğine karar verir.
 
 Doğrulayıcılar iki adayı reddetti. Önceki rallinin kazananından çıkarılan side-out ve break sayımı, bölümleme bir ralliyi kaçırdığında sonraki bütün rallileri yanlış sınıfa koyar. "Kullanıcı yalnız emin olunmayan ralliyi doğrular" diyen bir tanıtım metni de bugün doğru değildir, çünkü kullanıcı her ralliyi kendisi doğruluyor.
 

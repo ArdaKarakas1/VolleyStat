@@ -7,11 +7,13 @@ address or path of a request reaches the disk, and it ignores X-Forwarded-For.
 One server uses a storage folder at a time (storagelock.py): a second one on the same folder stops with an
 error before it binds a port.
 
-VOLLEYSTAT_BACKUP_DIR names a folder for copies of the database (backup.py). Without it the server keeps none.
+VOLLEYSTAT_BACKUP_DIR names a folder for daily copies of the database (backup.py). Without it the server makes none. It
+still replaces the copies that `python -m app.admin backup --to FOLDER` made, after somebody deleted something.
 """
 import argparse
 import logging
 import os
+import sqlite3
 import sys
 
 import uvicorn
@@ -79,7 +81,7 @@ class Connection(AutoHTTPProtocol):
         self.config.app.state.queue.answer_polls()
 
 
-def refuse(error: Exception) -> None:
+def refuse(error: Exception | str) -> None:
     """End the start with one line instead of a traceback."""
     print(error, file=sys.stderr)
     sys.exit(1)
@@ -91,8 +93,8 @@ def warn_of_what_is_missing() -> None:
     if not media.probe_available():
         log.warning("ffprobe was not found, so the server checks no video and analyses none. ffprobe comes with FFmpeg.")
     if not os.environ.get(backup.SETTING, "").strip():
-        log.warning("%s is not set, so the server makes no copies of its database. A disk that fails takes every"
-                    " account, team and match with it.", backup.SETTING)
+        log.warning("%s is not set, so the server makes no daily copies of its database. A disk that fails takes every"
+                    " account, team and match with it, unless you keep a copy elsewhere.", backup.SETTING)
 
 
 def main() -> None:
@@ -110,6 +112,12 @@ def main() -> None:
         parser.error(str(error))
     except (LinkKeyRefused, backup.Refused) as error:
         refuse(error)
+    except sqlite3.DatabaseError as error:
+        # SQLite calls only a damaged file a DatabaseError. Everything else has a class of its own and is a bug.
+        if type(error) is not sqlite3.DatabaseError:
+            raise
+        refuse(f"The database in the storage folder is damaged ({error}). The README says how to restore it from a copy"
+               " (Yedek ve geri yükleme).")
     # The lifespan takes the folder and the key as well; taken here first, a refusal is one line and not a traceback.
     try:
         app.state.storage_lock.acquire()
