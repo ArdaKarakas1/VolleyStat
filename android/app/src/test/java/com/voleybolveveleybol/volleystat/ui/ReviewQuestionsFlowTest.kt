@@ -2,11 +2,15 @@ package com.voleybolveveleybol.volleystat.ui
 
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -338,6 +342,31 @@ class ReviewQuestionsFlowTest {
         back()
         app.waitUntil(20_000) { app.waitForIdle(); scopes.size > reads && !viewModel.analysis.value.readingCards }
         app.onNodeWithText(text(R.string.review_position, 4, 4)).assertIsDisplayed()
+    }
+
+    /** The cards of an earlier visit were on the screen. They do not count as the ones it was opened for, also not once the app is gone. */
+    @Test fun anAppTheSystemEndedBeforeTheReviewShowedItsRallyStillGoesThere() {
+        val url = server.url("/v1").toString()
+        var model by mutableStateOf(viewModel.also { it.baseUrlOverride = url })
+        val restoration = StateRestorationTester(app)
+        restoration.setContent { VolleyStatTheme { VolleyStatApp(viewModel = model, clipPlayer = { _, _, _, _ -> ClipPlaceholder() }) } }
+        app.onAllNodesWithText("$HOME_TEAM - $AWAY_TEAM", substring = true).onFirst().performClick()
+        waitFor(text(R.string.report_open_review, RALLIES))
+        tap(text(R.string.report_open_review, RALLIES))
+        waitFor(text(R.string.review_ask_title))
+        tap(text(R.string.review_ask_winner))
+        answerWithRallyTwoUnsure()
+        back()
+        waitFor(text(R.string.report_score_stopped, 2))
+        cardsFail = true
+        tap(text(R.string.action_go_to_rally, 2))
+        waitFor(text(R.string.review_load_failed))
+        app.onNodeWithText(text(R.string.review_position, 3, RALLIES)).assertIsDisplayed()
+
+        cardsFail = false
+        model = AppViewModel(ApplicationProvider.getApplicationContext()).also { it.baseUrlOverride = url }
+        restoration.emulateSavedInstanceStateRestore()
+        waitFor(text(R.string.review_position, 2, RALLIES))
     }
 
     @Test fun cardsThatDoNotComeAtTheEndAreSaidToBeMissingUntilTheRetryBringsThem() {

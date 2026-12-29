@@ -339,6 +339,34 @@ class AppViewModelTest {
         }
     }
 
+    @Test fun aReadFromBeforeADecisionThatFailsSaysNothingWhileTheCardsAfterItAreOnTheirWay() {
+        val old = CountDownLatch(1)
+        val afterTheAnswer = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, _ ->
+            reads.set(read)
+            if (read == 2) old.await(8, TimeUnit.SECONDS)
+            if (read == 3) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            when (read) {
+                1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                2 -> refuse(500, "INTERNAL")
+                else -> ok(deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)))
+            }
+        }
+        vm.setDetailQuestions(true)
+        await("the slow read") { reads.get() == 2 }
+        vm.answerReview("HOME")
+        await("the read after the answer") { reads.get() == 3 }
+        old.countDown()
+        settle()
+        assertNull("the cards of now are still on their way", vm.analysis.value.reviewProblem)
+        assertTrue(vm.analysis.value.readingCards)
+        afterTheAnswer.countDown()
+        await("the question after it") { vm.analysis.value.card?.id == "A1t" }
+        assertNull(vm.analysis.value.reviewProblem)
+    }
+
     @Test fun theCardsOfADecisionMadeWithTheOldChoiceLeaveTheScreenToTheReadAfterTheSwitch() {
         val afterTheAnswer = CountDownLatch(1)
         val afterTheSwitch = CountDownLatch(1)
