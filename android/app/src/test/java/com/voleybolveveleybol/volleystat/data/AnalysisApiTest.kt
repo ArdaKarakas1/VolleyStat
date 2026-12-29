@@ -83,6 +83,16 @@ class AnalysisApiTest {
         assertTrue("a demo that failed has no list, and the one a person makes is real", read(job("FAILED", "ANALYZER_ERROR").put("mock", true)).offersMarking)
     }
 
+    /** What a person marked is given up only on the server's own word about it. On a phone the body of every 401 arrives, so its code can be any. */
+    @Test fun onlyTheServersWordOnTheRequestItselfRefusesIt() {
+        fun refuses(status: Int, code: String) = ApiException(status, code, code, JSONObject()).refusesTheRequest
+        listOf(403 to "NOT_A_MEMBER", 404 to "JOB_NOT_FOUND", 409 to "RALLY_OVERLAP", 422 to "INVALID_INTERVAL").forEach { (status, code) -> assertTrue(code, refuses(status, code)) }
+        listOf(
+            401 to "AUTH_REQUIRED", 401 to "LOGIN_FAILED", 408 to "REQUEST_TIMEOUT", 429 to "RATE_LIMITED", 403 to "HTTP_403", 404 to "HTTP_404",
+            500 to "INTERNAL", 503 to "SERVER_BUSY", 200 to "UNEXPECTED_ANSWER", 302 to "HTTP_302",
+        ).forEach { (status, code) -> assertFalse("$status $code", refuses(status, code)) }
+    }
+
     private fun report(proposed: Any, failure: String?): JSONObject {
         val stat = { JSONObject().put("value", JSONObject.NULL).put("status", "UNKNOWN") }
         val team = { JSONObject().apply { listOf("points", "attackPoints", "blockPoints", "aces", "opponentErrors").forEach { put(it, stat()) } } }

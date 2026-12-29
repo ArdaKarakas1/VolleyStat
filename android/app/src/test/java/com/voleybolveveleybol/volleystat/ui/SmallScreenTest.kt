@@ -1022,6 +1022,8 @@ class SmallScreenTest {
         listOf(smallest, large, largest, Phone(568, 320, 1.5f), usual).forEach { phone ->
             on(phone, content = { Marks(whole, 125_000) }) {
                 listOf(R.string.mark_back_10, R.string.mark_back_3, R.string.mark_forward_10, R.string.mark_forward_60).forEach { label ->
+                    // The rows leave room for the label at these sizes. At any other size the space in it is one that no line ends at.
+                    assertFalse(text(label), ' ' in text(label))
                     val step = word(text(label))
                     reach("${text(label)} on $phone", step)
                     assertEquals("${text(label)} on $phone", 1, layoutOf(step).lineCount)

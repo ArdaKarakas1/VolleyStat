@@ -80,7 +80,7 @@
     <string name="status_needs_review">Doğrulama bekliyor</string>
     <string name="status_report_ready">Rapor hazır</string>
     <string name="status_analysis_failed">Analiz durdu</string>
-    <!-- A person has marked rallies that wait on the phone, or a serve that has no end yet. -->
+    <!-- A person is making the list of the match: rallies wait on the phone, a serve has no end yet, or nobody has seen the end of the video. -->
     <string name="status_marking">İşaretleme sürüyor</string>
     <string name="status_no_access">Erişim yok</string>
     <string name="status_demo">DEMO</string>
@@ -415,7 +415,7 @@
     <string name="analysis_review_body">Sunucu ralli aralıklarını önerdi. Skoru senin kararların belirler.</string>
     <!-- The analysis found nothing and the user made the whole list (ADR-0124). No text calls these rallies found or proposed. -->
     <string name="analysis_by_hand_body">Listedeki rallileri sen ekledin. Skoru senin kararların belirler.</string>
-    <!-- A list a person has not marked to its end. %2$s is the label of the button: mark_resume. -->
+    <!-- A list a person has not marked to its end. %2$s is the label of the button: mark_resume or mark_open. -->
     <string name="analysis_marking_body">Listede %1$d ralli var. Maçın kalanını işaretlemek için \"%2$s\" düğmesine bas.</string>
     <string name="analysis_complete_title">Rapor hazır</string>
     <string name="analysis_failed_title">Analiz durdu</string>

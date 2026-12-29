@@ -49,6 +49,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The way out of an analysis that found no rally, through the whole app and against a stand-in server: marking, the list, the confirmation, the report. */
 @RunWith(RobolectricTestRunner::class)
@@ -309,6 +311,36 @@ class MarkFlowTest {
             waitFor(text(R.string.rallies_title))
         } finally {
             slow.countDown()
+        }
+        waitFor(text(R.string.rallies_count, 2))
+    }
+
+    /** A winner that went through makes the list on the screen an old one, and the next list comes only after the last mark. */
+    @Test fun theListStaysOnTheScreenBetweenTwoMarks() {
+        openTheMatch()
+        waitFor(text(R.string.mark_open))
+        button(text(R.string.mark_open)).performClick()
+        waitForThePlayer()
+        val gates = List(2) { CountDownLatch(1) }
+        val sent = AtomicInteger()
+        val decided = AtomicBoolean()
+        server.before = {
+            if (it.startsWith("POST /analyses")) gates[sent.getAndIncrement()].await(15, TimeUnit.SECONDS)
+            if (it.startsWith("POST /review-cards")) decided.set(true)
+            // A screen that lost its list would read it again, and a fast answer would hide that.
+            if (it == "GET /analyses/j1/rallies" && decided.get()) gates[1].await(15, TimeUnit.SECONDS)
+        }
+        try {
+            rally(10_000, 20_000, "Kuzey")
+            rally(30_000, 45_000, "Güney")
+            leaveToTheList()
+            gates[0].countDown()
+            idleUntil("the second mark on its way") { sent.get() == 2 }
+            app.waitForIdle()
+            assertTrue("the list is behind the job", vm.analysis.value.run { currentRallies == null && sendingMarks })
+            app.onNodeWithText(text(R.string.rallies_count, 1)).assertIsDisplayed()
+        } finally {
+            gates.forEach { it.countDown() }
         }
         waitFor(text(R.string.rallies_count, 2))
     }

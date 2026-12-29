@@ -1817,7 +1817,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** What became of the mark the queue was at. AGAIN: the app knows more now, so the same mark can go at once. */
-    private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, VIDEO_GONE, NO_ACCESS, SIGNED_OUT }
+    private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, VIDEO_GONE, NO_ACCESS }
 
     private suspend fun runMarks(matchId: String) {
         fun here() = _analysis.value.matchId == matchId && matchId in markScreens
@@ -1874,8 +1874,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         say { it.copy(markTrouble = MarkTrouble.NOT_TAKEN) }
                         return
                     }
-                    // The app is on its way to the login. The marks lie in the folder of the account.
-                    MarkEnd.SIGNED_OUT -> return
                 }
             }
         } finally {
@@ -1960,18 +1958,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** What the failure of any request of the queue says about the whole match. Null when the server refused this one mark. */
     private suspend fun endOf(matchId: String, error: Throwable): MarkEnd? {
-        val refusal = (error as? ApiException)?.takeIf { it.isFinal } ?: return MarkEnd.NO_ANSWER
+        val refusal = (error as? ApiException)?.takeIf { it.refusesTheRequest } ?: return MarkEnd.NO_ANSWER
         return when {
             refusal.code == "NOT_A_MEMBER" -> MarkEnd.NO_ACCESS
-            refusal.status == 401 -> MarkEnd.SIGNED_OUT
             // The video has another job, or the server no longer knows this one. The mark belongs to the video and goes to the newest.
             refusal.code == "JOB_NOT_CURRENT" || (refusal.status == 404 && refusal.code != "CARD_NOT_FOUND") -> readJob(matchId) ?: MarkEnd.AGAIN
             else -> null
         }
     }
-
-    /** The server's own word on a request. A busy server, a broken one and whatever else stands before it can answer otherwise in a moment. */
-    private val ApiException.isFinal get() = status in 400..499 && status != 408 && status != 429 && !withoutEnvelope
 
     /** Answers the winner question of the rally the server made of [mark]. [waited]: an earlier try made the rally, so a person can have corrected it since. */
     private suspend fun nameWinner(matchId: String, jobId: String, rallyId: String, mark: RallyMark, winner: String, waited: Boolean): MarkEnd {

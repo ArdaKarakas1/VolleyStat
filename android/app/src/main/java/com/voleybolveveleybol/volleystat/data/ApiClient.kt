@@ -74,6 +74,12 @@ class ApiException(
     val withoutEnvelope: Boolean get() = code == "HTTP_$status"
 
     /**
+     * The server's own word on what the request asked for: the same request gets the same answer. A busy server, a broken one and
+     * whatever else stands before it can answer otherwise in a moment. A 401 speaks of the session and not of the request.
+     */
+    val refusesTheRequest: Boolean get() = status in 400..499 && status != 401 && status != 408 && status != 429 && !withoutEnvelope
+
+    /**
      * No route of this API answers so: something between the phone and the server spoke in its place, a gateway that can not reach
      * it or a network that wants a login first. The server never saw the request, or its answer never came. A 5xx outside this list
      * can be the server itself, broken at the request, and so can a success in JSON that the app can not read.

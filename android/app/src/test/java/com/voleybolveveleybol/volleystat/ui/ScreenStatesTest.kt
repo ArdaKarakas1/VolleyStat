@@ -2166,6 +2166,12 @@ class ScreenStatesTest {
         says(text(R.string.mark_refused_list, 1))
         says(text(R.string.mark_open_serve_list, "00:40"))
         compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        // Each of the two is reason enough by itself.
+        listOf(Marking(jobId = "j1", marks = listOf(no)), Marking(jobId = "j1", openServeMs = 40_000)).forEach {
+            marking = it
+            compose.waitForIdle()
+            compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        }
         marking = Marking(jobId = "j1", atMs = 40_000)
         compose.waitForIdle()
         assertFalse("nothing is left to do there", shown(text(R.string.mark_resume)))

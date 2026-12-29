@@ -490,7 +490,8 @@ class MarkQueueTest {
                     await("the lost request") { vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
                     fresh.offline = { false }
                 }
-                await("the word of the server, asked=$asked") { pass(1); vm.analysis.value.markTrouble == MarkTrouble.VIDEO_GONE }
+                // Time passes only where the queue waits for its next try. The word itself is on the screen at once.
+                await("the word of the server, asked=$asked") { if (asked) pass(1); vm.analysis.value.markTrouble == MarkTrouble.VIDEO_GONE }
                 assertEquals(JobLoad.VIDEO_MISSING, vm.analysis.value.jobLoad)
                 assertNull("a job without its video is none", vm.analysis.value.job)
                 val requests = fresh.requests.size

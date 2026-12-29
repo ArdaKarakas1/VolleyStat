@@ -1005,6 +1005,7 @@ class RebuildFlowTest {
     }
 
     /** The marking screen was opened for a pause of the list, and the person has marked on from there. The rebuilt one stands where they are. */
+    @OptIn(DelicateCoroutinesApi::class)
     @Test fun theRebuiltMarkingScreenStandsWhereThePersonStoppedAndNotAtThePauseItWasOpenedFor() = MarkServer().use { server ->
         server.put(10_000, 20_000, winner = "HOME")
         server.failure = null
@@ -1038,10 +1039,14 @@ class RebuildFlowTest {
         compose.runOnIdle { EditorActivity.control.pause() }
         compose.waitForIdle()
 
+        // Unconfined, so that the test reads every state on its way and not only the last one.
+        val places = mutableSetOf<Long>()
+        val reading = GlobalScope.launch(Dispatchers.Unconfined) { viewModel.state.collect { places += it.matches.single().marking!!.atMs } }
         rebuild()
         waitFor(R.string.mark_title)
         until("the player") { described(R.string.editor_play) }
-        assertEquals(95_000L, viewModel.state.value.matches.single().marking!!.atMs)
+        reading.cancel()
+        assertEquals("the place never leaves the phone, not even for the moment the player needs", setOf(95_000L), places)
         assertEquals(95_000L, EditorActivity.control.positionMs)
     }
 }
