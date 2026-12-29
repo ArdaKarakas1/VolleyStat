@@ -367,6 +367,28 @@ class AppViewModelTest {
         assertNull(vm.analysis.value.reviewProblem)
     }
 
+    @Test fun theChoiceMadeBeforeTheFirstCardsCameStillBringsCards() {
+        val first = CountDownLatch(1)
+        val asked = CopyOnWriteArrayList<String?>()
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") {
+            asked += it.requestUrl!!.queryParameter("scope")
+            if (asked.size == 1) first.await(8, TimeUnit.SECONDS)
+            ok(deck(card("A1", 1), card("A2", 2)))
+        }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview(atRally = "rally-A2")
+        await("the first read") { asked.size == 1 }
+        // The question what to ask is on the screen before the cards are.
+        vm.setDetailQuestions(true)
+        first.countDown()
+        await("the cards") { vm.analysis.value.deck != null }
+        assertEquals(listOf("SCORE", "ALL"), asked.toList())
+        assertEquals("the review still goes to its rally", "A2", vm.analysis.value.card?.id)
+    }
+
     @Test fun theCardsOfADecisionMadeWithTheOldChoiceLeaveTheScreenToTheReadAfterTheSwitch() {
         val afterTheAnswer = CountDownLatch(1)
         val afterTheSwitch = CountDownLatch(1)
