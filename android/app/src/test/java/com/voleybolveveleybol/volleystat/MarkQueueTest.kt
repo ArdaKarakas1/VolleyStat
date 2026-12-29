@@ -301,6 +301,24 @@ class MarkQueueTest {
         assertEquals(1, rallies.size)
     }
 
+    /** A screen opens while an analysis runs and nothing else follows the job. The queue reads it once a turn, and no second time for itself. */
+    @Test fun aRunningAnalysisIsReadOnceATurn() {
+        val vm = app().open()
+        server.state = "PROCESSING"
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the refusal") { vm.analysis.value.markTrouble == MarkTrouble.NOT_TAKEN && !vm.analysis.value.sendingMarks }
+        vm.marksRest("A")
+        repeat(2) { pass(10); settle() }
+        server.requests.clear()
+        vm.marksMayGo("A")
+        settle()
+        repeat(3) { pass(10); settle() }
+        // Once when the screen opens and once in each ten seconds after it. A slow answer can only make it fewer.
+        assertEquals(setOf("GET /videos/video-1/analyses/latest"), server.requests.toSet())
+        assertTrue("${server.requests.size} reads in half a minute", server.requests.size <= 4)
+    }
+
     @Test fun aProcessThatDiesBetweenTheRequestAndItsAnswerMakesNoSecondRally() {
         val vm = app().open()
         vm.rally(10_000, 22_000, HOME)
@@ -531,6 +549,37 @@ class MarkQueueTest {
             }
         }
         gone.close()
+    }
+
+    /** Another screen reads a new analysis of the video. The queue hears of it there and asks nothing of its own. */
+    @Test fun aNewAnalysisThatAnotherScreenReadsLetsTheMarksGo() {
+        server.state = "CANCELLED"
+        val vm = waiting(server)
+        vm.watchAnalysis("A", startIfMissing = false)
+        vm.marksMayGo("A")
+        await("the refusal") { vm.analysis.value.markTrouble == MarkTrouble.NOT_TAKEN }
+        quiet(server, "a cancelled analysis")
+        server.jobId = "j2"
+        server.state = "FAILED"
+        server.requests.clear()
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the rally") { vm.marking.marks.isEmpty() }
+        assertEquals("the read of the screen", 1, server.requests.takeWhile { it != "POST /analyses/j2/rallies" }.size)
+    }
+
+    /** A screen that opens reads the match for itself, and the queue asks once. The read of the one is no reason to ask for the other. */
+    @Test fun theStatusOfAHiddenMatchReadsItOnceForItselfAndOnceForTheMarks() {
+        val vm = waiting(server)
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the refusal") { vm.analysis.value.jobLoad == JobLoad.NO_ACCESS }
+        vm.marksMayGo("A")
+        quiet(server, "the first screen")
+        server.requests.clear()
+        vm.watchAnalysis("A", startIfMissing = false)
+        vm.marksMayGo("A")
+        quiet(server, "the status")
+        assertEquals(List(2) { "GET /videos/video-1/analyses/latest" }, server.requests.toList())
     }
 
     /** The question of a stopped queue can get lost like any other. It is asked again without a tap, until the server has answered it. */
@@ -764,6 +813,24 @@ class MarkQueueTest {
     }
 
     /** One queue at a time: the one of a match that is no longer open does not go on beside the one of the match that is. */
+    /** A queue that stands ends when the app moves to another match, whatever that match looks like. A later call starts one that reads its own match. */
+    @Test fun aStoppedQueueEndsWithItsMatch() {
+        val other = match("B").copy(check = VideoCheck("video-2", VideoCheck.READY, null, null, null, null, 600_000, null, emptyList()))
+        val waits = match().copy(marking = Marking(jobId = "j1", durationMs = 600_000, marks = listOf(RallyMark(10_000, 22_000, HOME))))
+        val vm = app(StoredState(matches = listOf(waits, other)))
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the refusal") { vm.analysis.value.jobLoad == JobLoad.NO_ACCESS }
+        vm.marksMayGo("A")
+        quiet(server, "the first match")
+        vm.watchAnalysis("B", startIfMissing = false)
+        await("the refusal of the other") { vm.analysis.value.run { matchId == "B" && jobLoad == JobLoad.NO_ACCESS } }
+        settle()
+        server.refuse = { null }
+        vm.sendMarks("A")
+        await("the rally") { vm.state.value.matches.first { it.localId == "A" }.marking!!.marks.isEmpty() }
+    }
+
     @Test fun theQueueOfAnotherMatchTakesThePlaceOfTheOneThatRuns() {
         val other = match("B").copy(check = VideoCheck("video-2", VideoCheck.READY, null, null, null, null, 600_000, null, emptyList()))
         val vm = app(StoredState(matches = listOf(match(), other))).also { it.watchAnalysis("A", startIfMissing = false) }

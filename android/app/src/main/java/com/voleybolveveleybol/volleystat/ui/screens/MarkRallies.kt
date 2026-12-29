@@ -296,9 +296,10 @@ fun MarkRalliesScreen(
         saveFailed -> stringResource(R.string.store_save_failed)
         checkingCopy -> null
         source && marking.openServeMs != null -> size
-        failed && state.step != MarkStep.ENDED -> if (free && !source) marksLine(marking, analysis, position, waits, waitedLong) else null
+        // How the marks stand asks for no tap, and a match that does not play leaves nothing to ask for.
+        failed && state.step != MarkStep.ENDED -> marksLine(marking, analysis, position, waits, waitedLong)
         source -> stringResource(R.string.mark_no_copy)
-        nothingComes && !begun && free -> marksLine(marking, analysis, position, waits, waitedLong)
+        nothingComes && (free || stillOpen) -> marksLine(marking, analysis, position, waits, waitedLong)
         // Nothing is marked any more, so the next step is the first one again.
         said == News.DROPPED && state.step == MarkStep.FIRST -> stringResource(R.string.mark_first, serveName)
         stillOpen -> stringResource(R.string.mark_still_open_help, stringResource(R.string.mark_drop_serve))

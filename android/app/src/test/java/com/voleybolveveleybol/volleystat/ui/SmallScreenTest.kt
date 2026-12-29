@@ -1021,6 +1021,14 @@ class SmallScreenTest {
             on(phone, content = { Marks(open, 645_000) }) { assertFalse("an open rally on $phone", order()) }
         }
         // The bars of the system leave the steps three rows there. A rally in the way leaves only the steps back on, so the button follows them.
+        // The match has run into a rally or to its end, and no return to an open rally brought the button there.
+        on(side, content = { Marks(clash, 420_000) }) { assertTrue("a rally in the way of a match that played", order()) }
+        on(side, content = { Marks(whole.copy(openServeMs = 525_000), 900_000, ended = true) }) { assertTrue("the end, and a serve inside a rally", order()) }
+        on(side, content = { Marks(open, 900_000, ended = true) }) { assertFalse("the end asks for the winner", order()) }
+        // One row of steps pushes nothing away, so nothing moves.
+        on(Phone(891, 411, 1f), content = { Marks(open, 645_000, plays = false) }) {
+            assertTrue("one row", top(R.string.mark_drop_serve) > top(R.string.mark_forward_10))
+        }
         listOf(null, Bar.SIDE).forEach { bar ->
             on(side, bar = bar, content = { Marks(clash, 420_000, plays = false) }) {
                 assertEquals("'${text(R.string.mark_drop_serve)}' without a scroll, bar $bar", 1f, word(text(R.string.mark_drop_serve)).let { shows(it) / tall(it) }, 0.05f)

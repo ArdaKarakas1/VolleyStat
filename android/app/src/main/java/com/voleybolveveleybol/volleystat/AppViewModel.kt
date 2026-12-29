@@ -1822,10 +1822,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, VIDEO_GONE, NO_ACCESS }
 
     /** What the app knows about the match, as far as it decides whether its marks can go. */
-    private data class MarkGround(val open: Boolean, val job: Triple<String, String, Boolean>?, val load: JobLoad, val hidden: Boolean)
+    private data class MarkGround(val open: Boolean, val job: Triple<String, String, Boolean>?, val hidden: Boolean)
 
     private fun markGround(matchId: String, ui: AnalysisUi, state: AppUiState) = MarkGround(
-        ui.matchId == matchId, ui.job?.let { Triple(it.id, it.state, it.offersMarking) }, ui.jobLoad, state.matches.any { it.localId == matchId && it.noAccess },
+        ui.matchId == matchId, ui.job?.let { Triple(it.id, it.state, it.offersMarking) }, state.matches.any { it.localId == matchId && it.noAccess },
     )
 
     private suspend fun runMarks(matchId: String) {
@@ -1906,17 +1906,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun somethingChanged(matchId: String): Boolean = coroutineScope {
         val then = markGround(matchId, _analysis.value, _state.value)
         val change = async { combine(_analysis, _state) { ui, state -> markGround(matchId, ui, state) }.first { it != then } }
-        val wake = launch { markWake.receive() }
+        // A wake that comes in the same moment as a change stays in the channel for the next turn.
         select {
-            change.onJoin {}
-            wake.onJoin {}
-        }
-        // Both can come in the same moment, and a wake that was taken here is taken for good.
-        val woken = wake.isCompleted
-        val shown = change.isCompleted && then.hidden && !change.await().hidden
-        change.cancel()
-        wake.cancel()
-        woken || shown
+            change.onAwait { then.hidden && !it.hidden }
+            markWake.onReceive { true }
+        }.also { change.cancel() }
     }
 
     /** Why no mark of the match can go, as far as the app knows. Null when one can, or when the app has no job yet. */

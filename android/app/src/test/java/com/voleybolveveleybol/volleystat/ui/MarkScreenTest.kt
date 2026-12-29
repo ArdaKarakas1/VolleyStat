@@ -326,6 +326,10 @@ class MarkScreenTest {
         analysis = analysis.copy(markTrouble = MarkTrouble.VIDEO_GONE)
         app.waitForIdle()
         says(text(R.string.mark_video_gone))
+        // The queue has only lost a request, and the read of the job says already that no analysis can start here.
+        analysis = analysis.copy(jobLoad = JobLoad.NO_ANALYZER, markTrouble = MarkTrouble.RETRYING)
+        app.waitForIdle()
+        says(text(R.string.mark_not_taken))
     }
 
     private val play get() = app.onNodeWithContentDescription(text(R.string.editor_play))
@@ -408,6 +412,12 @@ class MarkScreenTest {
         show(fromServer = true)
         says(text(R.string.mark_ended))
         says(text(R.string.mark_ended_next))
+        // The list opens without the player.
+        control.failed = true
+        app.waitForIdle()
+        says(text(R.string.mark_ended_next))
+        control.failed = false
+        app.waitForIdle()
         play.assertIsNotEnabled()
         silent(text(R.string.mark_no_copy))
         silent(text(R.string.mark_no_copy_size, size))
@@ -463,12 +473,41 @@ class MarkScreenTest {
         app.waitForIdle()
         nothingComes()
         silent(text(R.string.mark_video_gone))
-        // The account has its match back, and the video comes from the server again.
-        analysis = AnalysisUi("m1")
+        // Before the first rally there is no more to say than its number.
+        val some = marking
+        marking = Marking(jobId = "j1", durationMs = 600_000)
+        app.waitForIdle()
+        says(text(R.string.mark_next, 1))
+        // No video comes to finish the open rally with either.
+        marking = some.copy(openServeMs = 38_000)
+        analysis = AnalysisUi("m1", JobLoad.VIDEO_MISSING)
         match = match.copy(noAccess = false)
+        app.waitForIdle()
+        says(text(R.string.mark_still_open, 3))
+        says(text(R.string.mark_video_gone))
+        silent(text(R.string.mark_still_open_help, text(R.string.mark_drop_serve)))
+        // The way out of a rally in the way needs no video.
+        marking = some.copy(openServeMs = 12_000)
+        app.waitForIdle()
+        says(text(R.string.mark_serve_inside, text(R.string.mark_drop_serve)))
+        marking = some
+        // The account has its match back, and the server has the video.
+        analysis = AnalysisUi("m1")
         app.waitForIdle()
         says(text(R.string.mark_no_copy_size, size))
         says(text(R.string.mark_no_copy))
+    }
+
+    /** What the server no longer sends is no matter for a video that is on the phone. */
+    @Test fun theCopyOnThePhonePlaysWhateverTheServerHas() {
+        listOf(false, true).forEach { hidden ->
+            match = match.copy(noAccess = hidden)
+            analysis = AnalysisUi("m1", if (hidden) JobLoad.NO_ACCESS else JobLoad.VIDEO_MISSING)
+            if (!hidden) show()
+            app.waitForIdle()
+            says(text(R.string.mark_first_play, text(R.string.mark_serve)))
+            silent(text(R.string.mark_next, 1))
+        }
     }
 
     /** The button that removes the match from the phone is not on this screen. What it takes along is said wherever the refusal is. */
@@ -479,6 +518,10 @@ class MarkScreenTest {
         show()
         app.onNodeWithText(text(R.string.match_no_access)).performScrollTo().assertIsDisplayed()
         app.onNodeWithText(text(R.string.mark_only_here_no_access, 1)).performScrollTo().assertIsDisplayed()
+        // The mark does not wait for the connection.
+        app.mainClock.advanceTimeBy(10_100)
+        app.waitForIdle()
+        silent(text(R.string.mark_waiting, 1))
         marking = marking.copy(marks = emptyList())
         app.waitForIdle()
         app.onNodeWithText(text(R.string.match_no_access)).assertExists()
