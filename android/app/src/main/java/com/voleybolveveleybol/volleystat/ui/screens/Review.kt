@@ -73,6 +73,7 @@ import com.voleybolveveleybol.volleystat.model.typedJersey
 import com.voleybolveveleybol.volleystat.model.winnerOf
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
 import com.voleybolveveleybol.volleystat.ui.components.EmptyState
+import com.voleybolveveleybol.volleystat.ui.components.IconTile
 import com.voleybolveveleybol.volleystat.ui.components.Notice
 import com.voleybolveveleybol.volleystat.ui.components.PointTypesDialog
 import com.voleybolveveleybol.volleystat.ui.components.PrimaryButton
@@ -297,7 +298,20 @@ private fun EndRow(title: String, body: String, first: ReviewCard? = null, onGo:
 private fun ReviewEnd(tally: ReviewTally, current: Boolean, onGo: (ReviewCard) -> Unit) {
     val decided = tally.stop == null && tally.openDetails == 0
     if (decided && current) {
-        EmptyState(R.drawable.ic_task_alt, stringResource(R.string.review_empty_title), stringResource(R.string.review_empty_body))
+        val title = stringResource(R.string.review_empty_title)
+        val body = stringResource(R.string.review_empty_body)
+        if (lyingDown()) {
+            // Beside the words the picture takes no height of its own. Above them it would push the rows below out of sight.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                IconTile(R.drawable.ic_task_alt)
+                Column(Modifier.weight(1f)) {
+                    SectionTitle(title)
+                    Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else {
+            EmptyState(R.drawable.ic_task_alt, title, body)
+        }
     } else {
         SectionTitle(stringResource(R.string.review_end_title))
     }

@@ -391,7 +391,8 @@ fun VolleyStatApp(
         var opened by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(shown.job?.id) {
             if (shown.job != null) {
-                if (opened) viewModel.loadReview(keepCursor = true, screen = entry.id)
+                // The user can go on in the range editor, while this screen is not there to write it down. Then only the state knows it.
+                if (opened || shown.reviewOpenedOn == entry.id) viewModel.loadReview(keepCursor = true, screen = entry.id)
                 else viewModel.loadReview(atRally = atRally, atScoreStop = atScoreStop, screen = entry.id)
             }
         }

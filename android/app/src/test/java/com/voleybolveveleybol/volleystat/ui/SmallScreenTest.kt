@@ -630,15 +630,22 @@ class SmallScreenTest {
 
     // ----- 08: the end -----
 
-    private val theEnd: @Composable () -> Unit = {
-        fun card(rally: Int, type: String, answer: String?) = ReviewCard("$type$rally", "r$rally", rally, type, if (type == ReviewCard.RALLY_WINNER) "SCORE" else "DETAIL", 2_000, 9_000, null, emptyList(), if (answer == null) "OPEN" else "ANSWERED", answer, 1)
-        val cards = listOf(
-            card(1, ReviewCard.RALLY_WINNER, ReviewCard.HOME), card(1, ReviewCard.TERMINAL_ACTION, ReviewCard.UNSURE),
-            card(2, ReviewCard.RALLY_WINNER, ReviewCard.AWAY), card(2, ReviewCard.TERMINAL_ACTION, "ATTACK"), card(2, ReviewCard.SCORER, ReviewCard.UNKNOWN_PLAYER),
-            card(3, ReviewCard.RALLY_WINNER, ReviewCard.UNSURE), card(4, ReviewCard.RALLY_WINNER, null),
-        )
-        ReviewScreen(match(), AnalysisUi("m1", JobLoad.READY, real, ReviewDeck(cards, 6, 7), cursor = 7), true, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
+    private fun endCard(rally: Int, type: String, answer: String?) = ReviewCard("$type$rally", "r$rally", rally, type, if (type == ReviewCard.RALLY_WINNER) "SCORE" else "DETAIL", 2_000, 9_000, null, emptyList(), if (answer == null) "OPEN" else "ANSWERED", answer, 1)
+    private fun end(vararg cards: ReviewCard): @Composable () -> Unit = {
+        val deck = ReviewDeck(cards.toList(), cards.count { !it.open }, cards.size)
+        ReviewScreen(match(), AnalysisUi("m1", JobLoad.READY, real, deck, cursor = cards.size), true, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
     }
+
+    private val theEnd = end(
+        endCard(1, ReviewCard.RALLY_WINNER, ReviewCard.HOME), endCard(1, ReviewCard.TERMINAL_ACTION, ReviewCard.UNSURE),
+        endCard(2, ReviewCard.RALLY_WINNER, ReviewCard.AWAY), endCard(2, ReviewCard.TERMINAL_ACTION, "ATTACK"), endCard(2, ReviewCard.SCORER, ReviewCard.UNKNOWN_PLAYER),
+        endCard(3, ReviewCard.RALLY_WINNER, ReviewCard.UNSURE), endCard(4, ReviewCard.RALLY_WINNER, null),
+    )
+    /** Every rally has its winner, and one point has no player. The report sends the person here for that one. */
+    private val theDecidedEnd = end(
+        endCard(1, ReviewCard.RALLY_WINNER, ReviewCard.HOME), endCard(1, ReviewCard.TERMINAL_ACTION, "OPPONENT_ERROR"),
+        endCard(2, ReviewCard.RALLY_WINNER, ReviewCard.AWAY), endCard(2, ReviewCard.TERMINAL_ACTION, "ATTACK"), endCard(2, ReviewCard.SCORER, ReviewCard.UNKNOWN_PLAYER),
+    )
 
     @Test fun theEndOfTheReviewOnAPhoneOnItsSideShowsWhatIsUndecidedAboveItsButtons() {
         val ways = listOf(text(R.string.action_go_to_rally, 3), text(R.string.review_go_open), text(R.string.action_open_report))
@@ -659,12 +666,31 @@ class SmallScreenTest {
         on(usual, content = theEnd) { assertEquals(3, ways.map { button(it).fetchSemanticsNode().positionInRoot.y }.toSet().size) }
     }
 
+    @Test fun aDecidedReviewOnAPhoneOnItsSideStillShowsWhatIsUnknown() {
+        val row = text(R.string.review_end_unknown_players, 1)
+        listOf(Phone(740, 360, 1f), Phone(800, 360, 1f), Phone(640, 360, 1f), Phone(568, 320, 1f)).forEach { phone ->
+            on(phone, bar = Bar.SIDE, content = theDecidedEnd) {
+                listOf(text(R.string.review_empty_title), text(R.string.review_empty_body), row).forEach { words ->
+                    val node = word(words).fetchSemanticsNode()
+                    assertTrue("'$words' shows ${node.boundsInRoot.height / density} of ${node.size.height / density} dp on $phone", node.size.height > 0 && node.boundsInRoot.height >= node.size.height - 1)
+                }
+                reach("the way to the rally on $phone", button(text(R.string.action_go_to_rally, 2)))
+            }
+        }
+    }
+
     @Test fun theEndOfTheReviewInPictures() {
         listOf(
             Triple(Phone(740, 360, 1f), false, "08_dogrulama_sonu_yatay"), Triple(Phone(740, 360, 1f), true, "08_dogrulama_sonu_yatay_koyu"),
             Triple(Phone(568, 320, 1f), false, "kucuk_08_dogrulama_sonu_yatay"), Triple(usual, false, "08_dogrulama_sonu_belirsizler"), Triple(smallest, true, "kucuk_08_dogrulama_sonu_belirsizler_koyu"),
         ).forEach { (phone, dark, name) ->
             on(phone, bar = if (phone.width > phone.height) Bar.SIDE else Bar.BELOW, dark = dark, content = theEnd) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }
+        }
+        listOf(
+            Triple(Phone(740, 360, 1f), false, "08_dogrulama_sonu_oyuncusuz_yatay"), Triple(Phone(740, 360, 1f), true, "08_dogrulama_sonu_oyuncusuz_yatay_koyu"),
+            Triple(Phone(568, 320, 1f), false, "kucuk_08_dogrulama_sonu_oyuncusuz_yatay"), Triple(usual, false, "08_dogrulama_sonu_oyuncusuz"),
+        ).forEach { (phone, dark, name) ->
+            on(phone, bar = if (phone.width > phone.height) Bar.SIDE else Bar.BELOW, dark = dark, content = theDecidedEnd) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }
         }
         listOf(Phone(568, 320, 1.5f) to "kucuk_08_dogrulama_oyuncu_buyuk_yazi_yatay", Phone(740, 360, 1f) to "08_dogrulama_oyuncu_yatay").forEach { (phone, name) ->
             on(phone, bar = Bar.SIDE, content = whoScored(jerseys, real)) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }

@@ -36,12 +36,13 @@ class PhoneCopy(
     /**
      * The address of the copy, or null when the players have to ask the server: the file is gone or another one, the permission
      * for it is gone, or something else is in doubt. [sha256] is the digest the server confirmed. The comparison of a gallery video
-     * reads the whole file, once for as long as the file does not change. It ends early, without a result, when [stopped] says so.
+     * reads the whole file, once for as long as the file does not change. [onRead] runs before it does: the file has no proof, or
+     * has lost the one it had. The comparison ends early, without a result, when [stopped] says so.
      */
-    fun find(video: LocalVideo, sha256: String?, stopped: () -> Boolean = { false }): Uri? = try {
+    fun find(video: LocalVideo, sha256: String?, onRead: () -> Unit = {}, stopped: () -> Boolean = { false }): Uri? = try {
         when (video.source) {
             VideoSource.CAMERA -> recording(video)
-            VideoSource.GALLERY -> galleryVideo(video, sha256, stopped)
+            VideoSource.GALLERY -> galleryVideo(video, sha256, onRead, stopped)
         }
     } catch (error: Exception) {
         // A permission that ended with the last start of the phone comes as a SecurityException, a deleted file as an IOException,
@@ -65,7 +66,7 @@ class PhoneCopy(
      * file. Only the digest proves it, and the proof ends when the length of the file or the time of its last change is another one.
      * A phone that tells no such time leaves the length alone to go by.
      */
-    private fun galleryVideo(video: LocalVideo, sha256: String?, stopped: () -> Boolean): Uri? {
+    private fun galleryVideo(video: LocalVideo, sha256: String?, onRead: () -> Unit, stopped: () -> Boolean): Uri? {
         val uri = Uri.parse(video.location)
         if (sha256 == null || !liesOnThePhone(uri)) return null
         // Looked at before the comparison reads: a change in the middle of it then ends the proof at the next question.
@@ -73,6 +74,7 @@ class PhoneCopy(
         if (size != video.sizeBytes) return null
         val file = video.location to sha256
         if (proven[file] == changed) return uri
+        onRead()
         val digest = resolver.openInputStream(uri)?.use { sha256Of(it, stopped) }
         if (digest != sha256) return null
         proven[file] = changed

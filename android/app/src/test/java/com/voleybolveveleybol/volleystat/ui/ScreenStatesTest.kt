@@ -287,6 +287,18 @@ class ScreenStatesTest {
         assertEquals(false, shown(text(R.string.action_retry)))
     }
 
+    @Test fun theEndCallsNothingDecidedWhileTheFirstNewCardsAreOnTheirWay() {
+        // Nothing has failed. The person comes back to the end, and the server may hold a question the phone has not seen.
+        var ui by mutableStateOf(atTheEnd(card(1, "HOME")).copy(cardReads = CardReads(asked = 2, settled = 1)))
+        show { ReviewScreen(match, ui, true, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_loading)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_title)).assertIsDisplayed()
+        listOf(R.string.review_empty_title, R.string.review_empty_body).forEach { assertEquals(false, shown(text(it))) }
+        ui = ui.copy(cardReads = CardReads(asked = 2, settled = 2))
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.review_loading)))
+    }
+
     @Test fun aCardThatIsGoneIsNamedOnTheCardAfterItAndAtTheEnd() {
         var ui by mutableStateOf(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1), reviewProblem = ReviewProblem.CARD_GONE))
         show { ReviewScreen(match, ui, false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }
@@ -518,12 +530,15 @@ class ScreenStatesTest {
     @Test fun theMissingDetailsOfTheVideoAreNotCountedUnderTheNumbersOfOneMatch() {
         val report = twoMatches.copy(ralliesVerified = 40, coverage = listOf(Coverage("RALLY_WINNER", 40, 40), Coverage("TERMINAL_ACTION", 40, 12), Coverage("SCORER", 36, 5)))
         val missing = text(R.string.report_details_missing, 28, 31)
-        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}, detail = true) }
         compose.onNodeWithText(missing).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.report_details_way)).performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithText(text(R.string.part_match, 2)).filter(hasClickAction()).onFirst().performScrollTo().performClick()
         assertFalse(shown(missing))
-        // The switch is for the whole review, so it stays.
+        assertFalse("\"these questions\" are the ones the counts above it name", shown(text(R.string.report_details_way)))
+        // The switch and the way to the review are for the whole video, so they stay.
         compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_go_review)).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun aRecountThatDropsTheChosenPartShowsTheWholeVideoAgain() {
