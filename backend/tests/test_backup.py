@@ -789,6 +789,61 @@ def test_a_folder_under_two_names_is_one_folder(storage, folder, tmp_path, copie
     assert not [line for line in said(caplog) if "shows none" in line]
 
 
+def test_a_disk_that_comes_back_under_another_path_is_the_same_disk(storage, folder, tmp_path, copies, fake_clock, caplog):
+    """Windows gives the disk E: in place of D:, and the operator changes the setting. A renamed folder stands for that
+    here. The server must not go on looking for the files it has removed itself."""
+    session_for(storage, "test.giden")
+    looking = keeper(storage, folder, fake_clock)
+    for _day in range(2):
+        looking.run_once()
+        fake_clock.advance(DAY)
+    elsewhere = tmp_path / "baska harf"
+    folder.rename(elsewhere)
+    looking = keeper(storage, elsewhere, fake_clock)
+    looking.run_once()
+    assert len(names(elsewhere)) == 3
+    delete_user(storage, "test.giden")
+    caplog.clear()
+    looking.run_once()
+    assert len(names(elsewhere)) == 1 and b"test.giden" not in all_bytes(elsewhere)
+    assert [(copy.folder, copy.name) for copy in copies.known()[1]] == [(elsewhere, names(elsewhere)[0])]
+    assert not [line for line in said(caplog) if str(folder) in line]
+
+
+@pytest.mark.parametrize("sign", ["there", "another name", "another place"])
+def test_a_folder_that_only_looks_like_the_missing_one_is_another(storage, folder, tmp_path, copies, sign):
+    """The path is there, or no file of it shows here, or the files were copied to another disk. The old copies on the first
+    disk stay in the table then."""
+    made = copies.keep(folder, at_once=True).made
+    second = tmp_path / "ikinci"
+    if sign == "there":
+        shutil.copytree(folder, second)
+        execute(storage, "UPDATE backup_copies SET disk=?", backup._place(second)[0] + "0a1b2c3d")
+    else:
+        folder.rename(second)
+        if sign == "another name":
+            (second / made.name).unlink()
+        else:
+            execute(storage, "UPDATE backup_copies SET disk='1:1:0a1b2c3d'")
+    copies._one_path(second)
+    assert [copy.folder for copy in copies.known()[1]] == [folder]
+
+
+def test_only_the_disk_that_moved_takes_its_rows_along(storage, folder, tmp_path, copies):
+    """Two disks took turns at the old path. The other one is still away, and its old files are still looked for there. A
+    folder that is not there is no disk that moved."""
+    made = copies.keep(folder, at_once=True).made
+    execute(storage, "INSERT INTO backup_copies(folder, name, deletion_mark, copied_at, size_bytes, whole, disk)"
+                     " VALUES(?,'volleystat-20260101T000000Z-0a1b2c3d-0000000000000001.sqlite3','0000000000000001',1,1,1,"
+                     "'zzzzzzzz')", str(folder))
+    second = tmp_path / "ikinci"
+    copies._one_path(second)
+    assert {copy.folder for copy in copies.known()[1]} == {folder}
+    folder.rename(second)
+    copies._one_path(second)
+    assert {(copy.folder, copy.name == made.name) for copy in copies.known()[1]} == {(second, True), (folder, False)}
+
+
 def test_a_folder_is_forgotten_under_its_other_name_too(storage, folder, tmp_path, copies):
     link = tmp_path / "baglanti"
     link.symlink_to(folder, target_is_directory=True)

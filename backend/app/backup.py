@@ -506,7 +506,7 @@ class Backups:
             try:
                 if not folder.is_dir():
                     raise Refused("FOLDER_MISSING", folder=folder)
-                self._one_spelling(folder)
+                self._one_path(folder)
                 return self._keep(folder, daily, at_once)
             except (OSError, sqlite3.Error) as error:
                 if self._stopping.is_set():
@@ -573,7 +573,7 @@ class Backups:
         """Forget the copies that the folder no longer shows, because they are gone for good, and return how many of
         them were from before a deletion. Raises Refused while it shows them all, because then they can be removed."""
         with self._alone(LOCK_WAIT_SECONDS):
-            self._one_spelling(folder)
+            self._one_path(folder)
             mark, copies = self.known()
             copies = [copy for copy in copies if copy.folder == folder]
             unseen = self.unseen()
@@ -614,17 +614,21 @@ class Backups:
                 db.execute("INSERT INTO backup_state(id, storage_id) VALUES(1, ?)", (storage_id,))
         return storage_id
 
-    def _one_spelling(self, folder: Path) -> None:
+    def _one_path(self, folder: Path) -> None:
         """Write every row of this folder under the path that names it now. One folder under two paths would look like
-        two: a copy made through one of them would be missing in the other."""
+        two: a copy made through one of them would be missing in the other. The path changes too when a disk comes back
+        under another one, for instance as E: in place of D:. The server knows the disk by the place of the folder and by
+        a file of the table that shows here while the old path is gone."""
+        place = _place(folder)
         with self._connect() as db:
-            known = [row["folder"] for row in db.execute("SELECT DISTINCT folder FROM backup_copies WHERE folder<>?",
-                                                         (str(folder),))]
-        others = [other for other in known if same_folder(Path(other), folder)]
-        if others:
+            rows = db.execute("SELECT folder, name, disk FROM backup_copies WHERE folder<>?", (str(folder),)).fetchall()
+        moved = {(row["folder"], row["disk"]) for row in rows if same_folder(Path(row["folder"]), folder) or (
+            place is not None and row["disk"].startswith(place[0]) and _place(Path(row["folder"])) is None
+            and os.path.exists(folder / row["name"]))}
+        if moved:
             with self._connect(write=True) as db:
-                db.executemany("UPDATE OR REPLACE backup_copies SET folder=? WHERE folder=?",
-                               [(str(folder), other) for other in others])
+                db.executemany("UPDATE OR REPLACE backup_copies SET folder=? WHERE folder=? AND disk=?",
+                               [(str(folder), *other) for other in sorted(moved)])
 
     def _files(self, folder: Path) -> tuple[dict[str, Copy], dict[str, Copy], dict[str, Copy], set[str]]:
         """What the table knows of the folder and what the folder shows, by name: the rows, the copies of this storage,

@@ -73,6 +73,7 @@ Sunucu her gün bir kopya alır ve son yedi günün birer kopyasını tutar. Sun
 - **Kopyada olmayanlar:** Videolar, davetler ve davet kodlarının anahtarı (`link.key`). Disk bozulursa videolar kaybolur ve kaptanlar davetlerini yeniler.
 - **Silme:** Bir kişi hesabını ya da maçını silince sunucu yeni bir kopya alır ve eski kopyaların hepsini siler. Bu yüzden kopyalar yanlışlıkla silinen bir maçı geri getirmez. Klasör o anda yoksa sunucu bunu unutmaz ve klasör gelince işi tamamlar. Kopyayı başka bir yere elle taşırsanız sunucu o dosyayı silemez.
 - **Klasörün yeri:** Diskin kökü yerine diskte açtığınız bir klasörü gösterin. Buluta eşitlenen bir klasör göstermeyin. Böyle bir klasör kişilerin bilgisini internete gönderir ve silinen dosyaların eski sürümlerini saklayabilir. SSD de silinen baytları bir süre tutabilir.
+- **Diskin yolu değişirse:** Windows diske başka bir harf verebilir, macOS adın sonuna bir sayı ekleyebilir. Ayara yeni yolu yazın ve sunucuyu yeniden başlatın. Sunucu diski tanırsa kayıtları yeni yola taşır. `status` eski yolu göstermeyi sürdürürse eski yol için `backup --forget` çalıştırın ve diskteki dosyalara dokunmayın.
 - **İki disk:** İki diski sırayla takıyorsanız klasörlere farklı adlar verin, örneğin `volleystat-a` ve `volleystat-b`. Sunucu takılı olmayan diskteki eski kopyaları ancak siz o diski takınca siler.
 
 Sunucunun durumunu ve kopyaları şu komutlar gösterir ve yönetir:
@@ -87,7 +88,7 @@ python -m app.admin backup --forget "/yol/klasor"
 - `status` sunucunun çalışıp çalışmadığını, eksikleri ve en yeni kopyanın yaşını yazar.
 - `backup` hemen bir kopya alır. Komut önce ayardaki klasörü, ayar o terminalde yoksa sunucunun son açılıştaki klasörünü kullanır.
 - `backup --to` başka bir klasöre kopya alır. Sunucu bu klasöre her gün kopya almaz, ama her silmeden sonra oradaki kopyayı da yeniler.
-- `backup --forget` kaybolan bir diskteki kopyaların kaydını siler. Sunucu o kopyaları artık aramaz ve onları ancak ayardaki klasörde yeniden görürse temizler. Diski bulursanız klasördeki adında `volleystat` geçen bütün dosyaları siz silin.
+- `backup --forget` kaybolan bir diskteki kopyaların kaydını siler. Sunucu o kopyaları artık o yolda aramaz ve onları ancak ayardaki klasörde yeniden görürse temizler. Kaybolan diski sonra bulursanız klasördeki adında `volleystat` geçen bütün dosyaları siz silin.
 
 Sunucunun diski bozulduysa sunucuyu yeni bilgisayara kurun ve ilk açılıştan önce veritabanını geri yükleyin:
 

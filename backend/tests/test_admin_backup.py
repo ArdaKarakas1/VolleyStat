@@ -267,7 +267,8 @@ def test_a_folder_whose_copies_are_gone_is_forgotten_by_hand(storage, folder, co
         f' çalıştır: python -m app.admin backup --forget "{folder}"'])
     # The copy is a current one now. A deletion tomorrow will not reach it, so the operator has to hear of it today.
     forgotten = f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi."
-    delete_it = ("Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil.")
+    delete_it = ("Sunucu bu kopyaları artık bu yolda aramaz. Aynı disk şimdi başka bir yolda kopya klasörünse dosyalara dokunma."
+                 " Diski kaybettiysen ve sonra bulursan klasördeki adında volleystat geçen bütün dosyaları sil.")
     assert command("backup", "--forget", folder) == (0, [forgotten, delete_it], [])
     assert command("backup", "--to", folder)[0] == 0
     copy_in(folder).unlink()
@@ -432,14 +433,16 @@ def test_a_folder_of_another_system_can_be_forgotten(storage, folder, command, m
     assert said_of_copies(command("status")[1])[-3:] == lines
     assert command("backup", "--forget", r"D:\volleystat") == (0, [
         r"Komut D:\volleystat klasöründe bulamadığı kopyaların kaydını sildi.",
-        "Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil."], [])
+        "Sunucu bu kopyaları artık bu yolda aramaz. Aynı disk şimdi başka bir yolda kopya klasörünse dosyalara dokunma."
+        " Diski kaybettiysen ve sonra bulursan klasördeki adında volleystat geçen bütün dosyaları sil."], [])
     assert said_of_copies(command("status")[1])[-1] == "Silinen bilgileri hâlâ tutan kopya: 0"
     # Every other name is one of this system.
     copy_in(folder).unlink()
     monkeypatch.chdir(folder.parent)
     assert command("backup", "--forget", folder.name)[:2] == (0, [
         f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.",
-        "Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil."])
+        "Sunucu bu kopyaları artık bu yolda aramaz. Aynı disk şimdi başka bir yolda kopya klasörünse dosyalara dokunma."
+        " Diski kaybettiysen ve sonra bulursan klasördeki adında volleystat geçen bütün dosyaları sil."])
 
 
 def test_a_restore_of_a_folder_names_its_newest_copy(storage, folder, tmp_path, command):

@@ -265,8 +265,10 @@ def backup_forget(db_path: Path, storage: Path, named: str) -> int:
     print(f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.")
     if outdated:
         print(f"Bu kopyalardan {outdated} tanesi bir silmeden önceye ait.")
-    # Said for current ones too: the next deletion makes old ones of them, and nobody will tell the operator then.
-    print("Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil.")
+    # Said for current ones too: the next deletion makes old ones of them, and nobody will tell the operator then. A disk
+    # with a new letter is not lost, and what lies on it can be the only copies there are.
+    print("Sunucu bu kopyaları artık bu yolda aramaz. Aynı disk şimdi başka bir yolda kopya klasörünse dosyalara dokunma."
+          " Diski kaybettiysen ve sonra bulursan klasördeki adında volleystat geçen bütün dosyaları sil.")
     return 0
 
 
