@@ -120,7 +120,7 @@ def find_rallies(
     settings = settings or FinderSettings()
     streams = probe(path, demuxer)
     wanted = _wanted(streams, inputs)
-    fps = _sampled_fps(streams.frame_rate, settings) if PICTURE in wanted else 0.0
+    fps, few_pictures = _sampled_fps(streams.frame_rate, settings) if PICTURE in wanted else (0.0, False)
     seconds = streams.duration_ms / 1000
     expected = max(1, round(seconds * fps)) if PICTURE in wanted else 0
     work = _Progress(progress, expected, max(1, round(seconds * _PICTURES_PER_SOUND_SECOND)) if SOUND in wanted else 0)
@@ -146,7 +146,7 @@ def find_rallies(
         duration_ms=streams.duration_ms,
         inputs=tuple(name for name, used in ((PICTURE, pictures), (SOUND, sound)) if used is not None),
         reasons=reasons(pictures, camera, None if evidence is None else evidence.camera_places, sound, sound_share, settings,
-                        sound_wanted=SOUND in INPUTS[inputs]),
+                        few_pictures=few_pictures, sound_wanted=SOUND in INPUTS[inputs]),
         frames_processed=None if pictures is None else len(pictures.change),
         frames_expected=None if pictures is None else expected,
         picture_grain=None if pictures is None or pictures.grain is None else round(pictures.grain, 2),
@@ -173,12 +173,12 @@ def _wanted(streams: Streams, inputs: str) -> tuple[str, ...]:
     return wanted
 
 
-def _sampled_fps(frame_rate: float, settings: FinderSettings) -> float:
-    """The rate next to the wanted one that takes every n-th picture of the video, or the
-    wanted one when that would leave too few pictures."""
+def _sampled_fps(frame_rate: float, settings: FinderSettings) -> tuple[float, bool]:
+    """The rate next to the wanted one that takes every n-th picture of the video, and whether
+    that leaves too few. Then it is the wanted rate, as long as the video has so many."""
     every_nth = frame_rate / max(1, round(frame_rate / settings.sample_fps))
-    too_few = every_nth < settings.least_fps_share * settings.sample_fps < frame_rate
-    return settings.sample_fps if too_few else every_nth
+    too_few = every_nth < settings.least_fps_share * settings.sample_fps
+    return settings.sample_fps if too_few and frame_rate > settings.sample_fps else every_nth, too_few
 
 
 def _read_picture(path: Path, streams: Streams, fps: float, settings: FinderSettings, demuxer: str | None,

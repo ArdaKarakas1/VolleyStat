@@ -29,7 +29,7 @@ TOO_GRAINY = "PICTURE_TOO_GRAINY"       # grain of the sensor, or stripes of a l
 CAMERA_SWAYS = "CAMERA_SWAYS"
 CAMERA_WAS_MOVED = "CAMERA_WAS_MOVED"   # and then stood still in another place
 GRAINY_PICTURE = "GRAINY_PICTURE"
-FEW_PICTURES = "FEW_PICTURES"           # the video has fewer pictures per second than the finder was set for
+FEW_PICTURES = "FEW_PICTURES"           # it has fewer pictures a second than the finder needs, or not at even times
 NO_SOUND = "NO_SOUND"
 PART_WITHOUT_SOUND = "PART_WITHOUT_SOUND"
 NO_WHISTLE = "NO_WHISTLE"               # the sound is there and the referee can not be heard in most of it
@@ -71,18 +71,17 @@ def refusal(features: PictureFeatures, camera: CameraWork | None, free_share: fl
 
 
 def reasons(features: PictureFeatures | None, camera: CameraWork | None, camera_places: int | None, sound: SoundSigns | None,
-            sound_share: float | None, settings: FinderSettings, *, sound_wanted: bool) -> tuple[str, ...]:
+            sound_share: float | None, settings: FinderSettings, *, few_pictures: bool, sound_wanted: bool) -> tuple[str, ...]:
     """Every trouble of the used inputs. A sound that nobody asked for is not missed."""
     found = []
     if camera is not None and camera.sway > settings.sway_share:
         found.append(CAMERA_SWAYS)
     if camera_places is not None and camera_places > 1:
         found.append(CAMERA_WAS_MOVED)
-    if features is not None:
-        if features.grain is not None and features.grain > settings.much_grain:
-            found.append(GRAINY_PICTURE)
-        if 1 / features.seconds_per_picture < settings.least_fps_share * settings.sample_fps:
-            found.append(FEW_PICTURES)
+    if features is not None and features.grain is not None and features.grain > settings.much_grain:
+        found.append(GRAINY_PICTURE)
+    if few_pictures:
+        found.append(FEW_PICTURES)
     if sound is None:
         if sound_wanted:
             found.append(NO_SOUND)

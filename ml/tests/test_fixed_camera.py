@@ -663,7 +663,7 @@ def test_after_the_stand_was_moved_the_players_stand_somewhere_else(three_times_
     assert evidence.flights["air_spots"].sum() == pytest.approx(before.flights["air_spots"].sum() + later.flights["air_spots"].sum(), rel=0.02)
     # The usual movement is 1 in both places.
     assert [np.median(evidence.movement[:1210]), np.median(evidence.movement[1210:])] == pytest.approx([1, 1])
-    found = reasons(features, camera_work(features, SETTINGS), evidence.camera_places, None, None, SETTINGS, sound_wanted=False)
+    found = reasons(features, camera_work(features, SETTINGS), evidence.camera_places, None, None, SETTINGS, few_pictures=False, sound_wanted=False)
     assert fixed_camera.CAMERA_WAS_MOVED in found
 
 
@@ -691,7 +691,7 @@ def judged(pictures):
     features, evidence = evidence_of(pictures)
     camera = camera_work(features, SETTINGS)
     return (refusal(features, camera, evidence.free_share, SETTINGS),
-            reasons(features, camera, evidence.camera_places, None, None, SETTINGS, sound_wanted=False))
+            reasons(features, camera, evidence.camera_places, None, None, SETTINGS, few_pictures=False, sound_wanted=False))
 
 
 def test_a_camera_on_a_stand_suits_the_finder(drawn_pictures):
@@ -769,7 +769,7 @@ def test_a_match_without_a_referee_does_not_pay_for_missing_whistles(drawn_signs
     features = sound_features(iter(drawn_signs[1]), SETTINGS)
     signs = sound_signs(features._replace(tone=np.zeros_like(features.tone)), SETTINGS)
     assert not len(signs.whistles) and not signs.referee.any() and signs.heard.all()
-    assert reasons(None, None, None, signs, 1.0, SETTINGS, sound_wanted=True) == (fixed_camera.NO_WHISTLE,)
+    assert reasons(None, None, None, signs, 1.0, SETTINGS, few_pictures=False, sound_wanted=True) == (fixed_camera.NO_WHISTLE,)
     evidence = evidence_of(np.stack(list(court_clips.pictures()))[::2])[1]
     with_sound, alone = rallies.find(evidence, signs, SETTINGS), rallies.find(evidence, None, SETTINGS)
     assert [rally.points for rally in with_sound] == pytest.approx([rally.points for rally in alone], abs=1.0)
@@ -817,10 +817,16 @@ def test_the_size_of_the_blocks_of_sound_makes_no_difference(drawn_signs):
     assert sound_features(iter([samples[:100], samples[100:500]]), SETTINGS) is None
 
 
-@pytest.mark.parametrize("frame_rate, sampled", [(25, 12.5), (30, 15), (30000 / 1001, 15000 / 1001), (50, 12.5), (60, 12), (24, 12), (10, 10),
-                                                 (18.75, 12.5), (20, 12.5)])   # every second picture would be too few
+@pytest.mark.parametrize("frame_rate, sampled", [(25, 12.5), (30, 15), (30000 / 1001, 15000 / 1001), (50, 12.5), (60, 12), (24, 12)])
 def test_every_nth_picture_is_sampled_so_that_none_is_shown_twice(frame_rate, sampled):
-    assert fixed_camera._sampled_fps(frame_rate, SETTINGS) == pytest.approx(sampled)
+    assert fixed_camera._sampled_fps(frame_rate, SETTINGS) == (pytest.approx(sampled), False)
+
+
+# A phone that gives 25 pictures a second for one half of the match and 12.5 for the other has
+# a mean rate of 18.75, and every second picture would leave 9.4.
+@pytest.mark.parametrize("frame_rate, sampled", [(18.75, 12.5), (20, 12.5), (10, 10)])
+def test_a_rate_that_leaves_too_few_pictures_is_reported(frame_rate, sampled):
+    assert fixed_camera._sampled_fps(frame_rate, SETTINGS) == (sampled, True)
 
 
 def test_a_video_of_few_pictures_says_so(hall, ffmpeg, tmp_path):

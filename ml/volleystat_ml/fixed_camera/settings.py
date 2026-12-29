@@ -22,9 +22,9 @@ class FinderSettings:
     # --- the picture that is looked at -------------------------------------------------
     # Pictures per second. The finder takes every n-th picture of the video, with the n
     # that comes nearest to this rate, so that no picture is shown twice. Where that would
-    # leave less than this share of the rate, it takes the rate itself; phones change the
-    # rate during a recording, and only its mean value is known. A video that has less than
-    # this share on its own is worked on and reported.
+    # leave less than this share of the rate, it takes the rate itself, as long as the video
+    # has so many, and reports it: phones change the rate during a recording, and only its
+    # mean value is known.
     sample_fps: float = 12.5
     least_fps_share: float = 0.85
     picture_side_px: int = 180
