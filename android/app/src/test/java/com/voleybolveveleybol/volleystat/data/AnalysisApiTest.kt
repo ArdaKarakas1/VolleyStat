@@ -2,6 +2,10 @@ package com.voleybolveveleybol.volleystat.data
 
 import com.voleybolveveleybol.volleystat.BuildConfig
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
+import com.voleybolveveleybol.volleystat.model.MatchKind
+import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.ServerMatch
+import com.voleybolveveleybol.volleystat.model.VideoCheck
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONArray
@@ -17,7 +21,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** What the app reads of an analysis that found nothing, and of the list a person makes after it (docs/API_V1.md, section 3). */
+/** What the app reads of an analysis that found nothing, of the list a person makes after it (docs/API_V1.md, section 3) and of the account's matches. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AnalysisApiTest {
@@ -91,6 +95,62 @@ class AnalysisApiTest {
             401 to "AUTH_REQUIRED", 401 to "LOGIN_FAILED", 408 to "REQUEST_TIMEOUT", 429 to "RATE_LIMITED", 403 to "HTTP_403", 404 to "HTTP_404",
             500 to "INTERNAL", 503 to "SERVER_BUSY", 200 to "UNEXPECTED_ANSWER", 302 to "HTTP_302",
         ).forEach { (status, code) -> assertFalse("$status $code", refuses(status, code)) }
+    }
+
+    // ----- The list of the account's matches (docs/API_V1.md, section 1) -----
+
+    /** A match as server 0.14 sends it: every part is the answer of its single route, or null. */
+    private fun match(id: String) = JSONObject().put("id", id).put("homeTeamName", "Ev").put("awayTeamName", "Konuk")
+        .put("name", JSONObject.NULL).put("playedOn", JSONObject.NULL).put("venue", JSONObject.NULL).put("kind", "TRAINING")
+        .put("rules", JSONObject().put("setsToWin", 3).put("setTarget", 25).put("decidingSetTarget", 15).put("winBy", 2).put("decidingSetNumber", 5))
+        .put("status", "PERSONAL").put("createdAt", "2026-12-29T16:18:51Z")
+        .put("upload", JSONObject.NULL).put("video", JSONObject.NULL).put("analysis", JSONObject.NULL)
+
+    @Test fun theListNamesEveryPartOfAMatchAndAMissingPartStaysMissing() {
+        val video = JSONObject().put("id", "v1").put("videoId", "v1").put("matchId", "m1").put("status", "READY").put("sizeBytes", 5_000_000_000).put("sha256", "ab")
+            .put("quality", JSONObject().put("rejectCode", JSONObject.NULL).put("warnings", JSONArray(listOf("LOW_RESOLUTION")))
+                .put("media", JSONObject().put("width", 1920).put("height", 1080).put("fpsAverage", 30.0).put("durationMs", 5_400_000).put("codec", "h264")))
+        val full = match("m1").put("name", "Final").put("playedOn", "2026-12-28").put("venue", "Salon").put("kind", "OFFICIAL")
+            .put("rules", JSONObject().put("setsToWin", 2).put("setTarget", 21).put("decidingSetTarget", 15).put("winBy", 2).put("decidingSetNumber", 3))
+            .put("video", video).put("analysis", job("COMPLETE", "NO_RALLIES_FOUND", rallies = 3).put("listConfirmed", true))
+        val sending = match("m2").put("upload", JSONObject().put("uploadId", "u2").put("nextOffset", 4_194_304).put("sizeBytes", 9_000_000).put("status", "UPLOADING").put("videoId", JSONObject.NULL))
+        answer(JSONObject().put("matches", JSONArray(listOf(full, sending, match("m3")))))
+        val at = 1_798_561_131_000
+        assertEquals(
+            listOf(
+                ServerMatch(
+                    "m1", "Ev", "Konuk", at, "Final", "2026-12-28", "Salon", MatchKind.OFFICIAL, MatchRules(2, 21, 15),
+                    check = VideoCheck("v1", "READY", null, 1920, 1080, 30.0, 5_400_000, "h264", listOf("LOW_RESOLUTION"), sizeBytes = 5_000_000_000),
+                    analysis = AnalysisSummary("j1", "COMPLETE", mock = false, reviewOpen = 3, reviewTotal = 3, failureCode = "NO_RALLIES_FOUND", listConfirmed = true),
+                ),
+                ServerMatch("m2", "Ev", "Konuk", at, uploadId = "u2", sentBytes = 4_194_304),
+                ServerMatch("m3", "Ev", "Konuk", at),
+            ),
+            client.matches(),
+        )
+        assertEquals("/v1/matches", server.takeRequest().path)
+    }
+
+    /** Neither says that the account has no match, so none of them reads as an empty list. */
+    @Test fun anAnswerThatIsNoListIsAFailedQuestion() {
+        fun error(status: Int, body: String, type: String = "application/json"): ApiException {
+            server.enqueue(MockResponse().setResponseCode(status).setHeader("Content-Type", type).setBody(body))
+            return runCatching { client.matches() }.exceptionOrNull() as ApiException
+        }
+        fun envelope(code: String) = JSONObject().put("error", JSONObject().put("code", code).put("message", code).put("details", JSONObject())).toString()
+        assertEquals("a server before 0.14", "METHOD_NOT_ALLOWED", error(405, envelope("METHOD_NOT_ALLOWED")).code)
+        assertEquals(404, error(404, envelope("NOT_FOUND")).status)
+        listOf("{}", "{\"matches\":{}}", "{\"matches\":[{\"id\":\"m1\"}]}", JSONObject().put("matches", JSONArray(listOf(match("m1").put("createdAt", "dün")))).toString())
+            .forEach { assertEquals(it, "UNEXPECTED_ANSWER", error(200, it).code) }
+        assertTrue("the login page of a network", error(200, "<html></html>", "text/html").answeredByAnother)
+    }
+
+    @Test fun aQuestionAboutOneMatchTellsAnAnswerFromAPageOfAnotherNetwork() {
+        answer(match("m1"))
+        client.findMatch("m1")
+        assertEquals("/v1/matches/m1", server.takeRequest().path)
+        server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "text/html").setBody("<html></html>"))
+        assertTrue((runCatching { client.findMatch("m1") }.exceptionOrNull() as ApiException).answeredByAnother)
     }
 
     private fun report(proposed: Any, failure: String?): JSONObject {

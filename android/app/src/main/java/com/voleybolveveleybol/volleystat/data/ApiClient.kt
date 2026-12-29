@@ -11,6 +11,7 @@ import com.voleybolveveleybol.volleystat.model.InviteInfo
 import com.voleybolveveleybol.volleystat.model.JoinAttempt
 import com.voleybolveveleybol.volleystat.model.JoinTarget
 import com.voleybolveveleybol.volleystat.model.LinkRef
+import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -24,6 +25,7 @@ import com.voleybolveveleybol.volleystat.model.Schedule
 import com.voleybolveveleybol.volleystat.model.Seat
 import com.voleybolveveleybol.volleystat.model.SeatCount
 import com.voleybolveveleybol.volleystat.model.SeatCounts
+import com.voleybolveveleybol.volleystat.model.ServerMatch
 import com.voleybolveveleybol.volleystat.model.TeamInfo
 import com.voleybolveveleybol.volleystat.model.TeamMember
 import com.voleybolveveleybol.volleystat.model.TeamRole
@@ -39,6 +41,8 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -543,6 +547,41 @@ class ApiClient(
     }
 
     /**
+     * The matches of the signed-in account, the newest first (docs/API_V1.md, section 1). A server before 0.14 has no such route
+     * and refuses the request.
+     */
+    fun matches(timeoutMs: Int = 60_000): List<ServerMatch> {
+        val received = Received()
+        return readable(received) { request("GET", "/matches", timeoutMs = timeoutMs, received = received).getJSONArray("matches").objects().map(::parseMatch) }
+    }
+
+    /** Asks for one match. The server that does not have it answers MATCH_NOT_FOUND, and NOT_A_MEMBER when it has it for another account. */
+    fun findMatch(matchId: String, timeoutMs: Int = 60_000) {
+        val received = Received()
+        readable(received) { request("GET", "/matches/$matchId", timeoutMs = timeoutMs, received = received).getString("id") }
+    }
+
+    private fun parseMatch(json: JSONObject): ServerMatch {
+        val upload = json.optJSONObject("upload")
+        return ServerMatch(
+            id = json.getString("id"), homeTeam = json.getString("homeTeamName"), awayTeam = json.getString("awayTeamName"),
+            createdAtMs = json.getString("createdAt").let { text ->
+                try {
+                    Instant.parse(text).toEpochMilli()
+                } catch (error: DateTimeParseException) {
+                    throw org.json.JSONException("createdAt: $text")
+                }
+            },
+            name = json.optStringOrNull("name"), playedOn = json.optStringOrNull("playedOn"), venue = json.optStringOrNull("venue"),
+            // Only a label, so one that this app does not know costs no match.
+            kind = MatchKind.entries.firstOrNull { it.name == json.optString("kind") } ?: MatchKind.TRAINING,
+            rules = parseRules(json.getJSONObject("rules")),
+            uploadId = upload?.getString("uploadId"), sentBytes = upload?.getLong("nextOffset") ?: 0,
+            check = json.optJSONObject("video")?.let(::parseVideo), analysis = json.optJSONObject("analysis")?.let(::parseJob)?.summary,
+        )
+    }
+
+    /**
      * Removes the match and everything the server holds for it: uploads, videos, analyses and decisions.
      * Only the route's own 204 counts as deleted; any other answer throws.
      */
@@ -732,6 +771,7 @@ class ApiClient(
             durationMs = media?.takeUnless { it.isNull("durationMs") }?.getLong("durationMs"),
             codec = media?.optStringOrNull("codec"),
             warnings = if (warnings == null) emptyList() else List(warnings.length()) { warnings.getString(it) },
+            sizeBytes = if (json.isNull("sizeBytes")) null else json.getLong("sizeBytes"),
         )
     }
 

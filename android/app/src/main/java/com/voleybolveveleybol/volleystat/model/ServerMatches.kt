@@ -5,6 +5,24 @@ package com.voleybolveveleybol.volleystat.model
  * records there are after an answer of the server, and what the app still has to ask.
  */
 
+/** A match of the account as the server's list names it. A null part says that the server has none. */
+data class ServerMatch(
+    val id: String,
+    val homeTeam: String,
+    val awayTeam: String,
+    val createdAtMs: Long,
+    val name: String? = null,
+    val playedOn: String? = null,
+    val venue: String? = null,
+    val kind: MatchKind = MatchKind.TRAINING,
+    val rules: MatchRules = MatchRules.FIVB,
+    /** The upload that has begun and not ended, and what the server holds of it. */
+    val uploadId: String? = null,
+    val sentBytes: Long = 0,
+    val check: VideoCheck? = null,
+    val analysis: AnalysisSummary? = null,
+)
+
 /** Whoever confirms a list is through with marking. A later correction takes the confirmation back, and it does not take that back. */
 fun MatchRecord.withAnalysis(summary: AnalysisSummary?) =
     copy(analysis = summary, marking = if (summary?.listConfirmed == true) marking?.copy(finished = true) else marking)
