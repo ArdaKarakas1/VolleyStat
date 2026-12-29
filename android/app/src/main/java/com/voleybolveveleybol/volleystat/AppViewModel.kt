@@ -1827,10 +1827,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, VIDEO_GONE, NO_ACCESS }
 
     /** What the app knows about the match, as far as it decides whether its marks can go. */
-    private data class MarkGround(val open: Boolean, val job: Triple<String, String, Boolean>?, val hidden: Boolean)
+    private data class MarkGround(val open: Boolean, val job: Triple<String, String, Boolean>?, val heldBack: MarkEnd?, val hidden: Boolean)
 
     private fun markGround(matchId: String, ui: AnalysisUi, state: AppUiState) = MarkGround(
-        ui.matchId == matchId, ui.job?.let { Triple(it.id, it.state, it.offersMarking) }, state.matches.any { it.localId == matchId && it.noAccess },
+        ui.matchId == matchId, ui.job?.let { Triple(it.id, it.state, it.offersMarking) }, ui.heldBack, state.matches.any { it.localId == matchId && it.noAccess },
     )
 
     private suspend fun runMarks(matchId: String) {
@@ -1860,8 +1860,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 say { it.copy(sendingMarks = true) }
                 val end = sendMark(matchId, ask)
-                // A question that got lost is still open.
-                if (end != MarkEnd.NO_ANSWER) ask = false
+                // A question that got lost is still open, and so is one the queue left to the read of the job that is under way.
+                if (end != MarkEnd.NO_ANSWER && end != MarkEnd.NO_JOB) ask = false
                 say { it.copy(correcting = false) }
                 if (end == MarkEnd.AGAIN && ++again < MARK_TRIES) continue
                 again = 0
@@ -1917,21 +1917,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Why no mark of the match can go, as far as the app knows. Null when one can, or when the app has no job yet. */
-    private fun heldBack(): MarkEnd? = _analysis.value.run {
-        when {
-            job != null -> MarkEnd.NOT_TAKEN.takeUnless { job.offersMarking }
-            jobLoad == JobLoad.NO_ACCESS -> MarkEnd.NO_ACCESS
-            jobLoad == JobLoad.VIDEO_MISSING -> MarkEnd.VIDEO_GONE
-            else -> null
-        }
+    private val AnalysisUi.heldBack: MarkEnd? get() = when {
+        job != null -> MarkEnd.NOT_TAKEN.takeUnless { job.offersMarking }
+        jobLoad == JobLoad.NO_ACCESS -> MarkEnd.NO_ACCESS
+        jobLoad == JobLoad.VIDEO_MISSING -> MarkEnd.VIDEO_GONE
+        else -> null
     }
 
     /** The first mark that may go: its interval, and then its winner. With [ask] the server has the last word on what holds the marks back. */
     private suspend fun sendMark(matchId: String, ask: Boolean): MarkEnd {
-        heldBack()?.let { known ->
+        _analysis.value.heldBack?.let { known ->
             if (!ask) return known
             readJob(matchId)?.let { return it }
-            heldBack()?.let { return it }
+            _analysis.value.heldBack?.let { return it }
         }
         val job = _analysis.value.job ?: run {
             // The report reads no job by itself.
