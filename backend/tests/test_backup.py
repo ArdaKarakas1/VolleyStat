@@ -196,6 +196,20 @@ def test_a_deletion_during_a_copy_is_in_the_next_one(client, storage, folder, co
     assert match_id.encode() not in all_bytes(folder)
 
 
+def test_a_deletion_while_the_server_looks_at_the_folder_counts(storage, folder, copies, monkeypatch):
+    session_for(storage, "test.giden")
+    copies.keep(folder, at_once=True)
+    real = backup.Backups._look
+
+    def look(*args):
+        seen = real(*args)
+        delete_user(storage, "test.giden")
+        return seen
+
+    monkeypatch.setattr(backup.Backups, "_look", look)
+    assert copies.keep(folder).outdated == 1 and b"test.giden" not in all_bytes(folder)
+
+
 def test_a_deletion_just_before_a_copy_takes_the_older_ones_at_once(storage, folder, copies, fake_clock, monkeypatch):
     execute(storage, "INSERT INTO matches(id, home_team, away_team) VALUES('m1','A','B')")
     copies.keep(folder, at_once=True)
@@ -421,6 +435,10 @@ def test_a_first_copy_that_failed_does_not_close_the_folder(storage, folder, cop
         (folder / name).unlink()
     assert [copy.whole for copy in copies.known()[1]] == [False] * len(copies.known()[1]) != []
     assert copies.obstacle(folder) is None
+    with monkeypatch.context() as patch:
+        # The folder went while the server looked, so nobody knows where it lay.
+        patch.setattr(backup, "_place", lambda _path: None)
+        assert copies.obstacle(folder).code == "NOT_THE_FOLDER"
     looking = keeper(storage, folder, fake_clock)
     looking.run_once()
     assert names(folder) == [copy.name for copy in copies.known()[1]] and len(names(folder)) == 1
@@ -547,9 +565,13 @@ def test_the_empty_place_of_an_unplugged_disk_gets_no_copy(storage, folder, copi
     assert len(names(folder)) == 1
 
 
-def test_two_disks_take_turns_at_one_path(storage, folder, copies, fake_clock, caplog):
+@pytest.mark.parametrize("same_place", [False, True])
+def test_two_disks_take_turns_at_one_path(storage, folder, copies, fake_clock, caplog, monkeypatch, same_place):
     """Two sticks of one name, or two that both get the letter D. The server never sees both, and a deletion has to
-    reach both."""
+    reach both. Two sticks from one factory can also lie at the same place for the system."""
+    if same_place:
+        real = backup._place
+        monkeypatch.setattr(backup, "_place", lambda path: ("1:1:", real(path)[1]))
     session_for(storage, "test.giden")
     session_for(storage, "test.kalan")
     first, second = folder.with_name("birinci"), folder.with_name("ikinci")
@@ -937,9 +959,22 @@ def test_the_daily_copies_go_on_when_the_disk_is_full(storage, folder, copies, f
         kept = names(folder)
         assert time.strftime("%Y%m%d", time.gmtime(fake_clock.time())) in kept[-1]
         assert len(kept) >= min(day + 1, 3) and kept == sorted(copy.name for copy in copies.known()[1])
+    # None of them held anything deleted, and the command would say so of those it counts.
+    fake_clock.advance(DAY)
+    assert copies.keep(folder, at_once=True).outdated == 0
+    kept = names(folder)
     # What stays are the newest days.
-    assert kept[0][11:19] == f"202611{17 + 12 - len(kept)}" and len(kept) < backup.KEEP_DAYS
+    assert kept[0][11:19] == f"202611{17 + 13 - len(kept)}" and len(kept) < backup.KEEP_DAYS
     assert not [line for line in said(caplog) if "bytes free" in line]
+
+
+def test_the_copies_of_another_storage_make_no_room(storage, folder, copies, small_disk):
+    """A server that never made a copy, and a folder that is full of the copies of another one."""
+    other = f"volleystat-20260101T000000Z-0a1b2c3d-{backup.NO_DELETION}.sqlite3"
+    for name in (other, other.replace("0101T", "0102T")):
+        (folder / name).write_bytes(b"x" * 10_000_000)
+    small_disk.size = 20_000_001
+    assert copies.unknown(folder) == [] and copies.obstacle(folder).code == "NO_SPACE"
 
 
 def test_the_newest_copy_makes_room_for_nobody(storage, folder, copies, fake_clock, small_disk, monkeypatch):

@@ -513,9 +513,15 @@ def test_the_newer_copies_stay_when_the_wrong_state_is_restored_again(line, fold
     assert len(files(folder)) == 1
 
 
-def test_older_copies_beside_a_restored_one_are_thinned_as_before(line, folder):
-    """The usual restore: the newest copy after a dead disk. Nothing in the folder is newer, so nothing waits there."""
+@pytest.mark.parametrize("second", [False, True])
+def test_older_copies_beside_a_restored_one_are_thinned_as_before(line, folder, second):
+    """The usual restore: the newest copy after a dead disk. Nothing in the folder is newer, so nothing waits there. An
+    earlier restore is over once somebody deleted something."""
     line.match("eski")
+    if second:
+        line.match("giden")
+        line.restore(line.run(1)[0])
+        line.delete("giden")
     old = line.run(backup.KEEP_DAYS)
     found = line.restore(old[-1])
     assert (found.stays, found.goes) == (None, None)
@@ -527,7 +533,7 @@ def test_older_copies_beside_a_restored_one_are_thinned_as_before(line, folder):
 
 
 @pytest.mark.parametrize("known", [True, False])
-def test_a_file_of_the_database_itself_knows_its_time_by_its_copies(line, folder, drawer, known):
+def test_a_file_of_the_database_itself_knows_its_time_by_its_copies(line, folder, drawer, monkeypatch, known):
     """A file from another backup program says nowhere when it was made. It knows the copies that were made before it."""
     line.match("eski")
     before = line.run(2)
@@ -537,8 +543,9 @@ def test_a_file_of_the_database_itself_knows_its_time_by_its_copies(line, folder
     database.empty_write_ahead_log(line.storage / backup.DATABASE)
     raw = Path(shutil.copy(line.storage / backup.DATABASE, drawer / "volleystat.sqlite3"))
     newer = line.run(3)
+    monkeypatch.setenv(backup.SETTING, str(folder))
     found = line.restore(raw)
-    assert (found.copied_at, found.stays, found.goes) == (None, None, None)
+    assert (found.copied_at, found.stays, found.goes) == (None, newer[-1] if known else None, None)
     line.run(backup.KEEP_DAYS + 1)
     kept = newer if known else [*before, *newer]
     assert [path for path in (*before, *newer) if path.exists()] == kept
@@ -579,6 +586,11 @@ def test_newer_copies_give_no_room_and_count_for_no_day(line, folder, drawer, mo
     line.clock.advance(backup.RETRY_SECONDS)
     line.server.run_once()
     assert [path for path in newer if path.exists()] == newer and [path.exists() for path in own] == [False] * 3 + [True]
+    # After a deletion they are old copies like the others, and make room like them.
+    size = needed + newer[0].stat().st_size + 100_000
+    line.delete("eski")
+    line.run(1)
+    assert len(files(folder)) == 1 and not newer[0].exists() and not newer[1].exists()
 
 
 def test_a_newer_copy_that_nobody_can_read_is_an_old_one(line, folder, drawer):

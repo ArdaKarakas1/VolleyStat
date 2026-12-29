@@ -502,7 +502,6 @@ class Backups:
             if going:
                 gone = self._drop(folder, going, problems)
                 removed += gone if outdated else 0
-                copies = [copy for copy in copies if copy not in going]
             made = self._make(folder, storage_id, disk)
             self._made[folder] = self._clock.monotonic()
             # A deletion during the copy is not in it. The mark of the copy says so, and the next pass goes on.
@@ -1112,9 +1111,9 @@ def _settle(unfinished: Path, storage: Path, source: Path) -> Restored:
     unknown = {path for path in media.iterdir() if path.is_file()} if media.is_dir() else set()
     unknown -= known | {files.video(row) for row in videos}
     others, unseen = _other_copies(source, storage, last[0] if last is not None else None)
-    later = [copy for copy in others if copy.storage_id == now.storage_id and _iso(copy.at) > since] if copied_at else []
     stays, goes = [], []
-    for copy in later:
+    # A file of the database itself that knows no copy gives no date to compare with.
+    for copy in [copy for copy in others if since and copy.storage_id == now.storage_id and _iso(copy.at) > since]:
         try:
             (stays if _placed(copy, now).mark == now.mark else goes).append(copy)
         except sqlite3.Error:

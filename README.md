@@ -67,7 +67,7 @@ setx VOLLEYSTAT_BACKUP_DIR "D:\volleystat"
 
 Sonra yeni bir terminal açın ve sunucuyu `python -m app` komutuyla başlatın. Açık duran terminaller yeni ayarı görmez. Sunucu ilk kopyadan sonra klasörün adını günlüğe yazar.
 
-Sunucu her gün bir kopya alır ve son yedi günün birer kopyasını tutar. Sunucu kopya alırken çalışmayı sürdürür. Sunucu klasörü kendisi oluşturmaz, çünkü takılı olmayan bir diskin klasörü de yok görünür. Disk takılı değilse sunucu bunu günlüğe yazar ve disk gelince kopyayı alır.
+Sunucu her gün bir kopya alır ve son yedi günün birer kopyasını tutar. Sunucu kopya alırken çalışmayı sürdürür. Sunucu klasörü kendisi oluşturmaz, çünkü takılı olmayan bir diskin klasörü de yok görünür. Disk takılı değilse sunucu bunu günlüğe yazar ve disk gelince kopyayı alır. Disk doluysa sunucu en eski kopyadan başlayarak yeni kopyaya yer açar ve en yeni kopyayı her zaman tutar.
 
 - **Kopyada olanlar:** Hesaplar, takımlar, logolar, maçlar, ralliler, kararlar ve raporların verisi. Kopya şifreli değildir. Diski eline geçiren kişi bu bilgileri okuyabilir.
 - **Kopyada olmayanlar:** Videolar, davetler ve davet kodlarının anahtarı (`link.key`). Disk bozulursa videolar kaybolur ve kaptanlar davetlerini yeniler.
@@ -87,7 +87,7 @@ python -m app.admin backup --forget "/yol/klasor"
 - `status` sunucunun çalışıp çalışmadığını, eksikleri ve en yeni kopyanın yaşını yazar.
 - `backup` hemen bir kopya alır. Komut önce ayardaki klasörü, ayar o terminalde yoksa sunucunun son açılıştaki klasörünü kullanır.
 - `backup --to` başka bir klasöre kopya alır. Sunucu bu klasöre her gün kopya almaz, ama her silmeden sonra oradaki kopyayı da yeniler.
-- `backup --forget` kaybolan bir diskteki kopyaların kaydını siler. Sunucu o kopyaları artık aramaz. Diski bulursanız klasördeki adında `volleystat` geçen bütün dosyaları siz silin.
+- `backup --forget` kaybolan bir diskteki kopyaların kaydını siler. Sunucu o kopyaları artık aramaz ve onları ancak ayardaki klasörde yeniden görürse temizler. Diski bulursanız klasördeki adında `volleystat` geçen bütün dosyaları siz silin.
 
 Sunucunun diski bozulduysa sunucuyu yeni bilgisayara kurun ve ilk açılıştan önce veritabanını geri yükleyin:
 
@@ -96,6 +96,8 @@ python -m app.admin restore --from "/yol/klasor/volleystat-<tarih>-<kimlik>-<iş
 ```
 
 En yeni kopyayı seçin. Dosyanın adındaki tarih ve saat UTC'dir. `--from` ile klasörün kendisini verirseniz komut en yeni kopyanın adını yazar ve hiçbir şey yüklemez. Komut yükledikten sonra 0 hesap yazarsa boş bir sunucunun kopyasını seçmiş olabilirsiniz. Klasörde başka bir kimlik taşıyan kopya varsa komut onun adını da yazar.
+
+Eski bir kopyayı yüklediyseniz komut daha yeni tarihli kopyanın yolunu da yazar. Komut bu kopyayı dosyanın yanında, ayardaki kopya klasöründe ve eski sunucunun son kullandığı klasörde arar. Sunucu kopya klasöründeki daha yeni kopyalara ilk silmeye kadar dokunmaz ve `status` onları ayrı bir satırda sayar. Geri yüklemeden sonra biri bir şey silince sunucu bu kopyaları da siler. Takımdan ayrılmak, logoyu değiştirmek ve forma numarasını kaldırmak da silme sayılır. Daha yeni kopyaya dönmek için ilk silmeden önce sunucuyu durdurun, `volleystat.sqlite3` ile başlayan dosyaları depolama klasöründen başka bir yere taşıyın ve `restore` komutunu o kopyayla çalıştırın. Kişilerin o arada sunucuya yazdıkları bu kopyada yoktur. Sunucunun o arada aldığı kopyalarda silinmiş bilgiler durabilir. Komut böyle bir kopya görürse bunu yazar ve sunucu açılınca o kopyayı siler. Taşıdığınız dosyaları sonra siz silin.
 
 Komut veritabanını sunucunun depolama klasörüne yükler: `VOLLEYSTAT_STORAGE` klasörüne, ayar boşsa `backend/storage` klasörüne. Komut önce dosyayı denetler ve içinde veritabanı olan bir klasöre dokunmaz. Komut sonunda neyin eksik olduğunu yazar. Herkes yeniden giriş yapar. Videosu kaybolan maçın rallileri ve raporu kalır.
 

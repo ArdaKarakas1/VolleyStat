@@ -580,7 +580,8 @@ def test_the_status_of_newer_copies_after_a_restore(storage, folder, tmp_path, c
         " dosyasındaki Yedek ve geri yükleme bölümünü izle.",
         "Silinen bilgileri hâlâ tutan kopya: 0"]
     delete_user(after)
-    assert f"  {folder}: {3 if passed else 2}" in command("status", on=after)[1]
+    said = said_of_copies(command("status", on=after)[1])
+    assert f"  {folder}: {3 if passed else 2}" in said and not [line for line in said if "daha yeni bilgi" in line]
 
 
 def test_the_status_of_a_folder_without_room(storage, folder, command, monkeypatch):
