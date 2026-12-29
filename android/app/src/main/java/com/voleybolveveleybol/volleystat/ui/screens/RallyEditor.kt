@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +71,9 @@ import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
 
 /** How long the editor waits for a picture before it shows that it is waiting. A step or a drag is served faster. */
 private const val SLOW_PICTURE_MS = 600L
+
+/** From this length on a pause also offers the marking screen. */
+private const val LONG_GAP_MS = 60_000L
 
 /** The height a window needs, for each step of the text size, to show what became of a correction above the editor's buttons. */
 private const val STATUS_AT_BUTTONS_DP = 480
@@ -153,6 +157,8 @@ fun RallyEditorScreen(
     onChooseWinner: (() -> Unit)? = null,
     /** The user has moved the picture again after a refusal: they have read it and are on the way to the next try. It is said only while the refusal can go without moving a control. */
     onProblemSeen: () -> Unit = {},
+    /** Opens the marking screen at the start of this pause. Null where the match can not open it. */
+    onMark: (() -> Unit)? = null,
 ) {
     val control = video.control
     val window = target.windowStartMs..target.windowEndMs
@@ -211,26 +217,17 @@ fun RallyEditorScreen(
     LaunchedEffect(control, fast) { control.speed(fast) }
     // The screen that sent a correction stays until the answer is there. On any other screen nobody would
     // learn that the server refused it, or that it never arrived.
-    BackHandler(enabled = analysis.correcting) {}
-    // A picture that is slow to arrive gets a sign, so the user sees why the marks wait.
-    var slowPicture by remember { mutableStateOf(false) }
-    LaunchedEffect(control, control.ready, control.failed) {
-        slowPicture = false
-        if (!control.ready && !control.failed) {
-            delay(SLOW_PICTURE_MS)
-            slowPicture = true
-        }
-    }
+    BackHandler(enabled = analysis.ownCorrection) {}
 
     // The form moves up to the line it opens with when that line appears: below the edge a refused correction would look like a
     // tap that did nothing.
-    LaunchedEffect(statusInForm, analysis.correcting, analysis.correctionProblem) {
-        if (statusInForm && (analysis.correcting || analysis.correctionProblem != null)) form.animateScrollTo(0)
+    LaunchedEffect(statusInForm, analysis.ownCorrection, analysis.correctionProblem) {
+        if (statusInForm && (analysis.ownCorrection || analysis.correctionProblem != null)) form.animateScrollTo(0)
     }
 
     FlowScaffold(
         title = stringResource(if (rally != null) R.string.editor_title_rally else R.string.editor_title_gap), onBack = onBack,
-        backEnabled = !analysis.correcting, formScroll = form,
+        backEnabled = !analysis.ownCorrection, formScroll = form,
         actions = {
             if (!statusInForm) CorrectionStatus(analysis, R.string.correction_sending)
             if (rally != null) {
@@ -268,21 +265,7 @@ fun RallyEditorScreen(
         },
     ) {
         if (statusInForm) CorrectionStatus(analysis, R.string.correction_sending)
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.scrim),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (control.failed) {
-                // A short loss of the connection ends playback for good unless somebody asks for the video again.
-                PlaybackFailed(stringResource(R.string.editor_video_failed), onRetry = { control.retry() })
-            } else {
-                video.picture()
-                if (slowPicture) {
-                    val loading = stringResource(R.string.editor_video_loading)
-                    CircularProgressIndicator(Modifier.size(32.dp).semantics { contentDescription = loading }, color = Color.White, strokeWidth = 3.dp)
-                }
-            }
-        }
+        VideoBox(video, Modifier.fillMaxWidth())
         // One block with small gaps: on a small phone the bar and the steps have to stay on screen with the picture.
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -350,30 +333,14 @@ fun RallyEditorScreen(
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StepButton(stringResource(R.string.editor_back_1), enabled = !control.failed && position > window.first) { stand(position - 1_000) }
                 StepButton(stringResource(R.string.editor_back_02), enabled = !control.failed && position > window.first) { stand(position - 200) }
-                val scheme = MaterialTheme.colorScheme
-                val canPlay = !control.failed
-                Surface(
-                    onClick = {
-                        if (control.playing) {
-                            control.pause()
-                        } else {
-                            // At the end of the window, or of the video, there is nothing left to play, so playback starts over.
-                            if (position >= window.last || control.ended) control.seekTo(rally?.startMs ?: window.first)
-                            movedOn()
-                            control.play()
-                        }
-                    },
-                    enabled = canPlay, shape = MaterialTheme.shapes.small,
-                    // A button that does nothing does not look like one that does.
-                    color = if (canPlay) scheme.primary else scheme.onSurface.copy(alpha = 0.12f),
-                    contentColor = if (canPlay) scheme.onPrimary else scheme.onSurface.copy(alpha = 0.38f),
-                    modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = Dimens.touchTarget),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painterResource(if (control.playing) R.drawable.ic_pause else R.drawable.ic_play_arrow),
-                            contentDescription = stringResource(if (control.playing) R.string.editor_pause else R.string.editor_play),
-                        )
+                PlayButton(control.playing, enabled = !control.failed) {
+                    if (control.playing) {
+                        control.pause()
+                    } else {
+                        // At the end of the window, or of the video, there is nothing left to play, so playback starts over.
+                        if (position >= window.last || control.ended) control.seekTo(rally?.startMs ?: window.first)
+                        movedOn()
+                        control.play()
                     }
                 }
                 StepButton(stringResource(R.string.editor_forward_02), enabled = !control.failed && position < window.last) { stand(position + 200) }
@@ -392,6 +359,8 @@ fun RallyEditorScreen(
         } else {
             if (markedStart != null) Text(stringResource(R.string.editor_marked_start, formatClockTenths(markedStart)), style = MaterialTheme.typography.titleSmall)
             Text(stringResource(R.string.editor_gap_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // A pause this long can hold many rallies, and this editor adds one at a time.
+            if (onMark != null && window.last - window.first >= LONG_GAP_MS) SecondaryButton(stringResource(R.string.mark_open_gap), onMark, enabled = !analysis.ownCorrection)
         }
     }
 
@@ -410,9 +379,60 @@ fun RallyEditorScreen(
     }
 }
 
-/** Moves the picture by a fixed step and leaves it standing there. */
+/** The picture of [video], or in its place that it can not be shown. A border marks it while something is open that ends in the picture. */
 @Composable
-private fun RowScope.StepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun VideoBox(video: EditorVideo, modifier: Modifier = Modifier, border: BorderStroke? = null) {
+    val control = video.control
+    // A picture that is slow to arrive gets a sign, so the user sees why the marks wait.
+    var slowPicture by remember { mutableStateOf(false) }
+    LaunchedEffect(control, control.ready, control.failed) {
+        slowPicture = false
+        if (!control.ready && !control.failed) {
+            delay(SLOW_PICTURE_MS)
+            slowPicture = true
+        }
+    }
+    Box(
+        modifier.aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.scrim)
+            .then(if (border != null) Modifier.border(border, MaterialTheme.shapes.large) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (control.failed) {
+            // A short loss of the connection ends playback for good unless somebody asks for the video again.
+            PlaybackFailed(stringResource(R.string.editor_video_failed), onRetry = { control.retry() })
+        } else {
+            video.picture()
+            if (slowPicture) {
+                val loading = stringResource(R.string.editor_video_loading)
+                CircularProgressIndicator(Modifier.size(32.dp).semantics { contentDescription = loading }, color = Color.White, strokeWidth = 3.dp)
+            }
+        }
+    }
+}
+
+/** Oynat or Duraklat, in the middle of a row of steps. */
+@Composable
+internal fun RowScope.PlayButton(playing: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
+        // A button that does nothing does not look like one that does.
+        color = if (enabled) scheme.primary else scheme.onSurface.copy(alpha = 0.12f),
+        contentColor = if (enabled) scheme.onPrimary else scheme.onSurface.copy(alpha = 0.38f),
+        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = Dimens.touchTarget),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow),
+                contentDescription = stringResource(if (playing) R.string.editor_pause else R.string.editor_play),
+            )
+        }
+    }
+}
+
+/** Moves the picture by a fixed step, or does another small thing next to it. [spoken] is what a screen reader says for a label like "-10 sn". */
+@Composable
+internal fun RowScope.StepButton(label: String, enabled: Boolean, spoken: String? = null, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick, enabled = enabled, shape = MaterialTheme.shapes.small, color = scheme.surface,
@@ -422,7 +442,10 @@ private fun RowScope.StepButton(label: String, enabled: Boolean, onClick: () -> 
     ) {
         // At a large text size the unit moves to a line of its own instead of being cut off.
         Box(Modifier.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+            Text(
+                label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+                modifier = if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier,
+            )
         }
     }
 }

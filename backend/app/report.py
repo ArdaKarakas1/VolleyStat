@@ -200,20 +200,25 @@ def _statistics(verified: Sequence[Mapping[str, Any]], complete: bool
     return teams, [players[key] for key in sorted(players)], unattributed
 
 
+# The default of build_report's `proposed`. None is taken: it says that the number is missing.
+EVERY_RALLY: Any = object()
+
+
 def build_report(rallies: Sequence[Mapping[str, Any]], *, rules: MatchRules, rallies_may_be_missing: bool = False,
-                 proposed: int | None = None) -> dict[str, Any]:
+                 proposed: int | None = EVERY_RALLY) -> dict[str, Any]:
     """Build the computed part of the report from the rallies of one job, given in match order, with the rule of its match.
 
     `rallies_may_be_missing` is true until the user confirmed that the list holds every rally of
     the video. Then no count is reported as MEASURED. `proposed` is the number of rallies the
-    analyzer proposed; when absent every rally of the list counts as a proposal.
+    analyzer proposed, or None when its run failed; when absent every rally of the list counts as
+    a proposal.
 
     Each record has `status` (PROPOSED, VERIFIED, UNRESOLVED or REJECTED), `winner` (HOME or AWAY
     exactly when the status is VERIFIED, otherwise None), `terminal_action` (ATTACK, BLOCK, ACE,
     OPPONENT_ERROR or None), `scorer_jersey` (int or None) and optionally `proposed_winner`,
     `user_created` (true for a rally the user made) and `sequence` (the number of the rally in
     its job; the position in the list when absent).
-    The caller adds the identity fields (matchId, jobId, revision, analyzer, mock, rallyList).
+    The caller adds the identity fields (matchId, jobId, revision, analyzer, mock, failure, rallyList).
     """
     for rally in rallies:
         if rally["status"] not in STATUSES or (rally["status"] == "VERIFIED") != (rally["winner"] in SIDES):
@@ -251,7 +256,7 @@ def build_report(rallies: Sequence[Mapping[str, Any]], *, rules: MatchRules, ral
         "verificationStatus": verification,
         "rallies": {
             # What the analyzer proposed, what the list holds now, and how much of it the user made.
-            "proposed": len(rallies) if proposed is None else proposed,
+            "proposed": len(rallies) if proposed is EVERY_RALLY else proposed,
             "total": len(rallies), "userCreated": sum(bool(rally.get("user_created")) for rally in rallies),
             "verified": count["VERIFIED"], "rejected": count["REJECTED"],
             "unresolved": count["UNRESOLVED"], "open": count["PROPOSED"],

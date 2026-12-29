@@ -9,6 +9,7 @@ import android.provider.DocumentsProvider
 import org.robolectric.Robolectric
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -19,7 +20,9 @@ class StandInStorage : DocumentsProvider() {
     /** Holds the phone up when the app opens a document to write to it. */
     @Volatile var gate: CountDownLatch? = null
     @Volatile var writes = 0
-    /** Holds the phone up when the app looks at a document it has written: the copy is whole, and the app does not know it yet. */
+    /** The documents the app has opened to write. A test adds the one that an app which was closed since has written. */
+    val written: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Holds the phone up when the app looks at a document it has [written]: the copy is whole, and the app does not know it yet. */
     @Volatile var lookGate: CountDownLatch? = null
 
     override fun onCreate() = true
@@ -32,8 +35,9 @@ class StandInStorage : DocumentsProvider() {
         if (!file.exists()) throw FileNotFoundException(documentId)
         if ('w' in mode) {
             writes++
+            written += documentId
             gate?.await(20, TimeUnit.SECONDS)
-        } else if (writes > 0) lookGate?.await(20, TimeUnit.SECONDS)
+        } else if (documentId in written) lookGate?.await(20, TimeUnit.SECONDS)
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
     }
 

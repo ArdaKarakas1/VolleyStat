@@ -6,7 +6,7 @@ Hedef: Kullanıcı maçı telefonla kaydeder ya da galeriden seçer. Sunucu vide
 
 Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi ayrı bir depodadır (`voleybolveveleybol`) ve bu projeyle kod paylaşmaz.
 
-## Bugünkü durum (uygulama 0.10.2, sunucu 0.13.0)
+## Bugünkü durum (uygulama 0.10.3, sunucu 0.13.0)
 
 | Parça | Durum |
 | --- | --- |
@@ -15,7 +15,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Video yükleme (parçalı, kaldığı yerden devam, SHA-256) | Çalışıyor, testli. Yükleme uygulama açıkken sürer. Bağlantı koparsa uygulama kendisi yeniden dener. Yükleme bitince analiz kendiliğinden başlar (ADR-0121). |
 | Video dosya doğrulaması (ffprobe) | Çalışıyor, sentetik kliplerle testli. Sunucu sahneyi ölçmez. |
 | Analiz işi, doğrulama kartları, rapor (API 0.7) | Çalışıyor, testli. Rapor yalnız kullanıcı kararlarından oluşur. |
-| Ralli düzeltme ve liste onayı | Var, testli. Kullanıcı kaçan ralliyi ekler, ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapor kullanıcı listeyi onaylayana kadar alt sınır verir. Kimse düzeltmeyi gerçek maçta denemedi. |
+| Ralli düzeltme ve liste onayı | Var, testli. Kullanıcı kaçan ralliyi ekler, ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapor kullanıcı listeyi onaylayana kadar alt sınır verir. Analiz hata verirse ya da hiç ralli bulamazsa kullanıcı maçı uygulamada izlerken rallileri kendisi işaretler (uygulama 0.10.3, sunucu 0.12, ADR-0124). Kimse düzeltmeyi ve işaretlemeyi gerçek maçta denemedi. |
 | Maç kuralı | Var, testli. Kullanıcı maçı açarken kuralı seçer ve FIVB kuralı seçili gelir. Sunucu set skorlarını bu kurala göre sayar. Kullanıcı kuralı ralli listesinden de değiştirir. |
 | Ralli baseline'ı (`ml/`, hareket enerjisi) | Var. İki eski televizyon videosunda 141 rallinin 6'sını buldu. Sabit kameralı bir maçta hiçbir ralli önermedi. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. |
 | Sabit kamera bulucusu (`ml/`) | Deney. Sürüm 0.1 tek bir maçın geliştiricinin ayarda kullanmadığı iki setindeki 87 rallinin görüntü ve sesle 76'sını, yalnız görüntüyle 60'ını buldu. Uygulamanın kamerası bugün ses kaydetmez. Kimse paketteki 0.3 sürümünü temiz bir testte ölçmedi, bu yüzden o sürümün temiz sayısı yok. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. **Kimse bulucuyu ikinci bir salonda ölçmedi ve sunucu onu kullanmaz.** |
@@ -160,6 +160,13 @@ cd android
 VOLLEYSTAT_E2E_URL=http://127.0.0.1:8000/v1 VOLLEYSTAT_E2E_VIDEO=/yol/ornek.mp4 \
   ./gradlew :app:testDebugUnitTest --tests '*E2eTest*'
 
+# Analizin ralli bulamadığı maçı baştan sona sürer: analiz, işaretleme, kazananlar, onay ve rapor.
+# Bu test duran bir görüntü ve hareket analizörü ister. Önce "pip install -e ml" komutunu çalıştırın, sonra sunucuyu şöyle başlatın:
+# VOLLEYSTAT_SIGNUP=open VOLLEYSTAT_DISK_FLOOR_GIB=1 python -m app --analyzer motion-baseline
+ffmpeg -f lavfi -i smptebars=size=1280x720:rate=30 -t 100 -c:v libx264 -pix_fmt yuv420p duran.mp4
+VOLLEYSTAT_E2E_URL=http://127.0.0.1:8000/v1 VOLLEYSTAT_E2E_STILL_VIDEO=/yol/duran.mp4 \
+  ./gradlew :app:testDebugUnitTest --tests '*RallyMarkRealServerTest'
+
 # Emülatörde ya da telefonda: kamera kaydı, klip oynatma ve baştan sona akış.
 ./gradlew :app:connectedDebugAndroidTest
 ```
@@ -191,7 +198,7 @@ VolleyStat kapalı bir ticari ürünün kaynağıdır. `LICENSE` dosyası bütü
 
 - [docs/GAP_ANALYSIS.md](docs/GAP_ANALYSIS.md): Gereksinim ve kod farkı, sıradaki işler
 - [docs/AI_PLAN.md](docs/AI_PLAN.md): Maçı analiz edecek yapay zekâ için plan
-- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama, takım ve katılma sözleşmesi (API 0.11)
+- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama, takım ve katılma sözleşmesi (API 0.12)
 - [docs/API.md](docs/API.md): Yükleme ve dosya doğrulama uçları
 - [docs/UI_V1_PLAN.md](docs/UI_V1_PLAN.md): UI Tasarım V1 uygulama planı
 - [docs/design.md](docs/design.md): Tasarım sistemi

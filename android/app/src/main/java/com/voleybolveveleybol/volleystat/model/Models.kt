@@ -67,7 +67,15 @@ data class AnalysisSummary(
     val reviewOpen: Int,
     val reviewTotal: Int,
     val failureCode: String? = null,
+    /** The user declared the rally list complete, and nothing changed it since. */
+    val listConfirmed: Boolean = false,
 ) {
+    /** The job holds a rally list. */
+    val hasList get() = state == NEEDS_REVIEW || state == COMPLETE
+
+    /** A run that ends with rallies has no failure, so a failure beside a list says that a person made the whole list (ADR-0124). */
+    val byHand get() = hasList && failureCode != null
+
     companion object {
         const val QUEUED = "QUEUED"
         const val PROCESSING = "PROCESSING"
@@ -121,6 +129,8 @@ data class MatchRecord(
      * remembered before it.
      */
     val noAccess: Boolean = false,
+    /** The rallies a person marks while watching this match, as far as the server does not have them, and where they stopped. */
+    val marking: Marking? = null,
 ) {
     val title: String get() = name?.takeIf { it.isNotBlank() } ?: "$homeTeam - $awayTeam"
 }
@@ -149,6 +159,18 @@ val MatchRecord.status: MatchStatus
             else -> MatchStatus.FILE_ACCEPTED
         }
         else -> MatchStatus.FILE_UNVERIFIED
+    }
+
+/**
+ * A person is marking this match: the phone has rallies that the server lacks, or the list they make is not known to be whole.
+ * With a connection the first rallies reach the server in seconds, and the rest of the match is still to be watched. Neither a
+ * stopped analysis nor a finished report describes the match then.
+ */
+val MatchRecord.marksOpen: Boolean
+    get() = when (status) {
+        MatchStatus.ANALYSIS_FAILED, MatchStatus.NEEDS_REVIEW, MatchStatus.REPORT_READY ->
+            marking?.left == true || (analysis?.byHand == true && !analysis.listConfirmed && marking?.finished != true)
+        else -> false
     }
 
 /** The match being set up in the new-match flow. Only the two team names are required. */

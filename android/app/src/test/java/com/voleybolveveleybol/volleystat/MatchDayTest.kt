@@ -92,6 +92,7 @@ class MatchDayTest {
         assertTrue("an upload that just lost its connection", screenNeeded(filming = false, running.copy(connectionLost = true)))
         assertFalse("an upload that has waited for long", screenNeeded(filming = false, running.copy(connectionLost = true, waitingLong = true)))
         assertTrue("the camera needs it whatever the upload does", screenNeeded(filming = true, running.copy(connectionLost = true, waitingLong = true)))
+        assertTrue("a match a person watches while they mark it", screenNeeded(filming = false, upload = null, marking = true))
         assertFalse("nothing runs", screenNeeded(filming = false, upload = null))
         assertFalse("a paused or failed upload", screenNeeded(filming = false, running.copy(running = false)))
         val copy = RecordingCopy("kayit-1.mp4", sizeBytes = 100)

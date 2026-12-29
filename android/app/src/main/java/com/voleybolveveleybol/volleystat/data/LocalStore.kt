@@ -4,10 +4,13 @@ import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.Player
+import com.voleybolveveleybol.volleystat.model.RallyMark
+import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
@@ -103,13 +106,47 @@ class LocalStore(private val file: File) {
                 .putOpt("analysis", match.analysis?.let {
                     JSONObject().put("jobId", it.jobId).put("state", it.state).put("mock", it.mock)
                         .put("reviewOpen", it.reviewOpen).put("reviewTotal", it.reviewTotal).putOpt("failureCode", it.failureCode)
+                        .apply { if (it.listConfirmed) put("listConfirmed", true) }
                 })
                 .put("rules", encodeRules(match.rules))
                 .apply { if (match.noAccess) put("noAccess", true) }
+                .putOpt("marking", match.marking?.let(::encodeMarking))
         }))
         // No key until the account answered: a file without it, as every older one is, leaves the question to be asked.
         .putOpt("detailQuestions", state.detailQuestions)
         .putOpt("earlyEnds", state.earlyEnds.takeIf { it.isNotEmpty() }?.let { ends -> JSONObject().apply { ends.forEach { (name, end) -> put(name, end.name) } } })
+
+    /** An interval is [start, end], and [start, end, true] when it is no rally: a whole match has about two hundred of them. */
+    private fun encodeMarking(marking: Marking) = JSONObject()
+        .put("marks", JSONArray(marking.marks.map { mark ->
+            JSONObject().put("startMs", mark.startMs).put("endMs", mark.endMs).putOpt("winner", mark.winner)
+                .apply { if (mark.asked) put("asked", true) }
+                .putOpt("jobId", mark.jobId).putOpt("rallyId", mark.rallyId).putOpt("decisionKey", mark.decisionKey).putOpt("refused", mark.refused)
+        }))
+        .putOpt("openServeMs", marking.openServeMs).put("atMs", marking.atMs)
+        .put("fastPause", marking.fastPause).put("fastPlay", marking.fastPlay)
+        .putOpt("jobId", marking.jobId).put("listVersion", marking.listVersion).put("durationMs", marking.durationMs)
+        .apply { if (marking.finished) put("finished", true) }
+        .put("listed", JSONArray(marking.listed.map { JSONArray(listOfNotNull(it.startMs, it.endMs, it.rejected.takeIf { rejected -> rejected })) }))
+
+    private fun decodeMarking(json: JSONObject): Marking {
+        val marks = json.optJSONArray("marks") ?: JSONArray()
+        val listed = json.optJSONArray("listed") ?: JSONArray()
+        return Marking(
+            marks = List(marks.length()) { index ->
+                val mark = marks.getJSONObject(index)
+                RallyMark(
+                    mark.getLong("startMs"), mark.getLong("endMs"), mark.string("winner"), asked = mark.optBoolean("asked", false),
+                    jobId = mark.string("jobId"), rallyId = mark.string("rallyId"), decisionKey = mark.string("decisionKey"), refused = mark.string("refused"),
+                )
+            },
+            openServeMs = json.long("openServeMs"), atMs = json.optLong("atMs", 0),
+            fastPause = json.optBoolean("fastPause", true), fastPlay = json.optBoolean("fastPlay", false),
+            jobId = json.string("jobId"), listVersion = json.optInt("listVersion", 0), durationMs = json.optLong("durationMs", 0),
+            listed = List(listed.length()) { index -> listed.getJSONArray(index).let { Span(it.getLong(0), it.getLong(1), it.optBoolean(2, false)) } },
+            finished = json.optBoolean("finished", false),
+        )
+    }
 
     private fun encodeRules(rules: MatchRules) = JSONObject()
         .put("setsToWin", rules.setsToWin).put("setTarget", rules.setTarget).put("decidingSetTarget", rules.decidingSetTarget)
@@ -187,10 +224,13 @@ class LocalStore(private val file: File) {
                         AnalysisSummary(
                             jobId = it.getString("jobId"), state = it.getString("state"), mock = it.optBoolean("mock", false),
                             reviewOpen = it.optInt("reviewOpen", 0), reviewTotal = it.optInt("reviewTotal", 0), failureCode = it.string("failureCode"),
+                            listConfirmed = it.optBoolean("listConfirmed", false),
                         )
                     },
                     rules = decodeRules(match.optJSONObject("rules")),
                     noAccess = match.optBoolean("noAccess", false),
+                    // Marks this version can not read cost no match of the file.
+                    marking = match.optJSONObject("marking")?.let { runCatching { decodeMarking(it) }.getOrNull() },
                 )
             },
             // Anything but a plain yes or no is no answer, and costs no match of the file.

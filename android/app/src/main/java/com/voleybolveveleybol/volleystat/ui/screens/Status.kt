@@ -34,6 +34,7 @@ import com.voleybolveveleybol.volleystat.UploadRefusal
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
+import com.voleybolveveleybol.volleystat.model.marksOpen
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
@@ -108,6 +109,8 @@ fun StatusScreen(
     onOpenReport: () -> Unit,
     onBack: () -> Unit,
     onRemoveFromPhone: () -> Unit = {},
+    /** Opens the screen on which the user marks the rallies while watching. Null where the match can not open it. */
+    onMark: (() -> Unit)? = null,
 ) {
     val own = upload?.takeIf { it.matchId == match.localId }
     val check = match.check
@@ -127,6 +130,24 @@ fun StatusScreen(
     // The server answered NOT_A_MEMBER: it does not show this match to this account, and every call about it gets the same answer.
     val noAccess = own?.refusal == UploadRefusal.NoAccess || jobLoad == JobLoad.NO_ACCESS || removalFailure == RemovalFailure.NO_ACCESS
     var confirmPhoneRemoval by rememberSaveable { mutableStateOf(false) }
+    // The way out of an analysis that found nothing: the user makes the list. Where the server takes no rally there is none.
+    val markInstead = onMark?.takeIf { check != null && !noAccess && job?.state == AnalysisSummary.FAILED && job.offersMarking }
+    val markLabel = markLabel(match)
+    // A person is making the list of this match, and it is not known to be whole. No headline calls the match ready for that long.
+    val goesOn = job?.byHand == true && match.copy(analysis = job.summary).marksOpen
+    val marks = match.marking
+    val markOn = onMark?.takeIf {
+        when {
+            noAccess || check == null -> false
+            // A list that a person makes is often not complete when they leave. They go on from here. On any other list a rally that
+            // the server refused, or one without an end, waits for them on the marking screen and nowhere else.
+            job != null -> job.offersMarking && (job.byHand || (job.summary.hasList && (marks?.refused?.isNotEmpty() == true || marks?.openServeMs != null)))
+            // The phone keeps the list it has read, so the marking screen needs no answer of the server.
+            else -> jobLoad == JobLoad.UNREACHABLE && marks?.jobId != null
+        }
+    }
+    // The analysis found nothing in this file. It runs in the same way again, so trying again is not the main button then.
+    val markFirst = job?.failureCode == "NO_RALLIES_FOUND"
 
     // ----- What the ring and the headline say -----
     val headline: String
@@ -223,9 +244,16 @@ fun StatusScreen(
                 spinning = true
             }
         }
+        goesOn -> {
+            headline = stringResource(R.string.status_marking)
+            // Where the person has seen the end, the notice below says what is left.
+            detail = if (markOn != null && marks?.finished != true) stringResource(R.string.analysis_marking_body, job.rallies, markLabel) else null
+            fraction = 0f
+            ringIcon = R.drawable.ic_sports_volleyball
+        }
         job.state == AnalysisSummary.NEEDS_REVIEW -> {
             headline = stringResource(R.string.analysis_review_title)
-            detail = stringResource(R.string.analysis_review_body)
+            detail = stringResource(if (job.byHand) R.string.analysis_by_hand_body else R.string.analysis_review_body)
             fraction = if (job.reviewTotal > 0) (job.reviewTotal - job.reviewOpen) / job.reviewTotal.toFloat() else 0f
             ringIcon = R.drawable.ic_fact_check
             ringText = stringResource(R.string.review_position, job.reviewTotal - job.reviewOpen, job.reviewTotal)
@@ -275,14 +303,33 @@ fun StatusScreen(
                     stringResource(if (own?.failure == UploadFailure.SERVER_REFUSED || own?.failure == UploadFailure.CHECKSUM_KEEPS_FAILING) R.string.action_retry else R.string.action_resume),
                     onResume, enabled = !busyElsewhere,
                 )
+                goesOn && markOn != null -> {
+                    PrimaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
+                    if (job?.state == AnalysisSummary.NEEDS_REVIEW) SecondaryButton(stringResource(R.string.action_start_review), onOpenReview, icon = R.drawable.ic_fact_check)
+                    SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
+                }
                 job?.state == AnalysisSummary.NEEDS_REVIEW -> {
                     PrimaryButton(stringResource(R.string.action_start_review), onOpenReview, icon = R.drawable.ic_fact_check)
                     SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
+                    if (markOn != null) SecondaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
                 }
-                job?.state == AnalysisSummary.COMPLETE -> PrimaryButton(stringResource(R.string.action_open_report), onOpenReport, icon = R.drawable.ic_bar_chart)
+                job?.state == AnalysisSummary.COMPLETE -> {
+                    PrimaryButton(stringResource(R.string.action_open_report), onOpenReport, icon = R.drawable.ic_bar_chart)
+                    if (markOn != null) SecondaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
+                }
+                markInstead != null && markFirst -> {
+                    PrimaryButton(markLabel, markInstead, icon = R.drawable.ic_sports_volleyball)
+                    SecondaryButton(stringResource(R.string.action_retry), onRestartAnalysis)
+                }
+                markInstead != null -> {
+                    PrimaryButton(stringResource(R.string.action_retry), onRestartAnalysis)
+                    SecondaryButton(markLabel, markInstead, icon = R.drawable.ic_sports_volleyball)
+                }
                 job?.state == AnalysisSummary.FAILED || job?.state == AnalysisSummary.CANCELLED || jobLoad == JobLoad.UNREACHABLE ||
-                    (jobLoad == JobLoad.NO_JOB && check.status == VideoCheck.READY) ->
+                    (jobLoad == JobLoad.NO_JOB && check.status == VideoCheck.READY) -> {
                     PrimaryButton(stringResource(if (jobLoad == JobLoad.NO_JOB) R.string.action_start_analysis else R.string.action_retry), onRestartAnalysis)
+                    if (markOn != null) SecondaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
+                }
                 else -> Unit
             }
             if (check == null && !noAccess) {
@@ -306,8 +353,19 @@ fun StatusScreen(
             Text(match.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
+        if (!noAccess) MarksNotice(marks, analysis.takeIf { it.matchId == match.localId })
+        // Two buttons, and each does something else with the same video. The main one is named first.
+        if (markInstead != null) {
+            val mark = stringResource(R.string.analysis_failed_mark_help, markLabel)
+            val retry = stringResource(R.string.analysis_failed_retry_help, stringResource(R.string.action_retry))
+            Notice(if (markFirst) "$mark $retry" else "$retry $mark", Tone.NEUTRAL)
+        }
+
         // Without access the server's part of the upload belongs to a record this account can not see, so the screen names no bytes it holds.
-        if (noAccess) Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+        if (noAccess) {
+            Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+            MarksNotice(marks, null, noAccess = true)
+        }
         own?.failure?.takeUnless { noAccess }?.let { failure ->
             val what = when (failure) {
                 UploadFailure.SERVER_UNREACHABLE -> stringResource(R.string.upload_error_unreachable)
@@ -387,13 +445,15 @@ fun StatusScreen(
                             jobLoad == JobLoad.NO_ANALYZER -> stringResource(R.string.analysis_none_title)
                             job?.state == AnalysisSummary.QUEUED -> stringResource(R.string.stage_queue_waiting)
                             job?.state == AnalysisSummary.PROCESSING -> stringResource(R.string.stage_rallies_running)
-                            job?.state == AnalysisSummary.NEEDS_REVIEW || job?.state == AnalysisSummary.COMPLETE -> stringResource(R.string.stage_rallies_done, job.proposed)
+                            job?.byHand == true -> stringResource(R.string.stage_rallies_by_hand, job.rallies)
+                            job?.state == AnalysisSummary.NEEDS_REVIEW || job?.state == AnalysisSummary.COMPLETE -> stringResource(R.string.stage_rallies_done, job.proposed ?: job.rallies)
                             else -> null
                         },
                         when {
                             !fileOk -> StageState.WAITING
                             jobLoad == JobLoad.NO_ANALYZER -> StageState.NOT_YET
                             job?.state == AnalysisSummary.PROCESSING -> StageState.ACTIVE
+                            goesOn -> StageState.CAUTION
                             job?.state == AnalysisSummary.NEEDS_REVIEW || job?.state == AnalysisSummary.COMPLETE -> StageState.DONE
                             job?.state == AnalysisSummary.FAILED -> StageState.FAILED
                             else -> StageState.WAITING
@@ -403,16 +463,17 @@ fun StatusScreen(
                         stringResource(R.string.stage_review),
                         when (job?.state) {
                             AnalysisSummary.NEEDS_REVIEW -> stringResource(R.string.stage_review_open, job.reviewOpen)
-                            AnalysisSummary.COMPLETE -> stringResource(R.string.stage_review_done)
+                            // The rallies so far have their winners. The rest of the match has not been asked about.
+                            AnalysisSummary.COMPLETE -> if (goesOn) null else stringResource(R.string.stage_review_done)
                             else -> null
                         },
                         when (job?.state) {
                             AnalysisSummary.NEEDS_REVIEW -> StageState.CAUTION
-                            AnalysisSummary.COMPLETE -> StageState.DONE
+                            AnalysisSummary.COMPLETE -> if (goesOn) StageState.WAITING else StageState.DONE
                             else -> StageState.WAITING
                         },
                     ),
-                    Stage(stringResource(R.string.stage_report), null, if (job?.state == AnalysisSummary.COMPLETE) StageState.DONE else StageState.WAITING),
+                    Stage(stringResource(R.string.stage_report), null, if (job?.state == AnalysisSummary.COMPLETE && !goesOn) StageState.DONE else StageState.WAITING),
                 )
             )
         }
@@ -420,8 +481,11 @@ fun StatusScreen(
     }
 
     if (confirmPhoneRemoval) {
+        // The dialog covers the notice, and its button is the one that takes the marks along.
+        val waiting = marks?.waiting ?: 0
+        val body = stringResource(R.string.remove_from_phone_body) + if (waiting > 0) " " + stringResource(R.string.mark_only_here_no_access, waiting) else ""
         ConfirmDialog(
-            stringResource(R.string.remove_from_phone_title), stringResource(R.string.remove_from_phone_body), stringResource(R.string.action_remove_from_phone),
+            stringResource(R.string.remove_from_phone_title), body, stringResource(R.string.action_remove_from_phone),
             onConfirm = { confirmPhoneRemoval = false; onRemoveFromPhone() }, onDismiss = { confirmPhoneRemoval = false },
         )
     }

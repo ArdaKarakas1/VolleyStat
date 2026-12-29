@@ -317,6 +317,8 @@ fun ReportScreen(
     /** Whether the review also asks for the type of a point and its player, and what the switch for it does. */
     detail: Boolean? = null,
     onDetail: (Boolean) -> Unit = {},
+    /** Opens the marking screen. A match whose list a person makes opens on its report, so the way back to the marks is here too. */
+    onMark: (() -> Unit)? = null,
 ) {
     var pointTypesOpen by rememberSaveable { mutableStateOf(false) }
     // 0 is the whole video; i is part i of the report. A report that lost parts falls back to the video.
@@ -326,7 +328,10 @@ fun ReportScreen(
             load == ReportLoad.LOADING -> ReportLoading()
             load == ReportLoad.UNREACHABLE -> {
                 Notice(stringResource(R.string.report_load_failed), Tone.NEGATIVE)
+                // The marks are on this phone, and so is the list they were made on. The person goes on without the server.
+                MarksNotice(match.marking, null, onReport = true)
                 PrimaryButton(stringResource(R.string.action_retry), onRetry)
+                if (onMark != null && match.marking?.jobId != null) SecondaryButton(markLabel(match), onMark, icon = R.drawable.ic_sports_volleyball)
             }
             // The server answered, and not with a report this app can read. Asking again would get the same answer.
             load == ReportLoad.OUTDATED -> Notice(stringResource(R.string.report_outdated_server), Tone.NEGATIVE)
@@ -334,6 +339,7 @@ fun ReportScreen(
             // screen offers Telefondan Kaldır. Without this branch the screen would say that no report exists yet.
             load == ReportLoad.NO_ACCESS -> {
                 Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+                MarksNotice(match.marking, null, noAccess = true)
                 PrimaryButton(stringResource(R.string.status_title), onOpenStatus)
             }
             report == null -> {
@@ -356,6 +362,8 @@ fun ReportScreen(
                     }
                     if (report.scoreStatus == "PARTIAL") StatusChip(stringResource(R.string.report_score_partial), Tone.CAUTION)
                 }
+                // The numbers below lack what the server does not have yet.
+                MarksNotice(match.marking, null, onReport = true)
                 // One rally without a winner makes every later set boundary a guess, so the server
                 // stops the set scores there. The screen says so instead of showing a short score silently.
                 if (report.scoreStoppedAtRally != null) {
@@ -408,6 +416,10 @@ fun ReportScreen(
                     RowDivider()
                     ListRow(R.drawable.ic_sports_volleyball, stringResource(R.string.rallies_title), null, onOpenRallies)
                     RowDivider()
+                    if (onMark != null && (report.byHand || match.marking?.left == true)) {
+                        ListRow(R.drawable.ic_add, markLabel(match), null, onMark)
+                        RowDivider()
+                    }
                     ListRow(R.drawable.ic_info, stringResource(R.string.definitions_title), null, { pointTypesOpen = true })
                 }
 
@@ -428,7 +440,8 @@ fun ReportScreen(
                         // The four rows below the gap add up to the first one. What the analyzer proposed is another
                         // number once the user has merged or added rallies.
                         FactRow(stringResource(R.string.report_rallies_listed), report.ralliesTotal.toString())
-                        FactRow(stringResource(R.string.report_rallies_total), report.ralliesProposed.toString())
+                        // After an analysis that failed nobody knows what it would have proposed, so the row goes: a missing number is no 0.
+                        report.ralliesProposed?.let { FactRow(stringResource(R.string.report_rallies_total), it.toString()) }
                         FactRow(stringResource(R.string.report_rallies_user), report.ralliesUserCreated.toString())
                         Spacer(Modifier.height(4.dp))
                         FactRow(stringResource(R.string.report_rallies_verified), report.ralliesVerified.toString())
@@ -436,9 +449,11 @@ fun ReportScreen(
                         FactRow(stringResource(R.string.report_rallies_unresolved), report.ralliesUnresolved.toString())
                         FactRow(stringResource(R.string.report_rallies_rejected), report.ralliesRejected.toString())
                         Spacer(Modifier.height(4.dp))
-                        // Once the user has moved, added, split or merged, the intervals are not the analyzer's alone.
+                        // Once the user has moved, added, split or merged, the intervals are not the analyzer's alone. After an
+                        // analysis that failed none of them is, so the line names no analyzer.
                         Text(
-                            stringResource(if (report.corrections > 0) R.string.report_source_corrected else R.string.report_source, report.analyzerId, report.analyzerKind),
+                            if (report.byHand) stringResource(R.string.report_source_by_hand)
+                            else stringResource(if (report.corrections > 0) R.string.report_source_corrected else R.string.report_source, report.analyzerId, report.analyzerKind),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         // The rule the server counted this report's set score with. Without one the report names none.

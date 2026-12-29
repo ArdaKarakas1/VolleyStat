@@ -98,6 +98,15 @@ def test_a_rule_change_names_the_rule_its_user_saw(storage):
     assert change["additionalProperties"] is False
 
 
+def test_the_routes_that_answer_by_the_name_of_the_app_say_so(storage):
+    """A job whose list a person made reads differently for an app that does not name itself (ADR-0124)."""
+    paths = create_app(storage, analyzer="none").openapi()["paths"]
+    named = {(path, method): parameter["required"] for path, methods in paths.items() for method, operation in methods.items()
+             for parameter in operation.get("parameters", ()) if parameter["name"] == "X-VolleyStat-App"}
+    assert named == {("/v1/videos/{video_id}/analyses", "post"): False, ("/v1/videos/{video_id}/analyses/latest", "get"): False,
+                     ("/v1/analyses/{job_id}", "get"): False, ("/v1/matches/{match_id}/report", "get"): False}
+
+
 def test_the_routes_that_need_a_session_say_so_and_the_others_do_not(storage):
     spec = create_app(storage, analyzer="none").openapi()
     public = {("/v1/health", "get"), ("/v1/auth/register", "post"), ("/v1/auth/login", "post"),

@@ -61,7 +61,7 @@ def test_a_requested_analysis_is_queued_and_can_be_read(storage, make_clip):
             "state": "QUEUED", "stage": None, "progress": None,
             "analyzer": SCRIPTED, "mock": False, "failure": None,
             "counts": {"rallies": 0, "proposed": 0, "reviewOpen": 0, "reviewTotal": 0},
-            "rallyListVersion": 0, "listConfirmed": False,
+            "rallyListVersion": 0, "listConfirmed": False, "canAddRallies": False,
             "createdAt": job["createdAt"], "startedAt": None, "finishedAt": None,
         }
         assert TIMESTAMP.fullmatch(job["createdAt"])
@@ -363,7 +363,8 @@ def test_an_analyzer_without_rallies_fails_the_job(storage, make_clip):
         job = run_one(client, make_clip)
         assert job["state"] == "FAILED"
         assert job["failure"] == {"code": "NO_RALLIES_FOUND", "message": "The analyzer found no rally in this video"}
-        assert job["counts"] == {"rallies": 0, "proposed": 0, "reviewOpen": 0, "reviewTotal": 0}
+        # What a run that failed proposed is a missing number.
+        assert job["counts"] == {"rallies": 0, "proposed": None, "reviewOpen": 0, "reviewTotal": 0}
         assert TIMESTAMP.fullmatch(job["finishedAt"])
         assert client.get(f"/v1/analyses/{job['id']}/rallies").json()["rallies"] == []
         # A failed run does not block the next request.
@@ -440,7 +441,7 @@ def test_output_that_breaks_the_analyzer_contract_fails_the_job_and_stores_nothi
     with serve(storage, ScriptedAnalyzer(result=result)) as client:
         job = run_one(client, make_clip)
         assert job["state"] == "FAILED" and job["failure"]["code"] == "ANALYZER_ERROR"
-        assert job["counts"] == {"rallies": 0, "proposed": 0, "reviewOpen": 0, "reviewTotal": 0}
+        assert job["counts"] == {"rallies": 0, "proposed": None, "reviewOpen": 0, "reviewTotal": 0}
         assert stored_rows(storage) == {"rallies": 0, "review_cards": 0}
 
 
