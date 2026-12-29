@@ -238,6 +238,15 @@ def job_payload(db, job, video_path: Callable[[Any], Path] | None = None) -> dic
     }
 
 
+def answer(db, job, video_path: Callable[[Any], Path], by_hand_known: bool) -> dict[str, Any]:
+    """The job for one reader: `by_hand_known` says whether it can tell who made a list (knows_lists_by_hand)."""
+    payload = job_payload(db, job, video_path)
+    if by_hand(job) and not by_hand_known:
+        # What an older app says of a failed run is true for this job. What it says of a list is not.
+        payload["state"] = FAILED
+    return payload
+
+
 def _close(db, job_id: str, state: str, failure: _Failure | None = None) -> None:
     """End the analysis run of a job. finished_at is the end of the run, not of the review."""
     db.execute(
@@ -504,13 +513,6 @@ def knows_lists_by_hand(app: str | None = Header(default=None, alias=APP_HEADER,
 def router(connect, analyzer: Analyzer | None, worker: JobWorker, current_user, video_path: Callable[[Any], Path]) -> APIRouter:
     api = APIRouter()
 
-    def answer(db, job, by_hand_known: bool) -> dict[str, Any]:
-        payload = job_payload(db, job, video_path)
-        if by_hand(job) and not by_hand_known:
-            # What an older app says of a failed run is true for this job. What it says of a list is not.
-            payload["state"] = FAILED
-        return payload
-
     @api.post("/v1/videos/{video_id}/analyses", responses={202: {"description": "A new job was queued"}})
     def request_analysis(
         video_id: str,
@@ -565,7 +567,7 @@ def router(connect, analyzer: Analyzer | None, worker: JobWorker, current_user, 
                         "INSERT INTO analysis_request_keys(video_id, idempotency_key, job_id) VALUES(?,?,?)",
                         (video_id, idempotency_key, job["id"]),
                     )
-            payload = answer(db, job, by_hand_known)
+            payload = answer(db, job, video_path, by_hand_known)
         if not created:
             return payload
         worker.wake()
@@ -578,13 +580,13 @@ def router(connect, analyzer: Analyzer | None, worker: JobWorker, current_user, 
             job = db.execute("SELECT * FROM analysis_jobs WHERE video_id=? ORDER BY rowid DESC LIMIT 1", (video_id,)).fetchone()
             if not job:
                 fail("ANALYSIS_NOT_FOUND", "This video has no analysis job", 404)
-            return answer(db, job, by_hand_known)
+            return answer(db, job, video_path, by_hand_known)
 
     @api.get("/v1/analyses/{job_id}")
     def get_analysis(job_id: str, caller=Depends(current_user), by_hand_known: bool = Depends(knows_lists_by_hand)):
         with connect() as db:
             access.require(db, caller, "job", job_id, READ)
-            return answer(db, find_job(db, job_id), by_hand_known)
+            return answer(db, find_job(db, job_id), video_path, by_hand_known)
 
     @api.post("/v1/analyses/{job_id}/cancel")
     def cancel_analysis(job_id: str, caller=Depends(current_user)):
