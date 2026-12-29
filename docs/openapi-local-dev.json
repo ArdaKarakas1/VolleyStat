@@ -3,7 +3,7 @@
   "info": {
     "title": "VolleyStat Local Development API",
     "description": "LOCAL TEST DATA ONLY. Every route except health, register, login and resolve needs a session. No trained AI. Never expose to the internet.",
-    "version": "0.13.0"
+    "version": "0.14.0"
   },
   "paths": {
     "/v1/health": {
@@ -26,15 +26,20 @@
       "post": {
         "summary": "Create Match",
         "operationId": "create_match_v1_matches_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MatchInput"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -55,18 +60,63 @@
               }
             }
           }
-        },
+        }
+      },
+      "get": {
+        "summary": "List Matches",
+        "description": "The caller's own personal matches, the newest first, so that a phone that knows none of them shows them all.\n\nEvery part of an entry is the answer of its single route: the upload in progress, the newest video,\nand the newest analysis of that video. Null says that there is none.\n\nA match that holds an upload in progress or a video is always here, whatever their number: these are\nthe matches the quota counts, and only deleting one frees it. Of the others, which nothing limits,\nthe newest 200 are here. The call without parameters keeps this meaning in every later version.",
+        "operationId": "list_matches_v1_matches_get",
         "security": [
           {
             "HTTPBearer": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "X-VolleyStat-App",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended.",
+              "title": "X-Volleystat-App"
+            },
+            "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/matches/{match_id}": {
       "put": {
         "summary": "Put Match",
-        "description": "Create the match under an id the client chose, or return the match that already has it.\n\nA client that picks the id before its first request can address the match whatever happens\nto the answer: it repeats this call, or deletes the match, with the id it already holds.\nWith POST the id exists only in the answer, and a lost answer leaves a match nobody can\ndelete. A repeat never changes what the first request stored, and only an account that may\nread the match gets it back; any other account gets 403 NOT_A_MEMBER.",
+        "description": "Create the match under an id the client chose, or return the match that already has it.\n\nA client that picks the id before its first request can address the match whatever happens\nto the answer: it repeats this call, or deletes the match, with the id it already holds.\nWith POST the id exists only in the answer, and after a lost answer only the list of the\naccount's matches still names the match. A repeat never changes what the first request stored,\nand only an account that may read the match gets it back; any other account gets 403 NOT_A_MEMBER.",
         "operationId": "put_match_v1_matches__match_id__put",
         "security": [
           {

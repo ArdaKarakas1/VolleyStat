@@ -8,7 +8,8 @@ details, never 404, because the app reads a 404 as "deleted".
 
 B3 has one kind of match an account may see: its own PERSONAL match. `allowed` is a dispatch on the
 match's status with a default of no, so LEGACY rows, and any status a later slice adds before it adds
-its rule, stay closed to everyone.
+its rule, stay closed to everyone. The list of the account's matches (main.list_matches) names no object:
+it selects the rows by this same rule, and test_match_list.py compares it with what `require` lets through.
 
 A team (B4) is seen by its members only, and only its captain changes it. A team route finds the team
 with `team_of` (404 TEAM_NOT_FOUND), then calls `require_member` or `require_captain` before any check of

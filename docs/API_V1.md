@@ -1,4 +1,4 @@
-# Analiz, inceleme, rapor ve hesap sözleşmesi (API 0.12)
+# Analiz, inceleme, rapor ve hesap sözleşmesi (API 0.14)
 
 Bu belge arka uç, Android istemcisi ve analiz modülleri arasındaki tek sözleşmedir. Bir taraf bu belgeyi değiştirmeden davranışını değiştirmez. Kök: `/v1`. Yükleme uçları [API.md](API.md) içindedir ve aynen geçerlidir.
 
@@ -61,6 +61,31 @@ Gövde kural nesnesidir ve istemcinin sunucudan son okuduğu kuralı da taşır 
 - `expectedRules` zorunludur ve kural nesnesinin kurallarına uyar. Sunucu eksik ya da geçersiz `expectedRules` alanını `422 VALIDATION_ERROR` ile reddeder.
 - `expectedRules` yalnız üç giriş alanını taşır. İstemci, sunucunun yanıtlarda verdiği kural nesnesindeki `winBy` ve `decidingSetNumber` alanlarını geri göndermez.
 - Sunucu kuralı işin durumuna ve liste onayına bakmadan kabul eder. Maç yoksa sunucu `404 MATCH_NOT_FOUND` döner ve hiçbir şey yazmaz. Maç başka bir hesabınsa sunucu `403 NOT_A_MEMBER` döner. Sunucu bu denetimi kural karşılaştırmasından önce yapar, bu yüzden başka bir hesap `MATCH_RULES_STALE` yanıtından maçın kuralını öğrenemez.
+
+`GET /v1/matches`
+
+Sunucu isteği gönderen hesabın kişisel maçlarını yeniden eskiye sıralayarak döner (sürüm 0.14, ADR-0126). Yeni bir telefon hesabın maçlarını, videolarını ve analizlerini bu yanıttan öğrenir. Uç parametre almaz ve oturum yoksa `401 AUTH_REQUIRED` döner.
+
+```json
+{"matches": [{
+  "id": "…", "homeTeamName": "A Takımı", "awayTeamName": "B Takımı",
+  "name": null, "playedOn": "2026-11-12", "venue": null, "kind": "TRAINING",
+  "rules": {"setsToWin": 3, "setTarget": 25, "decidingSetTarget": 15, "winBy": 2, "decidingSetNumber": 5},
+  "status": "PERSONAL", "createdAt": "2026-11-12T19:05:41Z",
+  "upload": null, "video": {"id": "…", "status": "READY", "…": "…"}, "analysis": {"id": "…", "state": "NEEDS_REVIEW", "…": "…"}
+}]}
+```
+
+- Maçın kendi alanları `GET /v1/matches/{id}` yanıtıyla aynıdır. `createdAt` yalnız listede gelir ve sunucunun maçı yazdığı anı UTC olarak verir. Aynı saniyede yazılan maçlardan sonra yazılan önce gelir.
+- `upload` maçın bitmemiş yüklemesidir (`UPLOADING` ya da `FINALIZING`) ve `GET /v1/uploads/{id}` yanıtının aynısını taşır. Maçın birden çok bitmemiş yüklemesi varsa sunucu en yenisini gönderir. Bitmemiş yükleme yoksa alan `null` olur.
+- `video` maçın en yeni videosudur ve `GET /v1/videos/{id}` yanıtının aynısını taşır. Video yoksa alan `null` olur.
+- `analysis` o videonun en yeni işidir ve `GET /v1/videos/{id}/analyses/latest` yanıtının aynısını taşır. Başlık kuralı burada da geçerlidir: Sunucu elle başlayan listenin işini `X-VolleyStat-App` başlığı taşımayan isteğe `FAILED` durumuyla gösterir (bölüm 3). Videonun işi yoksa alan `null` olur.
+- Bitmemiş yüklemesi ya da videosu olan her maç, sayıları ne olursa olsun listede durur. Hesabın kotasında sayılan her bayt bu maçlardadır. Kişi kotayı dolduran maçı bu yüzden her zaman bulur ve `DELETE /v1/matches/{id}` ile silebilir. Sunucu yüklemesi ve videosu olmayan maçlardan yalnız en yeni 200 tanesini gönderir.
+- Liste skor, istatistik, oyuncu adı ve dosya adı taşımaz. Hangi sayının onaylı olduğunu yalnız rapor söyler (bölüm 7).
+- Liste başka bir hesabın maçını ve hiçbir hesaba bağlı olmayan (`LEGACY`) maçı içermez. Bir maç listede yoksa istemci nedenini `GET /v1/matches/{id}` ile öğrenir. `404 MATCH_NOT_FOUND` yanıtı sunucuda bu kimlikte maç olmadığını, `403 NOT_A_MEMBER` yanıtı sunucunun maçı tuttuğunu ve bu hesaba göstermediğini söyler.
+- Dosyası kaybolan bir video listede kalır ve liste bu kaybı bildirmez. Dosya bir geri yüklemeden sonra eksik olabilir (ADR-0125). Videoyu oynatmak isteyen istemci `409 VIDEO_FILE_MISSING` alır. Sunucu yeni bir analiz isteğini `202` ile kabul eder ve iş sonra `VIDEO_UNREADABLE` koduyla biter.
+- Parametresiz çağrı sonraki sürümlerde de yalnız hesabın kişisel maçlarını döner. Takım maçı ya da açık maç isteyen istemci bunu bir parametreyle söyleyecek, bu yüzden eski bir uygulama gösteremeyeceği bir maç almaz.
+- Sürüm 0.14'ten eski bir sunucu bu çağrıya `405 METHOD_NOT_ALLOWED` döner. O sunucudan liste alamayan istemci hesabın maçı olmadığını söyleyemez.
 
 ## 2. Analizör
 
@@ -126,7 +151,7 @@ Kullanıcı `FAILED` bir işin listesini elle başlattıysa sunucu o videoya yen
 
 Uygulamanın adı (sürüm 0.12): Uygulama kendi sürümünü her istekte `X-VolleyStat-App` başlığıyla gönderir. Sunucu yalnız başlığın gelip gelmediğine bakar ve hiçbir isteği başlık yüzünden reddetmez. Uygulamanın 0.10.2 ve daha eski sürümleri başlığı göndermez. Bu sürümler listesi olan her iş için "Sunucu ralli aralıklarını önerdi" yazar ve bu cümle elle başlayan bir listede yanlış olurdu. Sunucu bu yüzden başlıksız isteğe şöyle yanıt verir:
 
-- `GET /v1/analyses/{jobId}`, `GET /v1/videos/{videoId}/analyses/latest` ve `POST /v1/videos/{videoId}/analyses` elle başlayan listenin işini `state: "FAILED"` ile döner. Öbür alanlar aynıdır.
+- `GET /v1/analyses/{jobId}`, `GET /v1/videos/{videoId}/analyses/latest` ve `POST /v1/videos/{videoId}/analyses` elle başlayan listenin işini `state: "FAILED"` ile döner. Öbür alanlar aynıdır. `GET /v1/matches` maçın `analysis` alanında bu kurala uyar (bölüm 1).
 - `GET /v1/matches/{matchId}/report` o işi atlar. Maçın başka bir listesi yoksa sunucu `404 REPORT_NOT_AVAILABLE` döner.
 
 Başlık başka hiçbir işin yanıtını değiştirmez. Karar ve düzeltme uçları işin durumunu her istemciye olduğu gibi verir.
@@ -360,7 +385,7 @@ Bir kişi kullanıcı adı, şifre ve görünen adla hesap açar (ADR-0119). Sun
 
 ### Erişim
 
-- Bir hesabın açtığı maç o hesabın kişisel maçıdır (`status: "PERSONAL"`, bölüm 1). Sunucu maçı, yüklemelerini, videolarını, analizlerini, kartlarını, rallilerini ve raporunu yalnız maçın sahibine gösterir. Maçın sahibi bu uçları sürüm 0.8'deki gibi kullanır. Kişisel maç hiçbir takım ya da kişi istatistiğine girmez.
+- Bir hesabın açtığı maç o hesabın kişisel maçıdır (`status: "PERSONAL"`, bölüm 1). Sunucu maçı, yüklemelerini, videolarını, analizlerini, kartlarını, rallilerini ve raporunu yalnız maçın sahibine gösterir. Maçın sahibi bu uçları sürüm 0.8'deki gibi kullanır. Kişisel maç hiçbir takım ya da kişi istatistiğine girmez. `GET /v1/matches` bu maçların listesini döner (bölüm 1).
 - Sunucu oturumu gövdenin, sorgunun ve başlıkların alanlarını denetlemeden önce okur. Parça yükleme ucu oturumu gövdeyi okumadan önce denetler. Dört ret oturumdan önce gelir. Sunucu 64 KiB üstündeki bir JSON gövdesine `413 PAYLOAD_TOO_LARGE`, JSON olarak okunamayan bir gövdeye `422 VALIDATION_ERROR` döner. Sunucu `ack`, `decision` ve deneme silme isteklerinde saniyelik sınırı da oturumdan önce denetler (`429 TOO_MANY_ATTEMPTS`, `details.scope: "RATE"`). Sunucu `ack` ve `decision` isteklerinde gövdenin süresini de oturumdan önce denetler (`408 BODY_TIMEOUT`). Sunucu bu dört ret için veritabanını okumaz ve hiçbir kaydı adlandırmaz.
 - Oturumdan sonraki sıra şudur: alanların biçimi (`422`), kayıt (`404`), erişim (`403`), sonra ucun öteki denetimleri. Sunucu var olmayan bir kaydı kaydın kendi koduyla bildirir: `404 MATCH_NOT_FOUND`, `UPLOAD_NOT_FOUND`, `VIDEO_NOT_FOUND`, `ANALYSIS_NOT_FOUND`, `CARD_NOT_FOUND` ya da `RALLY_NOT_FOUND`. Sunucu hesabın göremediği bir kayda `403 NOT_A_MEMBER` döner. Bu yanıtın `details` alanı boştur. Sunucu var olan bir kaydı hiçbir zaman `404` ile bildirmez, çünkü uygulama `404` yanıtını silinmiş kayıt diye okur.
 - Sunucu erişimi sürüm, durum, offset, anahtar ve kota denetimlerinden önce yapar. Başka bir hesap bu yüzden `REVIEW_STALE_VERSION`, `RALLY_LIST_STALE`, `MATCH_RULES_STALE`, `OFFSET_MISMATCH`, `JOB_FINISHED`, `VIDEO_NOT_READY` ya da `SPLIT_POINT_OUTSIDE` yanıtından bir kaydın sürümünü, durumunu ya da sınırını öğrenemez. Parça ucunun `400 INVALID_OFFSET` ve `413 CHUNK_SIZE_INVALID` yanıtları erişimden önce gelir, çünkü bu iki yanıt yalnız isteğin kendisini anar.
@@ -372,7 +397,7 @@ Bir kişi kullanıcı adı, şifre ve görünen adla hesap açar (ADR-0119). Sun
 
 - Sunucu bir yüklemeyi istemcinin bildirdiği boyutla (`sizeBytes`) sayar. Sunucu yüklemeyi `UPLOADING`, `FINALIZING` ya da `COMPLETED` durumundayken sayar. Sunucu karantinadaki videoyu da sayar, çünkü baytları diskte durur. Sunucu silinen videoyu (`DELETED`), bırakılan yüklemeyi (`ABORTED`) ve silinen maçı saymaz. Sunucu bildirilen boyuttan fazlasını kabul etmez (`413 UPLOAD_OVERFLOW`), bu yüzden küçük bir boyut bildiren istemci sınırı aşamaz.
 - Sunucu operatörün kayıt koduyla açılan bir hesabın kişisel maç videolarına ve yarım yüklemelerine en çok 8 GiB ayırır. Sunucu kayıt kodu olmadan açılan bir hesaba en çok 4 GiB ayırır ve bu hesaptan aynı anda tek bir yarım yükleme kabul eder. Bu yer sunucunun kabul ettiği en büyük boyuttaki bir videoya yeter. Açık kayıtla ya da davetle açılan hesap bu küçük sınırı alır. Sunucu tanımadığı bir açılış yolunu da bu küçük sınırla sayar. Sunucu 0.10 sürümünden başlayarak kodsuz kaydı varsayılan olarak kabul eder. Operatör bu kaydı `VOLLEYSTAT_SIGNUP=link` ayarıyla kapatabilir.
-- Sunucu bütün hesapların kişisel maç videolarına en çok 40 GiB ayırır. Sunucu `LEGACY` maçların baytlarını bu sayıya katmaz. Operatörün bir hesaba bağladığı `LEGACY` maç o hesabın sayısına girer.
+- Sunucu bütün hesapların kişisel maç videolarına en çok 40 GiB ayırır. Sunucu `LEGACY` maçların baytlarını bu sayıya katmaz. Operatörün bir hesaba bağladığı `LEGACY` maç o hesabın sayısına girer. Bir hesabın sayısına giren her maç o hesabın listesinde durur (`GET /v1/matches`, bölüm 1).
 - Sunucu sınırı aşan bir yüklemeye `409 QUOTA_EXCEEDED` döner ve hiçbir kayıt yazmaz. Sunucu sınırları şu sırayla denetler: önce yarım yüklemelerin sayısını (`details: {scope: "PERSONAL", reason: "UNFINISHED_UPLOAD", usedBytes, limitBytes}`), sonra hesabın sınırını (`{scope: "PERSONAL", usedBytes, limitBytes}`), sonra sunucunun sınırını (`{scope: "SERVER", pool: "PERSONAL", limitBytes}`). Sunucunun sınırında yanıt `usedBytes` taşımaz, çünkü bu sayı bir hesaba öteki hesapların ne kadar yer tuttuğunu söylerdi. `usedBytes` ile `sizeBytes` toplamı sınıra eşitse sunucu yüklemeyi kabul eder.
 - İstemci aynı hesapla aynı maç için aynı dosyanın yüklemesini yeniden başlatırsa (aynı `clientSha256`, `sizeBytes`, `fileName` ve `mimeType`) ve o yükleme `UPLOADING` durumundaysa sunucu yeni kayıt yazmaz. Sunucu var olan yüklemeyi `200` ile ve `nextOffset` değeriyle döner ve sınırları denetlemez, çünkü yükleme zaten sayılıdır. Yükleme başlatan isteğin yanıtını kaybeden telefon bu yüzden aynı dosyayı iki kez saydırmaz ve tek yarım yükleme sınırına takılmaz. `clientSha256` göndermeyen istemci her istekte yeni bir yükleme açar.
 - Boş disk sınırı: Sunucu diskteki boş yerden bitmemiş her yüklemenin henüz gelmeyen baytlarını düşer. `LEGACY` maçların bitmemiş yüklemeleri de buna girer. Yeni yükleme kalan yeri `VOLLEYSTAT_DISK_FLOOR_GIB` sınırının altına indirecekse sunucu `507 STORAGE_FULL` döner (`details.floorBytes`). Sınır varsayılan olarak 20 GiB'tır. Bir parça boş yeri bu sınırın yarısının altına indirecekse sunucu o parçayı yazmaz ve `507 STORAGE_FULL` döner. Bu yanıtta `details.floorBytes` sınırın yarısıdır ve `nextOffset` değişmez. Sunucu boş yerin kendisini istemciye göndermez. Ayar sıfır ya da daha büyük bir tam sayıdır. Sunucu başka bir değerle başlamaz.

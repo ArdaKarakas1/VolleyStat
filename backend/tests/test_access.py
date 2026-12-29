@@ -75,6 +75,7 @@ WALK: dict[tuple[str, str], Any] = {
     ("PUT", "/v1/me/password"): Route(None, None, json={"currentPassword": "x" * 12, "newPassword": "y" * 12},
                                       bad=WRONG_SHAPE),
     ("POST", "/v1/me/delete"): Route(None, None, json={"password": "x" * 12}, bad=WRONG_SHAPE),
+    ("GET", "/v1/matches"): OWN_ACCOUNT,
     ("POST", "/v1/matches"): Route(None, None, json=MATCH_BODY, bad=WRONG_SHAPE),
     ("PUT", "/v1/matches/{match_id}"): Route("match", READ, json=MATCH_BODY, bad=WRONG_SHAPE),
     ("PUT", "/v1/matches/{match_id}/rules"): Route("match", REVIEW, json={**OTHER_RULE, "expectedRules": OTHER_RULE},
@@ -274,7 +275,7 @@ def test_the_walk_lists_every_route_of_the_app(storage):
         assert {operation for operation, route in WALK.items() if route is PUBLIC} == access.PUBLIC
         assert {(method.upper(), path) for path, operations in app.openapi()["paths"].items()
                 for method in operations} == set(WALK)
-    assert len(WALK) == 62
+    assert len(WALK) == 63
 
 
 @pytest.mark.parametrize("extra", ["mount", "websocket", "sub-app"])
@@ -642,7 +643,7 @@ def test_the_api_docs_routes_are_off(client, anonymous):
             assert response.status_code == 404, path
             assert response.json()["error"]["code"] == "NOT_FOUND"
     # The committed document is still built from the app (tests/test_openapi.py).
-    assert client.app.openapi()["info"]["version"] == "0.13.0"
+    assert client.app.openapi()["info"]["version"] == "0.14.0"
 
 
 # --- the decision replay ----------------------------------------------------------------------------

@@ -15,6 +15,7 @@ REGENERATE = (
 CONTRACT_ROUTES = [
     ("/v1/health", "get"),
     ("/v1/matches", "post"),
+    ("/v1/matches", "get"),
     ("/v1/matches/{match_id}", "get"),
     ("/v1/matches/{match_id}/rules", "put"),
     ("/v1/videos/{video_id}/analyses", "post"),
@@ -76,9 +77,9 @@ def test_the_openapi_document_does_not_depend_on_the_analyzer(storage):
     assert create_app(storage, analyzer="demo").openapi() == create_app(storage, analyzer="none").openapi()
 
 
-def test_the_app_is_version_0_13_0_and_serves_every_route_of_the_contract(storage):
+def test_the_app_is_version_0_14_0_and_serves_every_route_of_the_contract(storage):
     spec = create_app(storage, analyzer="none").openapi()
-    assert spec["info"]["version"] == "0.13.0"
+    assert spec["info"]["version"] == "0.14.0"
     missing = [(path, method) for path, method in CONTRACT_ROUTES if method not in spec["paths"].get(path, {})]
     assert missing == []
 
@@ -104,7 +105,8 @@ def test_the_routes_that_answer_by_the_name_of_the_app_say_so(storage):
     named = {(path, method): parameter["required"] for path, methods in paths.items() for method, operation in methods.items()
              for parameter in operation.get("parameters", ()) if parameter["name"] == "X-VolleyStat-App"}
     assert named == {("/v1/videos/{video_id}/analyses", "post"): False, ("/v1/videos/{video_id}/analyses/latest", "get"): False,
-                     ("/v1/analyses/{job_id}", "get"): False, ("/v1/matches/{match_id}/report", "get"): False}
+                     ("/v1/analyses/{job_id}", "get"): False, ("/v1/matches/{match_id}/report", "get"): False,
+                     ("/v1/matches", "get"): False}
 
 
 def test_the_routes_that_need_a_session_say_so_and_the_others_do_not(storage):

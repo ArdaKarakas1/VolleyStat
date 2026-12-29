@@ -876,7 +876,7 @@ def test_a_folder_with_a_running_server_is_refused(storage, folder, after):
     assert {path.name for path in after.iterdir()} == {backup.DATABASE, LOCK_FILE}
 
 
-@pytest.mark.parametrize("made_by, newer", [("0.13.1", True), ("0.100.0", True), ("1.0.0", True), (VERSION, False), ("0.9.9", False)])
+@pytest.mark.parametrize("made_by, newer", [("0.14.1", True), ("0.100.0", True), ("1.0.0", True), (VERSION, False), ("0.9.9", False)])
 def test_a_copy_of_a_newer_server_is_refused(storage, folder, after, made_by, newer):
     copy = copy_of(storage, folder)
     with closing(sqlite3.connect(copy)) as db, db:

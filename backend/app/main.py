@@ -38,7 +38,9 @@ CHUNK_SIZE = 4 * 1024 * 1024
 CHUNK_ROUTE = re.compile(r"/v1/uploads/[^/]+/chunks")
 MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024
 ALLOWED_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska"}
-VERSION = "0.13.0"
+# How many matches with no upload in progress and no video the list of an account names: the newest ones.
+EMPTY_MATCHES_LISTED = 200
+VERSION = "0.14.0"
 
 
 class MatchRulesInput(BaseModel):
@@ -150,6 +152,11 @@ def match_payload(match) -> dict[str, Any]:
         # PERSONAL for every match a caller can read in this version.
         "status": match["status"],
     }
+
+
+def upload_payload(record) -> dict[str, Any]:
+    return {"uploadId": record["id"], "nextOffset": record["next_offset"], "sizeBytes": record["expected_size"],
+            "status": record["status"], "videoId": record["video_id"]}
 
 
 def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str | None = None,
@@ -356,9 +363,9 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
 
         A client that picks the id before its first request can address the match whatever happens
         to the answer: it repeats this call, or deletes the match, with the id it already holds.
-        With POST the id exists only in the answer, and a lost answer leaves a match nobody can
-        delete. A repeat never changes what the first request stored, and only an account that may
-        read the match gets it back; any other account gets 403 NOT_A_MEMBER.
+        With POST the id exists only in the answer, and after a lost answer only the list of the
+        account's matches still names the match. A repeat never changes what the first request stored,
+        and only an account that may read the match gets it back; any other account gets 403 NOT_A_MEMBER.
         """
         if not is_canonical_id(match_id):
             fail("MATCH_ID_INVALID", "Match id must be a UUID in lowercase with dashes", 422)
@@ -400,6 +407,48 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                     " WHERE match_id=? AND state IN (?,?)", (match_id, *jobs.LIST_STATES))
                 match = db.execute("SELECT * FROM matches WHERE id=?", (match_id,)).fetchone()
             return match_payload(match)
+
+    @app.get("/v1/matches")
+    def list_matches(caller: accounts.Caller = Depends(current_user),
+                     by_hand_known: bool = Depends(jobs.knows_lists_by_hand)):
+        """The caller's own personal matches, the newest first, so that a phone that knows none of them shows them all.
+
+        Every part of an entry is the answer of its single route: the upload in progress, the newest video,
+        and the newest analysis of that video. Null says that there is none.
+
+        A match that holds an upload in progress or a video is always here, whatever their number: these are
+        the matches the quota counts, and only deleting one frees it. Of the others, which nothing limits,
+        the newest 200 are here. The call without parameters keeps this meaning in every later version.
+        """
+        # The rule of access.py for a personal match, and the filter of the quota (quotas.py).
+        own = "status='PERSONAL' AND owner_user_id=?"
+        of_own = f"match_id IN (SELECT id FROM matches WHERE {own})"
+        entries, empty = [], 0
+        with connect() as db:
+            # The last row of a match, or of a video, is its newest and stays in the dict.
+            uploads = {row["match_id"]: row for row in db.execute(
+                f"SELECT * FROM uploads WHERE {of_own} AND status IN (?,?) ORDER BY rowid", (caller.id, *quotas.UNFINISHED))}
+            videos = {row["match_id"]: row for row in db.execute(
+                f"SELECT * FROM videos WHERE {of_own} ORDER BY rowid", (caller.id,))}
+            newest_jobs = {row["video_id"]: row for row in db.execute(
+                f"SELECT * FROM analysis_jobs WHERE {of_own} ORDER BY rowid", (caller.id,))}
+            # The time has a resolution of one second. The row id settles the order within one.
+            for match in db.execute(f"SELECT * FROM matches WHERE {own} ORDER BY created_at DESC, rowid DESC", (caller.id,)):
+                upload, video = uploads.get(match["id"]), videos.get(match["id"])
+                if upload is None and video is None:
+                    empty += 1
+                    if empty > EMPTY_MATCHES_LISTED:
+                        continue
+                job = newest_jobs.get(video["id"]) if video is not None else None
+                entries.append({
+                    **match_payload(match),
+                    # SQLite writes the time in UTC without saying so.
+                    "createdAt": match["created_at"].replace(" ", "T") + "Z",
+                    "upload": upload_payload(upload) if upload is not None else None,
+                    "video": video_payload(video) if video is not None else None,
+                    "analysis": jobs.answer(db, job, video_path, by_hand_known) if job is not None else None,
+                })
+        return {"matches": entries}
 
     @app.get("/v1/matches/{match_id}")
     def get_match(match_id: str, caller: accounts.Caller = Depends(current_user)):
@@ -449,7 +498,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
             # Only an account that may review the match sends its video, so only that one reads how far the upload is.
             access.require(db, caller, "upload", upload_id, REVIEW)
             record = find_upload(db, upload_id)
-        return {"uploadId": record["id"], "nextOffset": record["next_offset"], "sizeBytes": record["expected_size"], "status": record["status"], "videoId": record["video_id"]}
+        return upload_payload(record)
 
     def store_chunk(upload_id: str, offset: int, data: bytes, caller: accounts.Caller) -> dict[str, Any]:
         resume_from = None

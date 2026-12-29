@@ -1,4 +1,4 @@
-# Yerel geliştirme API'si (v0.13)
+# Yerel geliştirme API'si (v0.14)
 
 **Kök:** `http://127.0.0.1:8000/v1`. Android emülatöründen `http://10.0.2.2:8000/v1`.
 **Kapsam:** Yalnızca yerel geliştirme. TLS yoktur. Sağlık, kayıt, giriş ve davet okuma (`POST /links/resolve`) dışındaki her uç oturum ister ve sunucu her maçı yalnız sahibi olan hesaba gösterir.
@@ -27,9 +27,12 @@ Sürüm 0.12.0 analizin hata verdiği maç için bir çıkış yolu ekler ([API_
 
 Sürüm 0.13.0 veritabanının kopyalarını ekler (ADR-0125). Bu sürümde hiçbir uç değişmedi. Android uygulamasının 0.10 sürümleri bu sunucuyla çalışır. Operatör kopyaları `VOLLEYSTAT_BACKUP_DIR` ayarıyla ve `python -m app.admin` komutunun `backup`, `restore` ve `status` işleriyle yönetir ([README](../README.md), Yerel çalıştırma).
 
+Sürüm 0.14.0 hesabın maç listesini ekler (`GET /matches`, [API_V1.md](API_V1.md) bölüm 1, ADR-0126). Sunucu listede hesabın kişisel maçlarını bitmemiş yüklemeleri, videoları ve son analizleriyle gönderir. Kişi başka bir telefonda giriş yapınca ya da uygulamayı yeniden kurunca istemci maçları bu listeden geri alır. Daha eski bir sunucu bu çağrıya `405 METHOD_NOT_ALLOWED` döner. Öbür uçların hiçbiri ve veritabanının yapısı değişmedi. Android uygulamasının 0.10 sürümleri bu sunucuyla çalışır ve listeyi sormaz.
+
 | Uç | Görev | Başarı | Hatalar |
 |---|---|---|---|
 | `GET /health` | Sunucu, model ve ffprobe durumu, boyut sınırları. Oturum istemez | 200 | |
+| `GET /matches` | Hesabın kişisel maçlarını bitmemiş yüklemeleri, videoları ve son analizleriyle listeler | 200 | 401 |
 | `POST /matches` | İki farklı takım adıyla maç açar. Sunucu kimliği üretir | 201 | 401, 422 |
 | `PUT /matches/{id}` | Maçı istemcinin seçtiği kimlikle açar ya da o kimlikteki maçı döner | 201, 200 | 401, 403, 422 |
 | `GET /matches/{id}` | Maçı okur | 200 | 401, 403, 404 |
@@ -52,7 +55,7 @@ Sürüm 0.13.0 veritabanının kopyalarını ekler (ADR-0125). Bu sürümde hiç
 
 - Sunucu o kimlikte maç yoksa maçı isteği gönderen hesabın kişisel maçı olarak açar ve `201` döner. Maç varsa sunucu maçı değiştirmeden sahibine `200` ile döner. İstemci aynı çağrıyı güvenle yineleyebilir. Başka bir hesap o kimliğe `403 NOT_A_MEMBER` alır ve sunucu hiçbir şey yazmaz.
 - Android uygulaması kimliği kendisi üretir ve ilk isteği göndermeden önce telefona kaydeder. İlk isteğin yanıtı kaybolsa da uygulama maçı adresleyebilir: Uygulama aynı kimlikle çağrıyı yineler ya da `DELETE /matches/{id}` ile maçı siler.
-- `POST /matches` kimliği yalnız yanıtta verir. Yanıtı kaybolan bir `POST` sunucuda kimsenin adresleyemediği bir maç bırakır. Yeni istemciler bu yüzden `PUT` kullanır.
+- `POST /matches` kimliği yalnız yanıtta verir. Yanıtı kaybolan bir `POST` sunucuda bir maç bırakır ve istemci o maçı ancak `GET /matches` listesinde bulur. Yeni istemciler bu yüzden `PUT` kullanır.
 
 ## Yükleme
 
@@ -168,7 +171,7 @@ Sunucu hataları bu zarfla döner. Yalnız `500` yanıtı zarf taşımaz: Sunucu
 - Tek süreç, tek bilgisayar. Eşzamanlı çok süreçli kullanım desteklenmez.
 - Sunucu istemcinin bıraktığı bir yüklemeyi ancak açık kaldığı toplam bir günün sonunda siler. Sunucu her gece kapanıyorsa yüklemeyi takvimde bir günden daha geç siler. O zamana kadar sunucu yüklemeyi istemcinin bildirdiği boyutla hesabın ve sunucunun sınırına sayar ve henüz gelmeyen baytlarını diskteki boş yerden düşer. İstemci yüklemeden daha önce vazgeçerse `DELETE /uploads/{id}` ya da `DELETE /matches/{id}` çağırır.
 - Sunucu boş disk yerini yükleme başlarken ve her parçada okur. Başka bir program diski bu arada doldurursa yükleme yarıda kalabilir.
-- `POST /matches` kullanan bir istemci yanıtı kaybederse sunucuda adresleyemediği bir maç bırakır. `PUT /matches/{id}` bu boşluğu kapatır ve Android uygulaması yalnız onu kullanır.
+- `POST /matches` kullanan bir istemci yanıtı kaybederse sunucuda kimliğini bilmediği bir maç bırakır ve onu ancak `GET /matches` listesinde bulur. `PUT /matches/{id}` bu boşluğu kapatır ve Android uygulaması yalnız onu kullanır.
 - Sunucu silinen dosyanın diskteki bloklarının üzerine yazmaz. Dosya sistemi o blokları yeniden kullanana kadar bir disk kurtarma aracı video baytlarını bulabilir.
 - Dosya kontrolü videonun tamamını çözmez. Ortasındaki bozuk kareleri yakalamaz.
 - Sunucu klip kesmez. `GET /videos/{id}/content` videonun tamamını `Range` desteğiyle sunar ve istemci klip aralığını kendisi oynatır.
