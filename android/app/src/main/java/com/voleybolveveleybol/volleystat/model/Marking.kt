@@ -78,6 +78,8 @@ data class Marking(
     val next get() = marks.firstOrNull { it.refused == null && !it.held }
     /** How many marks may go and are not through. */
     val waiting get() = marks.count { it.refused == null && !it.held }
+    /** How many marks lie on this phone alone and may still reach the list: those that wait and the one that is held for the person. */
+    val onlyHere get() = marks.count { it.refused == null }
     val refused get() = marks.filter { it.refused != null }
     /** Something a person would lose by starting over. */
     val started get() = left || atMs > 0

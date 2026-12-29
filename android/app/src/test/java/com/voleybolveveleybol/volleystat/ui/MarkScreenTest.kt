@@ -489,7 +489,8 @@ class MarkScreenTest {
         // The way out of a rally in the way needs no video.
         marking = some.copy(openServeMs = 12_000)
         app.waitForIdle()
-        says(text(R.string.mark_serve_inside, text(R.string.mark_drop_serve)))
+        says(text(R.string.mark_serve_inside))
+        says(text(R.string.mark_serve_inside_help, text(R.string.mark_drop_serve)))
         marking = some
         // The account has its match back, and the server has the video.
         analysis = AnalysisUi("m1")
@@ -517,6 +518,10 @@ class MarkScreenTest {
         control.positionMs = 40_000
         show()
         app.onNodeWithText(text(R.string.match_no_access)).performScrollTo().assertIsDisplayed()
+        // The mark that waits for the person is on no other phone either.
+        app.onNodeWithText(text(R.string.mark_only_here_no_access, 2)).performScrollTo().assertIsDisplayed()
+        marking = marking.copy(marks = marking.marks.takeLast(1))
+        app.waitForIdle()
         app.onNodeWithText(text(R.string.mark_only_here_no_access, 1)).performScrollTo().assertIsDisplayed()
         // The mark does not wait for the connection. The line below the picture speaks of the marks where nothing plays.
         control.failed = true
@@ -534,6 +539,25 @@ class MarkScreenTest {
         app.mainClock.advanceTimeBy(10_100)
         app.waitForIdle()
         says(text(R.string.mark_waiting, 1))
+    }
+
+    /** Somebody put an interval over the open serve. The lines say where the serve lies, wherever the picture stands and whatever the interval is. */
+    @Test fun aServeInsideAnIntervalOfTheListIsSaidAsThat() {
+        val listed = Span(100_000, 110_000)
+        show()
+        listOf(listed, listed.copy(rejected = true)).forEach { span ->
+            listOf(104_000L to false, 300_000L to false, 600_000L to true).forEach { (atMs, ended) ->
+                app.runOnIdle {
+                    marking = Marking(jobId = "j1", durationMs = 600_000, listed = listOf(span), openServeMs = 102_000)
+                    control.positionMs = atMs
+                    control.ended = ended
+                }
+                app.waitForIdle()
+                says(text(R.string.mark_serve_inside))
+                says(text(R.string.mark_serve_inside_help, text(R.string.mark_drop_serve)))
+                listOf(R.string.mark_clash, R.string.mark_clash_rejected).forEach { silent(text(it)) }
+            }
+        }
     }
 
     /** One moment of the match and how the picture came to the screen. */

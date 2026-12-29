@@ -454,6 +454,8 @@ fun MarkRalliesScreen(
             }
             moved = false
         }
+        // The phone can turn in that time, and upright these rows may not be there to end it.
+        DisposableEffect(Unit) { onDispose { moved = false } }
         // Each row keeps its key, so that the focus of a screen reader goes with its button.
         (rows.filter { it < rareAt } + RARE_ROW + rows.filter { it >= rareAt }).forEach { row ->
             key(row) { if (row == RARE_ROW) rareRow(room) else stepRow(room, row) }
@@ -481,7 +483,7 @@ fun MarkRalliesScreen(
         // The marks wait until the server shows the match again. The words are those of every other screen of the match.
         if (match.noAccess) {
             Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
-            if (marking.waiting > 0) Notice(stringResource(R.string.mark_only_here_no_access, marking.waiting), Tone.CAUTION)
+            if (marking.onlyHere > 0) Notice(stringResource(R.string.mark_only_here_no_access, marking.onlyHere), Tone.CAUTION)
         }
         marking.refused.forEach { mark ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -577,8 +579,14 @@ private fun firstLine(state: MarkState, marking: Marking, match: MatchRecord): S
         MarkStep.INSIDE -> if (state.span?.rejected == true) stringResource(R.string.mark_inside_rejected) else stringResource(R.string.mark_inside, number)
         MarkStep.OPEN -> stringResource(R.string.mark_open_rally, number)
         MarkStep.BEFORE_SERVE -> stringResource(R.string.mark_before_serve)
-        MarkStep.CLASH -> if (state.span?.rejected == true) stringResource(R.string.mark_clash_rejected) else stringResource(R.string.mark_clash)
-        MarkStep.ENDED_OPEN, MarkStep.ENDED -> stringResource(R.string.mark_ended)
+        // A serve that lies in an interval of the list makes no rally of its own, wherever the picture stands.
+        MarkStep.CLASH, MarkStep.ENDED_OPEN -> when {
+            !state.finish -> stringResource(R.string.mark_serve_inside)
+            state.step == MarkStep.ENDED_OPEN -> stringResource(R.string.mark_ended)
+            state.span?.rejected == true -> stringResource(R.string.mark_clash_rejected)
+            else -> stringResource(R.string.mark_clash)
+        }
+        MarkStep.ENDED -> stringResource(R.string.mark_ended)
     }
 }
 
@@ -607,9 +615,8 @@ private fun secondLine(state: MarkState, marking: Marking, analysis: AnalysisUi,
     MarkStep.OPEN -> if (state.long) stringResource(R.string.mark_long, stringResource(R.string.mark_back_10)) else stringResource(R.string.mark_pick_winner)
     // In a rally of the list the serve can not move to this moment.
     MarkStep.BEFORE_SERVE -> if (state.serve) stringResource(R.string.mark_before_serve_help, stringResource(R.string.mark_serve)) else null
-    // A serve that lies in a rally of the list makes no rally of its own, so the names are off.
-    MarkStep.CLASH -> stringResource(if (state.finish) R.string.mark_clash_help else R.string.mark_serve_inside, stringResource(R.string.mark_drop_serve))
-    MarkStep.ENDED_OPEN -> if (state.finish) stringResource(R.string.mark_ended_open) else stringResource(R.string.mark_serve_inside, stringResource(R.string.mark_drop_serve))
+    MarkStep.CLASH -> stringResource(if (state.finish) R.string.mark_clash_help else R.string.mark_serve_inside_help, stringResource(R.string.mark_drop_serve))
+    MarkStep.ENDED_OPEN -> if (state.finish) stringResource(R.string.mark_ended_open) else stringResource(R.string.mark_serve_inside_help, stringResource(R.string.mark_drop_serve))
     MarkStep.ENDED -> stringResource(R.string.mark_ended_next)
 }
 

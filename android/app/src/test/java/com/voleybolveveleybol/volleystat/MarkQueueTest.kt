@@ -567,6 +567,20 @@ class MarkQueueTest {
         assertEquals("the read of the screen", 1, server.requests.takeWhile { it != "POST /analyses/j2/rallies" }.size)
     }
 
+    /** The file of the video comes back. The analysis is the same one in the same state, and only its word about new rallies has changed. */
+    @Test fun aServerThatTakesRalliesAgainGetsTheMarksWithTheNextLookAtTheAnalysis() {
+        server.fileThere = false
+        val vm = waiting(server)
+        vm.watchAnalysis("A", startIfMissing = false)
+        vm.marksMayGo("A")
+        await("the refusal") { vm.analysis.value.markTrouble == MarkTrouble.NOT_TAKEN }
+        quiet(server, "a video without its file")
+        server.fileThere = true
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the rally") { vm.marking.marks.isEmpty() }
+        assertNull(vm.analysis.value.markTrouble)
+    }
+
     /** A screen that opens reads the match for itself, and the queue asks once. The read of the one is no reason to ask for the other. */
     @Test fun theStatusOfAHiddenMatchReadsItOnceForItselfAndOnceForTheMarks() {
         val vm = waiting(server)

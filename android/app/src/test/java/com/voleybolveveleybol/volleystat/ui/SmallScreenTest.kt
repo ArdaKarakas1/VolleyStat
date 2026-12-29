@@ -11,11 +11,14 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import android.content.Context
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -51,6 +56,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
@@ -1070,6 +1077,38 @@ class SmallScreenTest {
             compose.mainClock.advanceTimeBy(700)
             assertTrue(top(R.string.mark_undo) > top(R.string.mark_forward_10))
             compose.mainClock.autoAdvance = true
+        }
+    }
+
+    /** The buttons have moved and rest, and the phone turns before that time is over. Upright they stand elsewhere, and they take the tap the line asks for. */
+    @Test fun aPhoneThatTurnsWhileTheButtonsRestStillTakesTheTap() {
+        listOf(Phone(568, 320, 1f), Phone(640, 360, 1.3f)).forEach { side ->
+            var phone by mutableStateOf(side)
+            var marking by mutableStateOf(whole.copy(openServeMs = 410_000))
+            val control = FakeControl(415_000).also { it.playing = true }
+            on(Phone(911, 911, 1f), content = {
+                val turned = Configuration(LocalConfiguration.current).also { it.screenWidthDp = phone.width; it.screenHeightDp = phone.height; it.fontScale = phone.scale }
+                CompositionLocalProvider(LocalConfiguration provides turned, LocalDensity provides Density(LocalDensity.current.density, phone.scale)) {
+                    Box(Modifier.requiredSize(phone.width.dp, phone.height.dp)) {
+                        MarkRalliesScreen(match(), marking, quiet, control.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {})
+                    }
+                }
+            }) {
+                fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y
+                compose.mainClock.autoAdvance = false
+                control.positionMs = 420_000
+                // Frame by frame, as on a phone: one long step would let the rest of the buttons end before the screen has turned.
+                fun pass(ms: Int) = repeat(ms / 50) { compose.mainClock.advanceTimeBy(50); compose.onAllNodes(hasClickAction()).fetchSemanticsNodes() }
+                pass(700)
+                assertTrue("the buttons have moved on $side", top(R.string.mark_drop_serve) < top(R.string.mark_forward_10))
+                phone = Phone(side.height, side.width, side.scale)
+                pass(3_000)
+                compose.mainClock.autoAdvance = true
+                compose.waitForIdle()
+                button(text(R.string.mark_drop_serve)).performScrollTo().performClick()
+                compose.waitForIdle()
+                assertEquals("'${text(R.string.mark_drop_serve)}' after a turn of $side", null, marking.openServeMs)
+            }
         }
     }
 
