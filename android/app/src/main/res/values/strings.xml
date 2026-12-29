@@ -476,7 +476,7 @@
     <string name="review_save_failed">Uygulama kararını sunucuya yazamadı.</string>
     <string name="review_empty_title">Karar bekleyen ralli yok</string>
     <string name="review_empty_body">Bütün ralliler için karar verdin.</string>
-    <!-- Once per account, before the first card. -->
+    <!-- Once per account on this phone, before the first card. -->
     <string name="review_ask_title">Uygulama sana ne sorsun?</string>
     <string name="review_ask_body">Uygulama her rallinin kazananını sorar. İstersen uygulama sayının türünü ve oyuncusunu da sorar.</string>
     <string name="review_ask_winner">Yalnızca kazananı sor</string>

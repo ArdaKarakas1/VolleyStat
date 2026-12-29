@@ -724,7 +724,9 @@ class AppViewModelTest {
             val file = recording().playable()
             val vm = viewModel(StoredState(draft = setupWith(file)))
             // The phone still reads another video for this setup.
+            val asked = SlowGallery.asked
             vm.onVideoPicked(picked)
+            await("the read") { SlowGallery.asked > asked }
             assertTrue(vm.state.value.readingVideo)
             vm.discardDraft()
             assertEquals("the picture of the setup", emptyList<String>(), pictures())
