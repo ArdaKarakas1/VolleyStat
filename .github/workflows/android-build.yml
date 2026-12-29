@@ -2,9 +2,9 @@ name: Android build
 on:
   push:
     branches: [main]
-    paths: ["android/**", "backend/**", "tools/require_tests_ran.py", ".github/workflows/android-build.yml"]
+    paths: ["android/**", "backend/**", "tools/require_tests_ran.py", "tools/robolectric_image.sh", ".github/workflows/android-build.yml"]
   pull_request:
-    paths: ["android/**", "backend/**", "tools/require_tests_ran.py", ".github/workflows/android-build.yml"]
+    paths: ["android/**", "backend/**", "tools/require_tests_ran.py", "tools/robolectric_image.sh", ".github/workflows/android-build.yml"]
 permissions:
   contents: read
 concurrency:
@@ -25,6 +25,14 @@ jobs:
           java-version: "17"
       # Also verifies the committed gradle-wrapper.jar against official checksums.
       - uses: gradle/actions/setup-gradle@v4
+      # Robolectric's Android image has 200 MB. The cache keeps it between runs; without it the script fetches it.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('tools/robolectric_image.sh') }}
+      - name: The Android image for Robolectric
+        run: tools/robolectric_image.sh
+        working-directory: .
       - name: Unit tests and rendered screenshots
         run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest -Proborazzi.test.record=true
       - name: Debug APK and lint
@@ -75,6 +83,14 @@ jobs:
           VOLLEYSTAT_SIGNUP=open VOLLEYSTAT_DISK_FLOOR_GIB=1 VOLLEYSTAT_STORAGE="$RUNNER_TEMP/storage" nohup python -m app --port 8000 --analyzer demo > "$RUNNER_TEMP/backend.log" 2>&1 &
           for attempt in $(seq 1 30); do curl -sf http://127.0.0.1:8000/v1/health > /dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8000/v1/health
+      # Robolectric's Android image has 200 MB. The cache keeps it between runs; without it the script fetches it.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('tools/robolectric_image.sh') }}
+      - name: The Android image for Robolectric
+        run: tools/robolectric_image.sh
+        working-directory: .
       - name: End-to-end tests
         working-directory: android
         env:
