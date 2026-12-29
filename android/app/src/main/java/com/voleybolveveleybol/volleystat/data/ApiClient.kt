@@ -1,5 +1,6 @@
 package com.voleybolveveleybol.volleystat.data
 
+import com.voleybolveveleybol.volleystat.BuildConfig
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.AttemptOutcome
 import com.voleybolveveleybol.volleystat.model.AttemptState
@@ -71,6 +72,12 @@ class ApiException(
 
     /** An error status whose body carried no envelope of this API. Every error the API itself answers with has one, a wrong route included. */
     val withoutEnvelope: Boolean get() = code == "HTTP_$status"
+
+    /**
+     * The server's own word on what the request asked for: the same request gets the same answer. A busy server, a broken one and
+     * whatever else stands before it can answer otherwise in a moment. A 401 speaks of the session and not of the request.
+     */
+    val refusesTheRequest: Boolean get() = status in 400..499 && status != 401 && status != 408 && status != 429 && !withoutEnvelope
 
     /**
      * No route of this API answers so: something between the phone and the server spoke in its place, a gateway that can not reach
@@ -154,6 +161,8 @@ class ApiClient(
 ) {
     companion object {
         const val CORRECTION_TIMEOUT_MS = 15_000
+        /** The version of the app, on every request (docs/API_V1.md, section 3). */
+        const val APP_HEADER = "X-VolleyStat-App"
         /** As long as the app waits for an answer. */
         const val WRITE_STALL_MS = 60_000L
         private const val WRITE_PART_BYTES = 64 * 1024
@@ -665,9 +674,10 @@ class ApiClient(
             mock = json.getBoolean("mock"),
             failureCode = json.optJSONObject("failure")?.getString("code"),
             rallies = counts.getInt("rallies"), reviewOpen = counts.getInt("reviewOpen"), reviewTotal = counts.getInt("reviewTotal"),
-            proposed = counts.optInt("proposed", counts.getInt("rallies")),
+            // Not there: a server that does not tell the two numbers apart. There and null: the analysis failed, and nobody knows the number.
+            proposed = if (counts.has("proposed")) counts.intOrNull("proposed") else counts.getInt("rallies"),
             rallyListVersion = json.optInt("rallyListVersion", 0), listConfirmed = json.optBoolean("listConfirmed", false),
-        )
+        ).let { job -> if (json.has("canAddRallies")) job.copy(canAddRallies = json.getBoolean("canAddRallies")) else job }
     }
 
     private fun parseCard(json: JSONObject) = ReviewCard(
@@ -688,7 +698,7 @@ class ApiClient(
         return MatchReport(
             jobId = json.getString("jobId"), analyzerId = analyzer.getString("id"), analyzerKind = analyzer.getString("kind"),
             mock = json.getBoolean("mock"), verificationStatus = json.getString("verificationStatus"),
-            ralliesProposed = rallies.getInt("proposed"), ralliesTotal = rallies.optInt("total", rallies.getInt("proposed")),
+            ralliesProposed = rallies.intOrNull("proposed"), ralliesTotal = if (rallies.has("total")) rallies.getInt("total") else rallies.getInt("proposed"),
             ralliesVerified = rallies.getInt("verified"), ralliesRejected = rallies.getInt("rejected"),
             ralliesUnresolved = rallies.getInt("unresolved"), ralliesOpen = rallies.getInt("open"),
             scoreStatus = score.getString("status"),
@@ -704,6 +714,7 @@ class ApiClient(
             unattributedHome = unattributed.intOrNull("home"), unattributedAway = unattributed.intOrNull("away"),
             coverage = json.getJSONArray("coverage").objects().map { Coverage(it.getString("metricId"), it.getInt("eligibleN"), it.getInt("verifiedN")) },
             rules = json.optJSONObject("rules")?.let { rules -> runCatching { parseRules(rules) }.getOrNull() },
+            failureCode = json.optJSONObject("failure")?.getString("code"),
         )
     }
 
@@ -774,6 +785,8 @@ class ApiClient(
             connection.readTimeout = timeoutMs
             connection.instanceFollowRedirects = false
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
+            // An app that does not name itself is an old one to the server, and gets a list that a person made as a failed analysis.
+            connection.setRequestProperty(APP_HEADER, BuildConfig.VERSION_NAME)
             headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
             if (body != null) {
                 connection.doOutput = true

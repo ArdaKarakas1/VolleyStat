@@ -11,18 +11,24 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import android.content.Context
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -50,6 +56,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
@@ -58,6 +66,13 @@ import com.voleybolveveleybol.volleystat.AccountUi
 import com.voleybolveveleybol.volleystat.AnalysisUi
 import com.voleybolveveleybol.volleystat.CorrectionProblem
 import com.voleybolveveleybol.volleystat.JobLoad
+import com.voleybolveveleybol.volleystat.ui.screens.RalliesScreen
+import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
+import com.voleybolveveleybol.volleystat.ui.screens.MarkRalliesScreen
+import com.voleybolveveleybol.volleystat.model.Span
+import com.voleybolveveleybol.volleystat.model.VideoCheck
+import com.voleybolveveleybol.volleystat.model.RallyMark
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.LegacyQuestion
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RalliesLoad
@@ -872,6 +887,275 @@ class SmallScreenTest {
             }
             // A phone with room for both keeps both, so nothing moves while the user types.
             on(usual, keyboard = true, content = screen) { listOf(first, second).forEach { reach("${text(it)} on $usual", button(text(it))) } }
+        }
+    }
+
+    // ----- 19: marking rallies while watching -----
+
+    private val listed = Marking(jobId = "j1", listVersion = 4, durationMs = 5_400_000, listed = listOf(Span(20_000, 32_000), Span(50_000, 62_000)))
+    private fun marking(match: MatchRecord, marking: Marking, atMs: Long, plays: Boolean = false): @Composable () -> Unit = {
+        val control = remember { FakeControl(atMs) { Box(Modifier.fillMaxSize().testTag("picture")) }.also { it.playing = plays } }
+        MarkRalliesScreen(match, marking, quiet, control.video, onMark = { it(marking) }, onOpenList = {}, onBack = {})
+    }
+    /** What of a node shows without scrolling, in dp. */
+    private fun shows(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot.height / density
+    private fun tall(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().size.height / density
+
+    /** A person watches the picture and taps two buttons per rally. Both, the picture and the line that says what a tap did stand there at once. */
+    @Test fun theMarkingScreenShowsThePictureAndTheTapsOfARallyTogether() {
+        val club = match("Karşıyaka Belediyesi Voleybol", "Karşıyaka Belediyesi Gençlik")
+        val open = listed.copy(openServeMs = 80_000)
+        listOf(
+            Triple(usual, match(), Bar.BELOW), Triple(usual.copy(scale = 1.5f), match(), Bar.BELOW), Triple(Phone(360, 640, 1f), match(), Bar.BELOW),
+            Triple(smallest, match(), Bar.BELOW), Triple(large, match(), Bar.BELOW), Triple(large, club, Bar.BELOW),
+            Triple(Phone(891, 411, 1f), match(), Bar.SIDE), Triple(Phone(568, 320, 1f), match(), Bar.SIDE), Triple(Phone(568, 320, 1.5f), match(), Bar.SIDE),
+        ).forEach { (phone, match, bar) ->
+            // While the match plays the line says that the rally has begun, and after a return that it is still open.
+            listOf(Triple(false, true, R.string.mark_open_rally), Triple(true, true, R.string.mark_open_rally), Triple(false, false, R.string.mark_still_open)).forEach { (dark, plays, says) ->
+                on(phone, bar = bar, dark = dark, content = marking(match, open, 88_000, plays)) {
+                    val picture = compose.onNodeWithTag("picture")
+                    assertEquals("the whole picture on $phone", tall(picture), shows(picture), 1f)
+                    // Before the match plays the person reads. The words may take more of a low screen for that long.
+                    assertTrue("the picture on $phone is ${tall(picture)} dp high", tall(picture) >= if (plays) 130 else 100)
+                    val both = listOf(match.homeTeam, match.awayTeam)
+                    (both + text(R.string.mark_serve)).forEach { label ->
+                        val button = button(label)
+                        assertReadable("'$label' on $phone", word(label))
+                        assertEquals("the whole button '$label' on $phone", tall(button), shows(button), 1f)
+                        assertTrue("'$label' on $phone is ${tall(button)} dp high", tall(button) >= 56)
+                    }
+                    val (home, away) = both.map { button(it).fetchSemanticsNode().positionInRoot }
+                    assertTrue("home is on the left or on top on $phone", home.y < away.y || (home.y == away.y && home.x < away.x))
+                    val line = word(text(says, 3))
+                    // Two long names one below the other take the room of the lines on the smallest phone. The border of the picture says it there.
+                    if (match != club) assertEquals("the line about the tap on $phone", tall(line), shows(line), 1f)
+                }
+            }
+        }
+    }
+
+    /** Every button and every word of every state can be reached, also with the largest text the phone offers. */
+    @Test fun everythingOfTheMarkingScreenCanBeReached() {
+        val refused = listed.copy(marks = listOf(RallyMark(55_000, 70_000, ReviewCard.HOME, asked = true, refused = "RALLY_OVERLAP"), RallyMark(100_000, 109_000, ReviewCard.AWAY, held = true)))
+        val clash = listed.copy(openServeMs = 40_000)
+        val rare = mapOf(refused to listOf(R.string.mark_undo, R.string.mark_change_winner), clash to listOf(R.string.mark_drop_serve, R.string.mark_winner_later))
+        listOf(smallest, large, largest, narrowLargest, usual, usual.copy(scale = 2f), Phone(568, 320, 1f), Phone(568, 320, 1.5f), Phone(568, 320, 2f)).forEach { phone ->
+            listOf(refused to 110_000L, clash to 50_000L).forEach { (state, atMs) ->
+                on(phone, bar = if (phone.width > phone.height) Bar.SIDE else Bar.BELOW, content = marking(match(), state, atMs)) {
+                    (rare.getValue(state) + listOf(R.string.mark_back_10, R.string.mark_back_3, R.string.mark_forward_10, R.string.mark_forward_60, R.string.editor_fast, R.string.report_open_rallies)).forEach { id ->
+                        reach("'${text(id)}' on $phone", button(text(id)))
+                        assertReadable("'${text(id)}' on $phone", word(text(id)))
+                    }
+                    if (state == refused) {
+                        listOf(R.string.mark_refused_go, R.string.mark_refused_delete).forEach { reach("'${text(it)}' on $phone", button(text(it))) }
+                        assertReadable("why the server refused, on $phone", word(text(R.string.mark_refused_overlap, "00:55", "01:10", 2)))
+                    } else {
+                        assertReadable("the help on $phone", word(text(R.string.mark_clash_help, text(R.string.mark_drop_serve))))
+                    }
+                }
+            }
+        }
+    }
+
+    /** What a person hears about says it stands: the way in, and the list a person starts from nothing, on the smallest phone. */
+    @Test fun theWaysToTheMarkingScreenCanBeReadWithLargeText() {
+        val failed = AnalysisJob("j1", "v1", AnalysisSummary.FAILED, null, null, null, "motion-baseline", "REAL", false, "NO_RALLIES_FOUND", 0, 0, 0, proposed = null, canAddRallies = true)
+        val waits = match().copy(check = VideoCheck("v1", VideoCheck.READY, null, 1920, 1080, 30.0, 60_000, "h264", emptyList()), marking = listed.copy(marks = listOf(RallyMark(100_000, 109_000, ReviewCard.AWAY))))
+        val empty = AnalysisUi("m1", JobLoad.READY, failed, rallies = rallies.copy(rallies = emptyList(), version = 0), ralliesLoad = RalliesLoad.READY)
+        listOf(smallest, large, largest).forEach { phone ->
+            on(phone, content = { StatusScreen(waits, null, AnalysisUi("m1", JobLoad.READY, failed), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }) {
+                listOf(R.string.mark_resume, R.string.action_retry).forEach { reach("'${text(it)}' on $phone", button(text(it))) }
+                assertReadable("what waits, on $phone", word(text(R.string.mark_waiting_list, 1)))
+            }
+            on(phone, content = { RalliesScreen(match(), empty, {}, {}, {}, {}, {}, {}, onMark = {}) }) { reach("the way out of an empty list on $phone", button(text(R.string.mark_open))) }
+        }
+    }
+
+    private val six = List(6) { Span(100_000L * it + 20_000, 100_000L * it + 32_000) }
+    private val whole = Marking(jobId = "j1", listVersion = 12, durationMs = 900_000, listed = six)
+
+    /** The marking screen with its picture at [atMs]. A picture that [plays] is one the person has started. */
+    @Composable
+    private fun Marks(marking: Marking, atMs: Long, plays: Boolean = true, ended: Boolean = false, fromServer: Boolean = false) {
+        val control = remember { FakeControl(atMs) { Box(Modifier.fillMaxSize().testTag("picture")) }.also { it.playing = plays; it.ended = ended } }
+        MarkRalliesScreen(match().copy(homeTeam = "Kuzey", awayTeam = "Güney"), marking, quiet, control.video, onMark = { it(marking) }, onOpenList = {}, onBack = {}, fromServer = fromServer)
+    }
+
+    /** The person looks at the match and finds these two buttons by their place. */
+    @Test fun theRareButtonsOfTheMarkingScreenStayWhereTheyAre() {
+        val between = whole.copy(listed = six.dropLast(1), marks = listOf(RallyMark(six.last().startMs, six.last().endMs, "AWAY", held = true)))
+        val states: Map<String, @Composable () -> Unit> = mapOf(
+            "first" to { Marks(whole.copy(listed = emptyList()), 5_000) },
+            "between" to { Marks(between, 540_000) },
+            "near" to { Marks(whole, 115_000) },
+            "inside" to { Marks(whole, 125_000) },
+            "open" to { Marks(whole.copy(openServeMs = 640_000), 645_000) },
+            "long" to { Marks(whole.copy(openServeMs = 640_000), 705_000) },
+            "before the serve" to { Marks(whole.copy(openServeMs = 640_000), 636_000) },
+            "clash" to { Marks(whole.copy(openServeMs = 410_000), 420_000, plays = false) },
+            "ended" to { Marks(whole, 900_000, plays = false, ended = true) },
+            "no rally" to { Marks(whole.copy(listed = six.map { it.copy(rejected = true) }), 125_000) },
+        )
+        listOf(smallest, Phone(360, 640, 1f), usual).forEach { phone ->
+            val tops = states.mapValues { (_, screen) ->
+                var top = 0f
+                on(phone, content = screen) {
+                    top = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().single { node ->
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text(R.string.mark_undo) || it.text == text(R.string.mark_drop_serve) } == true ||
+                            node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.endsWith("geri al") } == true
+                    }.positionInRoot.y / density - compose.onNodeWithTag("picture").fetchSemanticsNode().positionInRoot.y / density
+                }
+                top
+            }
+            assertEquals("$phone: $tops", 1, tops.values.toSet().size)
+        }
+    }
+
+    /**
+     * With large text on a small phone the steps take several rows, and the last one pushes the rare buttons off the first screen.
+     * While a line of the screen sends the person to "Servisi Sil", that button stands before the last row.
+     */
+    @Test fun theButtonThatALineNamesStandsBeforeTheLastRowOfSteps() {
+        val clash = whole.copy(openServeMs = 410_000)
+        val open = whole.copy(openServeMs = 640_000)
+        val side = Phone(568, 320, 1.5f)
+        fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y / density
+        val order = { top(R.string.mark_drop_serve) < top(R.string.mark_forward_10) }
+        listOf(side, side.copy(scale = 1f), large).forEach { phone ->
+            on(phone, content = { Marks(clash, 420_000, plays = false) }) { assertTrue("a rally in the way on $phone", order()) }
+            on(phone, content = { Marks(open, 645_000, plays = false) }) { assertTrue("a rally that is still open on $phone", order()) }
+            // In a rally that the person watches no line names the button, and the steps ahead are on.
+            on(phone, content = { Marks(open, 645_000) }) { assertFalse("an open rally on $phone", order()) }
+        }
+        // The bars of the system leave the steps three rows there. A rally in the way leaves only the steps back on, so the button follows them.
+        // The match has run into a rally or to its end, and no return to an open rally brought the button there.
+        on(side, content = { Marks(clash, 420_000) }) { assertTrue("a rally in the way of a match that played", order()) }
+        on(side, content = { Marks(whole.copy(openServeMs = 525_000), 900_000, ended = true) }) { assertTrue("the end, and a serve inside a rally", order()) }
+        on(side, content = { Marks(open, 900_000, ended = true) }) { assertFalse("the end asks for the winner", order()) }
+        // One row of steps pushes nothing away, so nothing moves.
+        on(Phone(891, 411, 1f), content = { Marks(open, 645_000, plays = false) }) {
+            assertTrue("one row", top(R.string.mark_drop_serve) > top(R.string.mark_forward_10))
+        }
+        listOf(null, Bar.SIDE).forEach { bar ->
+            on(side, bar = bar, content = { Marks(clash, 420_000, plays = false) }) {
+                assertEquals("'${text(R.string.mark_drop_serve)}' without a scroll, bar $bar", 1f, word(text(R.string.mark_drop_serve)).let { shows(it) / tall(it) }, 0.05f)
+            }
+            // After a return the line asks for the video first, and its button is on.
+            on(side, bar = bar, content = { Marks(open, 645_000, plays = false) }) {
+                val play = compose.onNodeWithContentDescription(text(R.string.editor_play)).fetchSemanticsNode().positionInRoot.y / density
+                assertTrue("the video before the serve, bar $bar", play < top(R.string.mark_drop_serve) && order())
+            }
+        }
+    }
+
+    /** The match runs into a rally and the rare buttons come up where a step was. The finger that is on its way to the step loses no serve. */
+    @Test fun aTapThatWasMeantForAStepDropsNoServe() {
+        var marking by mutableStateOf(whole.copy(openServeMs = 410_000))
+        val control = FakeControl(415_000).also { it.playing = true }
+        val drop = { button(text(R.string.mark_drop_serve)).performClick() }
+        on(Phone(568, 320, 1.5f), content = {
+            MarkRalliesScreen(match(), marking, quiet, control.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {})
+        }) {
+            compose.mainClock.autoAdvance = false
+            val step = button(text(R.string.mark_forward_10)).fetchSemanticsNode().id
+            control.positionMs = 420_000
+            compose.mainClock.advanceTimeBy(100)
+            drop()
+            compose.mainClock.advanceTimeBy(100)
+            compose.mainClock.advanceTimeBy(1_000)
+            drop()
+            compose.mainClock.advanceTimeBy(100)
+            assertEquals("a thumb that taps the step once a second", 410_000L, marking.openServeMs)
+            assertEquals("the focus of a screen reader goes with the step", step, button(text(R.string.mark_forward_10)).fetchSemanticsNode().id)
+            compose.mainClock.advanceTimeBy(500)
+            drop()
+            assertEquals("whoever has read the line", null, marking.openServeMs)
+            // The second half of a double tap still meets the same two buttons, which rest.
+            compose.mainClock.advanceTimeBy(100)
+            fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y
+            assertTrue(top(R.string.mark_undo) < top(R.string.mark_forward_10))
+            compose.mainClock.advanceTimeBy(700)
+            assertTrue(top(R.string.mark_undo) > top(R.string.mark_forward_10))
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    /** The buttons have moved and rest, and the phone turns before that time is over. Upright they stand elsewhere, and they take the tap the line asks for. */
+    @Test fun aPhoneThatTurnsWhileTheButtonsRestStillTakesTheTap() {
+        listOf(Phone(568, 320, 1f), Phone(640, 360, 1.3f)).forEach { side ->
+            var phone by mutableStateOf(side)
+            var marking by mutableStateOf(whole.copy(openServeMs = 410_000))
+            val control = FakeControl(415_000).also { it.playing = true }
+            on(Phone(911, 911, 1f), content = {
+                val turned = Configuration(LocalConfiguration.current).also { it.screenWidthDp = phone.width; it.screenHeightDp = phone.height; it.fontScale = phone.scale }
+                CompositionLocalProvider(LocalConfiguration provides turned, LocalDensity provides Density(LocalDensity.current.density, phone.scale)) {
+                    Box(Modifier.requiredSize(phone.width.dp, phone.height.dp)) {
+                        MarkRalliesScreen(match(), marking, quiet, control.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {})
+                    }
+                }
+            }) {
+                fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y
+                compose.mainClock.autoAdvance = false
+                control.positionMs = 420_000
+                // Frame by frame, as on a phone: one long step would let the rest of the buttons end before the screen has turned.
+                fun pass(ms: Int) = repeat(ms / 50) { compose.mainClock.advanceTimeBy(50); compose.onAllNodes(hasClickAction()).fetchSemanticsNodes() }
+                pass(700)
+                assertTrue("the buttons have moved on $side", top(R.string.mark_drop_serve) < top(R.string.mark_forward_10))
+                phone = Phone(side.height, side.width, side.scale)
+                pass(3_000)
+                compose.mainClock.autoAdvance = true
+                compose.waitForIdle()
+                button(text(R.string.mark_drop_serve)).performScrollTo().performClick()
+                compose.waitForIdle()
+                assertEquals("'${text(R.string.mark_drop_serve)}' after a turn of $side", null, marking.openServeMs)
+            }
+        }
+    }
+
+    /** The order that a return brought stays for that rally. A swap at the first step would put "Servisi Sil" under the thumb that steps on. */
+    @Test fun theButtonsOfARallyThatIsStillOpenStayWhereTheyAreUntilItIsFinished() {
+        var marking by mutableStateOf(whole.copy(openServeMs = 640_000))
+        val control = FakeControl(645_000)
+        on(Phone(568, 320, 1.5f), content = {
+            MarkRalliesScreen(match(), marking, quiet, control.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {})
+        }) {
+            fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y
+            button(text(R.string.mark_forward_10)).performScrollTo().performClick()
+            assertEquals(655_000L, control.positionMs)
+            compose.waitForIdle()
+            assertTrue(top(R.string.mark_drop_serve) < top(R.string.mark_forward_10))
+            button(match().homeTeam).performScrollTo().performClick()
+            assertEquals(null, marking.openServeMs)
+            // The time of a second tap has to pass first.
+            compose.waitUntil(3_000) { top(R.string.mark_undo) > top(R.string.mark_forward_10) }
+        }
+    }
+
+    /** The download is mobile data. Whoever can press Oynat has its size before their eyes. */
+    @Test fun theSizeOfTheVideoStandsOnTheSmallestScreensWithLargeText() {
+        val size = text(R.string.mark_no_copy_size, formatBytesInText(1_000))
+        listOf(large, Phone(568, 320, 1.5f), smallest, Phone(568, 320, 1f)).forEach { phone ->
+            on(phone, content = { Marks(whole, 0, plays = false, fromServer = true) }) {
+                val line = word(size)
+                assertReadable("the size on $phone", line)
+                assertEquals("the size on $phone, without a scroll", tall(line), shows(line), 1f)
+                compose.onNodeWithContentDescription(text(R.string.editor_play)).assertIsDisplayed()
+            }
+        }
+    }
+
+    /** "-10" at the end of one line and "sn" at the start of the next is no label. */
+    @Test fun aStepIsOneWordOnEveryPhone() {
+        listOf(smallest, large, largest, Phone(568, 320, 1.5f), usual).forEach { phone ->
+            on(phone, content = { Marks(whole, 125_000) }) {
+                listOf(R.string.mark_back_10, R.string.mark_back_3, R.string.mark_forward_10, R.string.mark_forward_60).forEach { label ->
+                    // The rows leave room for the label at these sizes. At any other size the space in it is one that no line ends at.
+                    assertFalse(text(label), ' ' in text(label))
+                    val step = word(text(label))
+                    reach("${text(label)} on $phone", step)
+                    assertEquals("${text(label)} on $phone", 1, layoutOf(step).lineCount)
+                }
+            }
         }
     }
 }

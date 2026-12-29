@@ -268,18 +268,19 @@ internal class PlayerControl(val player: Player, private val onFailed: (atMs: Lo
 }
 
 /** Where the editor's picture stood, and whether it moved, when its player failed. The player that takes over goes on from there. */
-private class Stand(var atMs: Long, var playing: Boolean = true)
+private class Stand(var atMs: Long, var playing: Boolean)
 
 /**
  * The video of the range editor, without sound, playing from [startMs]. It is prepared once for
  * the whole file, so moving through it asks the server only for the bytes of the new position.
- * [url], [headers] and [onFailed] are what they are for [ClipPlayer].
+ * [url], [headers] and [onFailed] are what they are for [ClipPlayer]. With [playing] false it opens standing still, for a
+ * screen whose first words have to be read before the match goes on.
  */
 @Composable
-fun rememberEditorVideo(url: String, startMs: Long, headers: Map<String, String>, onFailed: () -> Unit): EditorVideo {
+fun rememberEditorVideo(url: String, startMs: Long, headers: Map<String, String>, onFailed: () -> Unit, playing: Boolean = true): EditorVideo {
     val context = LocalContext.current
     val tell by rememberUpdatedState(onFailed)
-    val stand = remember { Stand(startMs) }
+    val stand = remember { Stand(startMs, playing) }
     val control = remember(url, headers) {
         lateinit var own: PlayerControl
         own = PlayerControl(playbackPlayer(context, headers)) { atMs ->

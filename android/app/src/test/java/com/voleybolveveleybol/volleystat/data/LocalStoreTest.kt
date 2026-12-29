@@ -4,11 +4,14 @@ import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.Player
+import com.voleybolveveleybol.volleystat.model.RallyMark
+import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
@@ -16,6 +19,8 @@ import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.teamNamesValid
 import com.voleybolveveleybol.volleystat.model.uploadFormat
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -53,8 +58,9 @@ class LocalStoreTest {
                     VideoCheck("v1", VideoCheck.QUARANTINED, "VIDEO_CORRUPT", null, null, null, null, null, emptyList()), 99,
                     rules = MatchRules(2, 25, 25)),
                 MatchRecord("m2", "Bir", "İki", 20, unknownVideo, check = check(VideoCheck.READY), checkedAtMs = 5,
-                    analysis = AnalysisSummary("job", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 3, reviewTotal = 9), noAccess = true),
+                    analysis = AnalysisSummary("job", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 3, reviewTotal = 9, listConfirmed = true), noAccess = true),
                 MatchRecord("m3", "Üç", "Dört", 30, unknownVideo),
+                MatchRecord("m4", "Beş", "Altı", 40, unknownVideo, marking = marking),
             ),
         )
         LocalStore(file).save(state)
@@ -66,6 +72,38 @@ class LocalStoreTest {
         assertNull(loaded.matches[2].session.uploadId)
         assertNull(loaded.matches[2].name)
         assertFalse("a match the server never refused carries no mark", loaded.matches[0].noAccess)
+    }
+
+    private val marking = Marking(
+        marks = listOf(
+            RallyMark(10_000, 22_000, "HOME", asked = true, jobId = "j1", rallyId = "r1", decisionKey = "k1"),
+            RallyMark(40_000, 55_000, null, refused = "RALLY_OVERLAP"),
+            RallyMark(60_000, 61_500, "AWAY"),
+        ),
+        openServeMs = 70_250, atMs = 71_000, fastPause = false, fastPlay = true, jobId = "j1", listVersion = 12, durationMs = 6_000_000,
+        listed = listOf(Span(0, 9_000), Span(10_000, 22_000, rejected = true)), finished = true,
+    )
+
+    @Test fun aMarkThatWaitsForThePersonWaitsForNobodyAfterARestart() {
+        val file = File(folder.root, "state.json")
+        val held = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME", held = true)))
+        LocalStore(file).save(StoredState(matches = listOf(MatchRecord("m1", "Ev", "Konuk", 10, unknownVideo, marking = held))))
+        assertEquals("a dead app can not take a mark back, so it goes to the server", listOf(RallyMark(1_000, 9_000, "HOME")), LocalStore(file).load().matches.single().marking!!.marks)
+    }
+
+    /** A file from before the marking screen has no such field, and one that is broken costs neither the match nor the file. */
+    @Test fun aFileWithoutMarksOrWithBrokenOnesLosesNoMatch() {
+        val file = File(folder.root, "state.json")
+        LocalStore(file).save(StoredState(matches = listOf(MatchRecord("m1", "Ev", "Konuk", 10, unknownVideo, marking = marking))))
+        val json = JSONObject(file.readText())
+        val match = json.getJSONArray("matches").getJSONObject(0)
+        match.remove("marking")
+        file.writeText(json.toString())
+        assertNull(LocalStore(file).load().matches.single().marking)
+        match.put("marking", JSONObject().put("marks", JSONArray(listOf("no mark"))))
+        file.writeText(json.toString())
+        assertNull(LocalStore(file).load().matches.single().marking)
+        assertEquals("m1", LocalStore(file).load().matches.single().localId)
     }
 
     @Test fun theAnswerAboutTheDetailQuestionsIsKeptAndAFileWithoutOneLeavesItOpen() {

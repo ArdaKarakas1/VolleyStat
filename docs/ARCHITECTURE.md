@@ -7,7 +7,7 @@
 - Kapsam amatör kapalı saha 6 × 6 maçıdır. Uygulama iki takımı da izler.
 - İlk analiz sunucuda, kayıtlı video üzerinde çalışır. Canlı analiz sonraki iştir.
 - Kullanıcı yalnız sistemin emin olamadığı kararları verir. Bugün eğitilmiş model yoktur, bu yüzden kullanıcı her rallinin kazananını kendisi seçer (önce inceleme akışı).
-- Bu kuralın iki istisnası vardır. Birincisi ralli listesidir: Kullanıcı kaçan ralliyi ekler, birleşmiş ralliyi böler, iki parçayı birleştirir ve bir rallinin sınırını taşır. Kullanıcı sonra listeyi onaylar. Rapor ancak o zaman set skorunu ve takım sayılarını alt sınır işareti olmadan verir. Sayı türü alanları, kullanıcı her sayının türünü seçene kadar alt sınır kalır. Bu kesinlik kullanıcının beyanına dayanır ve sunucu onu doğrulayamaz (ADR-0114). İkincisi maç kuralıdır: Kullanıcı maçı açarken maçı kaç set alan takımın kazandığını ve setlerin kaç sayıda bittiğini bir kez seçer. Uygulama FIVB kuralını seçili getirir ve sunucu setleri bu kurala göre sayar (ADR-0115).
+- Bu kuralın iki istisnası vardır. Birincisi ralli listesidir: Kullanıcı kaçan ralliyi ekler, birleşmiş ralliyi böler, iki parçayı birleştirir ve bir rallinin sınırını taşır. Kullanıcı sonra listeyi onaylar. Rapor ancak o zaman set skorunu ve takım sayılarını alt sınır işareti olmadan verir. Sayı türü alanları, kullanıcı her sayının türünü seçene kadar alt sınır kalır. Bu kesinlik kullanıcının beyanına dayanır ve sunucu onu doğrulayamaz (ADR-0114). Analiz hata verirse ya da hiç ralli bulamazsa kullanıcı listeyi ilk ralliden başlayarak kendisi kurar (ADR-0124). İkincisi maç kuralıdır: Kullanıcı maçı açarken maçı kaç set alan takımın kazandığını ve setlerin kaç sayıda bittiğini bir kez seçer. Uygulama FIVB kuralını seçili getirir ve sunucu setleri bu kurala göre sayar (ADR-0115).
 
 ## Akış
 
@@ -15,6 +15,9 @@
 Yeni maç → Takımlar → Video kaynağı → Kayıt ya da seçim → Dosya kontrolü → Yükleme
         → Analiz işi → Belirsiz ralliler için kartlar → Kullanıcı kararları → Rapor
         → Ralli listesi düzeltmesi → Skor denetimi ve liste onayı → Onaylı listenin raporu
+
+Analiz ralli bulmadıysa:
+Analiz işi → Kişi maçı izler ve rallileri işaretler → Ralli listesi → Skor denetimi ve liste onayı → Rapor
 ```
 
 Sunucu üç kaydı birbirinden ayrı tutar:
@@ -34,8 +37,8 @@ Bilinmeyen değer `{"value": null, "status": "UNKNOWN"}` biçimindedir ve hiçbi
 | Katman | Dosyalar | Görev |
 |---|---|---|
 | Sunum | `ui/screens/*`, `ui/components/*`, `ui/theme/*`, `VolleyStatApp.kt` | Ekranlar, ortak bileşenler, tema, gezinme grafiği |
-| Durum | `AppViewModel.kt` | Tek `ViewModel`. Ekran durumunu `StateFlow` ile yayar. Yükleme, analiz izleme, doğrulama ve rapor işlerini yürütür. |
-| Alan | `model/*`, `android/core` | Maç, takım, katılma, iş, kart ve rapor tipleri. `core` modülü Android'den bağımsız skor kurallarını taşır, ama uygulama bu modülü bugün kullanmaz. Set skorunu sunucu maçın kuralıyla sayar (ADR-0115). |
+| Durum | `AppViewModel.kt` | Tek `ViewModel`. Ekran durumunu `StateFlow` ile yayar. Yükleme, analiz izleme, doğrulama ve rapor işlerini yürütür. Kişinin izlerken yaptığı işaretleri sırayla sunucuya gönderir (ADR-0124). |
+| Alan | `model/*`, `android/core` | Maç, takım, katılma, iş, kart ve rapor tipleri. `model/Marking.kt` işaretleme ekranının kurallarını saf fonksiyonlarla tutar. `core` modülü Android'den bağımsız skor kurallarını taşır, ama uygulama bu modülü bugün kullanmaz. Set skorunu sunucu maçın kuralıyla sayar (ADR-0115). |
 | Veri | `data/ApiClient.kt`, `data/TeamProblem.kt`, `data/LogoCodec.kt`, `data/UploadEngine.kt`, `data/LocalStore.kt`, `data/VideoInspector.kt` | HTTP istemcisi (takım uçları, katılma denemesinin uçları ve davetle kayıt dahil; hiçbir ekran son ikisini henüz kullanmaz), sunucunun takım retlerinin uygulamadaki karşılıkları, takım logosunu telefonda iki kayıplı WebP dosyasına çeviren kod (256 ve 128 piksel), kaldığı yerden süren yükleme (sunucu yüklemeyi kapattıysa yükleme baştan başlar), telefondaki JSON kayıt, videonun telefonda okunan özellikleri |
 
 Uygulama kamera kaydı için CameraX, klip oynatma için Media3 kullanır. Oynatıcı maçın telefondaki dosyasını, uygulama bu dosyanın sunucudaki video olduğunu gösterebiliyorsa kullanır. Başka her durumda videoyu sunucudan alır (ADR-0122). Uygulama ses kaydetmez. Kadrolardaki oyuncu adları yalnız telefonda durur. Uygulama bir kadrodan sunucuya yalnız forma numarasını gönderir. Takımlarda ise sunucu her üyenin kendi hesabına verdiği görünen adı, takımdaki forma numarasını ve as ya da yedek yerini tutar (B4).

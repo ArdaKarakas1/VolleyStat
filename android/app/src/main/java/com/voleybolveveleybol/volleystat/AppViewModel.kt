@@ -44,8 +44,10 @@ import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.Correction
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.RallyList
+import com.voleybolveveleybol.volleystat.model.RallyMark
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
 import com.voleybolveveleybol.volleystat.model.MatchRecord
@@ -81,14 +83,20 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
@@ -106,6 +114,9 @@ const val LONG_WAIT_MS = 10 * 60_000L
 
 /** How long the lists wait for one answer. A resume that comes later can ask again only when the round has ended. */
 private const val REFRESH_TIMEOUT_MS = 15_000
+
+/** How often a mark goes at once after an answer that said something new, a list that moved on for example. Then it waits like one without an answer. */
+private const val MARK_TRIES = 3
 
 /** The Idempotency-Key of the first analysis of a video. The server keeps the keys of every video apart. */
 private const val FIRST_JOB_KEY = "app-first-analysis"
@@ -426,6 +437,8 @@ data class AppUiState(
      * is not here was not looked for yet ([AppViewModel.findPhoneCopy]).
      */
     val phoneCopies: Map<String, String?> = emptyMap(),
+    /** The match whose gallery video the phone compares with the uploaded one now. A player that opened meanwhile would read from the server to its end. */
+    val checkingCopy: String? = null,
 ) {
     /**
      * The screen the app opens on: the welcome until it was seen; without a session
@@ -505,6 +518,12 @@ enum class RalliesLoad { LOADING, READY, UNREACHABLE, OUTDATED, NO_ACCESS }
  */
 enum class CorrectionProblem { STALE, OVERLAP, OUTSIDE, NOT_READY, DEMO, UNREACHABLE, REFUSED }
 
+/**
+ * Why the marks of the marking screen wait on the phone. RETRYING: no answer came, and the app tries again on its own. NOT_TAKEN:
+ * the server takes no rally for this match now. VIDEO_GONE: the server no longer has the video, and asking again gets the same answer.
+ */
+enum class MarkTrouble { RETRYING, NOT_TAKEN, VIDEO_GONE }
+
 /** Analysis, review and report state of the one match that is open on screen. */
 data class AnalysisUi(
     val matchId: String? = null,
@@ -533,7 +552,24 @@ data class AnalysisUi(
     val reviewGoal: ReviewGoal? = null,
     /** The review screen that has shown its first cards, or whose user went on without them. From then on the user decides which card it shows. */
     val reviewOpenedOn: String? = null,
+    /** The rallies a person marked while watching go to the server now, one after the other. [correcting] stands with it while one is on its way. */
+    val sendingMarks: Boolean = false,
+    val markTrouble: MarkTrouble? = null,
 ) {
+    /** A correction of the screen that is open is on its way, and that screen waits for the answer. The marks go by themselves. */
+    val ownCorrection: Boolean get() = correcting && !sendingMarks
+
+    /** The server takes no rally for this match now, so the app leads nobody to the marking screen. */
+    val markingShut: Boolean get() =
+        if (job != null) !job.offersMarking else jobLoad == JobLoad.NO_JOB || jobLoad == JobLoad.NO_ANALYZER || jobLoad == JobLoad.VIDEO_MISSING
+
+    /** Why the marks of this match do not go to the server however long the person waits. Null while the app sends them or tries to. */
+    val marksBarred: MarkTrouble? get() = when {
+        jobLoad == JobLoad.VIDEO_MISSING -> MarkTrouble.VIDEO_GONE
+        markingShut -> MarkTrouble.NOT_TAKEN
+        else -> markTrouble.takeUnless { it == MarkTrouble.RETRYING }
+    }
+
     val card: ReviewCard? get() = deck?.cards?.getOrNull(cursor)
 
     /** Newer cards than the ones on the screen are on their way. */
@@ -714,8 +750,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (match.video.source == VideoSource.CAMERA) return setPhoneCopy(matchId, phoneCopy.find(match.video, sha256)?.toString())
         if (_state.value.phoneCopies[matchId] == null) setPhoneCopy(matchId, null)
         copyCheck?.let { (id, job) -> if (id == matchId && job.isActive) return else job.cancel() }
+        _state.update { it.copy(checkingCopy = matchId) }
         copyCheck = matchId to viewModelScope.launch {
             val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256, onRead = { withdrawPhoneCopy(matchId) }) { !isActive } }
+            _state.update { if (it.checkingCopy == matchId) it.copy(checkingCopy = null) else it }
             // A player may have failed on the copy meanwhile.
             if (matchId in refusedCopies) return@launch
             if (found == null) refusedCopies += matchId
@@ -1124,17 +1162,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Marks a match the server does not show to this account (403 NOT_A_MEMBER), or clears the mark once the server
-     * shows the match again. The mark is saved, so the lists show the refusal and not an older analysis state.
+     * shows the match again. The mark is saved, so the lists show the refusal and not an older analysis state. A removal that
+     * was refused for the same reason is over with it.
      */
     private fun markAccess(matchId: String, noAccess: Boolean) {
         if (_state.value.matches.none { it.localId == matchId && it.noAccess != noAccess }) return
-        change { state -> state.copy(matches = state.matches.map { if (it.localId == matchId) it.copy(noAccess = noAccess) else it }) }
+        change { state ->
+            state.copy(
+                matches = state.matches.map { if (it.localId == matchId) it.copy(noAccess = noAccess) else it },
+                removalProblem = state.removalProblem?.takeUnless { !noAccess && it.matchId == matchId && it.failure == RemovalFailure.NO_ACCESS },
+            )
+        }
     }
 
     /** Remembers the last job state the analysis screens saw, so lists can show it offline. */
     fun rememberAnalysis(matchId: String, summary: AnalysisSummary?) = change { state ->
-        state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.copy(analysis = summary) else it })
+        state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.withAnalysis(summary) else it })
     }
+
+    /** Whoever confirms a list is through with marking. A later correction takes the confirmation back, and it does not take that back. */
+    private fun MatchRecord.withAnalysis(summary: AnalysisSummary?) =
+        copy(analysis = summary, marking = if (summary?.listConfirmed == true) marking?.copy(finished = true) else marking)
 
     /** The round of [refreshMatches] that runs. */
     @Volatile private var refreshJob: Job? = null
@@ -1264,31 +1312,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val job = outcome.getOrNull()
                 val error = outcome.exceptionOrNull()
-                // An answer the server would repeat ends the watch. Only a lost connection is tried again.
-                val refusal = when ((error as? ApiException)?.code) {
-                    "MODEL_NOT_CONFIGURED" -> JobLoad.NO_ANALYZER
-                    "VIDEO_NOT_FOUND", "VIDEO_NOT_READY", "VIDEO_FILE_MISSING" -> JobLoad.VIDEO_MISSING
-                    "NOT_A_MEMBER" -> JobLoad.NO_ACCESS
-                    else -> null
-                }
                 when {
-                    refusal != null -> {
-                        // The job is gone, and with it what belonged to it: a list without a job can not be corrected.
-                        _analysis.update { if (it.matchId == matchId) it.withJob(null).copy(jobLoad = refusal) else it }
-                        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
-                        return@launch
-                    }
+                    // An answer the server would repeat ends the watch. Only a lost connection is tried again.
+                    jobRefused(matchId, error) != null -> return@launch
                     error != null -> _analysis.update { if (it.matchId == matchId) it.copy(jobLoad = JobLoad.UNREACHABLE) else it }
                     else -> {
                         restartKey = null
                         publish(matchId, job)
                     }
                 }
-                val working = job?.state == AnalysisSummary.QUEUED || job?.state == AnalysisSummary.PROCESSING
-                if (error == null && !working) return@launch
+                if (error == null && job?.running != true) return@launch
                 delay(if (error != null) 5_000 else 2_000)
             }
         }
+    }
+
+    /** Takes down an answer to the read of the job that the server would repeat, and names it. Null when the next read can bring another one. */
+    private fun jobRefused(matchId: String, error: Throwable?): JobLoad? {
+        val refusal = when ((error as? ApiException)?.code) {
+            "MODEL_NOT_CONFIGURED" -> JobLoad.NO_ANALYZER
+            "VIDEO_NOT_FOUND", "VIDEO_NOT_READY", "VIDEO_FILE_MISSING" -> JobLoad.VIDEO_MISSING
+            "NOT_A_MEMBER" -> JobLoad.NO_ACCESS
+            else -> return null
+        }
+        // The job is gone, and with it what belonged to it: a list without a job can not be corrected.
+        _analysis.update { if (it.matchId == matchId) it.withJob(null).copy(jobLoad = refusal) else it }
+        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
+        return refusal
     }
 
     fun stopWatchingAnalysis() {
@@ -1397,6 +1447,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     @Volatile private var pendingDecision: Pair<String, String>? = null
 
+    /** One winner, type or player, from the review or from a mark. The caller keeps [key] for the retry of the same decision. */
+    private suspend fun sendDecision(cardId: String, selection: String, version: Int, key: String): Result<AnalysisJob> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(api().decide(cardId, selection, version, key))
+        } catch (error: IOException) {
+            Result.failure(error)
+        }
+    }
+
     /** One tap is one decision: it is saved at once and the next open card comes up. */
     fun answerReview(selection: String) {
         val ui = _analysis.value
@@ -1408,13 +1467,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val key = pendingDecision?.takeIf { it.first == decision }?.second ?: UUID.randomUUID().toString().also { pendingDecision = decision to it }
         _analysis.update { it.withoutGoal().copy(saving = true, reviewProblem = null) }
         viewModelScope.launch {
-            val decided = withContext(Dispatchers.IO) {
-                try {
-                    Result.success(api().decide(card.id, selection, card.version, key))
-                } catch (error: IOException) {
-                    Result.failure(error)
-                }
-            }
+            val decided = sendDecision(card.id, selection, card.version, key)
             val job = decided.getOrElse { error ->
                 // A refusal is the server's final word on this key. A lost connection is not: the
                 // server may have stored the decision, so the key is kept for the retry.
@@ -1479,6 +1532,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> RalliesLoad.OUTDATED
             }
             if (list != null) markAccess(matchId, noAccess = false) else if (failure == RalliesLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
+            if (list != null) rememberList(matchId, jobId, list)
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
                 when {
@@ -1558,6 +1612,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearCorrected() = _analysis.update { it.copy(correctedOn = null) }
 
+    /** What became of one correction, and the list that was read after it. */
+    private class SentCorrection(val answer: Result<Correction>, val list: RallyList?, found: (RallyList) -> List<String>?) {
+        val refusal = (answer.exceptionOrNull() as? ApiException)?.code
+        /** The list, or the rule it was counted with, moved on since the screen read it. */
+        val stale = refusal == "RALLY_LIST_STALE" || refusal == "MATCH_RULES_STALE"
+        private val onList = if (answer.isFailure && (refusal == null || stale)) list?.let(found) else null
+        val applied = answer.isSuccess || onList != null
+        /** The rallies the correction left on the list. */
+        val affected = answer.getOrNull()?.affected?.map { it.id } ?: onList.orEmpty()
+        val job = answer.getOrNull()?.job
+    }
+
+    /** One correction request and the read of the list after it: the same steps for a screen ([correct]) and for the marks ([sendMarks]). */
+    private suspend fun sendCorrection(jobId: String, version: Int, found: (RallyList) -> List<String>?, send: (ApiClient, String, Int) -> Correction): SentCorrection {
+        val sent = withContext(Dispatchers.IO) {
+            try {
+                Result.success(send(api(), jobId, version))
+            } catch (error: IOException) {
+                Result.failure(error)
+            } catch (error: JSONException) {
+                // The server answered with something this app can not read. The list read below tells whether the correction was made.
+                Result.failure(error)
+            }
+        }
+        // The screen that sent the correction keeps the user until the last of these reads is over, so each of them waits the short wait.
+        val reloaded = withContext(Dispatchers.IO) { runCatching { api().let { it.rallies(jobId, it.correctionTimeoutMs) } }.getOrNull() }
+        return SentCorrection(sent, reloaded, found)
+    }
+
     /**
      * Sends one correction made on the list that is on screen. Whatever the outcome, the list is
      * read again afterwards, so the screen shows what the server holds. A correction is never
@@ -1583,25 +1666,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (ui.correcting) return
         _analysis.update { it.copy(correcting = true, correctionProblem = null, overlapsRally = null, correctedOn = null, problemOn = null) }
         viewModelScope.launch {
-            val sent = withContext(Dispatchers.IO) {
-                try {
-                    Result.success(send(api(), jobId, list.version))
-                } catch (error: IOException) {
-                    Result.failure(error)
-                } catch (error: JSONException) {
-                    // The server answered with something this app can not read. The list read below tells whether the correction was made.
-                    Result.failure(error)
-                }
-            }
-            // The screen that sent the correction keeps the user until the last of these reads is over, so each of them waits the short wait.
-            val wait = api().correctionTimeoutMs
-            val reloaded = withContext(Dispatchers.IO) { runCatching { api().rallies(jobId, wait) }.getOrNull() }
-            val error = sent.exceptionOrNull()
-            val refusal = (error as? ApiException)?.code
-            // The list, or the rule it was counted with, moved on since the screen read it.
-            val stale = refusal == "RALLY_LIST_STALE" || refusal == "MATCH_RULES_STALE"
-            val onList = if (sent.isFailure && (refusal == null || stale)) reloaded?.let(found) else null
-            val applied = sent.isSuccess || onList != null
+            val sent = sendCorrection(jobId, list.version, found, send)
+            val reloaded = sent.list
+            val refusal = sent.refusal
+            val stale = sent.stale
+            val applied = sent.applied
+            if (reloaded != null) rememberList(matchId, jobId, reloaded)
             val problem = when {
                 applied -> null
                 refusal == null -> CorrectionProblem.UNREACHABLE
@@ -1616,14 +1686,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     else -> CorrectionProblem.REFUSED
                 }
             }
-            val blocker = (error as? ApiException)?.takeIf { problem == CorrectionProblem.OVERLAP }?.details?.optString("rallyId")
-            val affected = sent.getOrNull()?.affected?.map { it.id } ?: onList.orEmpty()
-            val job = sent.getOrNull()?.job
+            val blocker = (sent.answer.exceptionOrNull() as? ApiException)?.takeIf { problem == CorrectionProblem.OVERLAP }?.details?.optString("rallyId")
+            val affected = sent.affected
+            val job = sent.job
             // The correction may have changed the cards as well. As after an answer, a read that left before now no longer counts.
             val before = cardReadNumbers.get()
             val number = cardReadNumbers.incrementAndGet()
             val scope = cardScope
-            val read = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope, wait) }.getOrNull() } else null
+            val read = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().let { it.reviewCards(jobId, scope, it.correctionTimeoutMs) } }.getOrNull() } else null
             var shown = false
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
@@ -1671,6 +1741,364 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ----- The rallies a person marks while watching (model/Marking.kt) -----
+
+    private fun markingOf(matchId: String) = _state.value.matches.firstOrNull { it.localId == matchId }?.marking
+
+    private fun AppUiState.withMarking(matchId: String, transform: (Marking) -> Marking) =
+        copy(matches = matches.map { match -> if (match.localId == matchId && match.marking != null) match.copy(marking = transform(match.marking)) else match })
+
+    /**
+     * What a tap of the marking screen does to the marks of [matchId]. A tap the rules refuse changes nothing and returns null.
+     * Everything a tap changes is on the disk when this returns: a phone that ends the app loses no mark.
+     */
+    fun mark(matchId: String, tap: (Marking) -> Marking?): Marking? {
+        val held = markingOf(matchId) ?: return null
+        val next = tap(held) ?: return null
+        if (next != held) change { it.withMarking(matchId) { next } }
+        return next
+    }
+
+    /**
+     * The marking screen opens, at [atMs] of the video or where the person stopped. A serve without an end comes before both: the
+     * rally it opened reaches at most to the next one of the list, so at a place behind that nobody could end it.
+     */
+    fun openMarking(matchId: String, atMs: Long? = null) {
+        val match = _state.value.matches.firstOrNull { it.localId == matchId } ?: return
+        val ui = _analysis.value.takeIf { it.matchId == matchId }
+        val stored = match.marking ?: Marking(durationMs = match.check?.durationMs ?: 0)
+        val list = ui?.rallies?.let { list -> ui.job?.let { stored.withList(it.id, list) } } ?: stored
+        val opened = list.released().let { if (atMs == null) it else it.copy(atMs = it.openServeMs ?: atMs) }
+        if (opened != match.marking) change { state -> state.copy(matches = state.matches.map { if (it.localId == matchId) it.copy(marking = opened) else it }) }
+    }
+
+    /** Keeps what the server's list holds now beside the marks, so that the marking screen opens and marks without a connection. */
+    private fun rememberList(matchId: String, jobId: String, list: RallyList) {
+        mark(matchId) { it.withList(jobId, list) }
+    }
+
+    /** The match screens on which the marks may go to the server, by match, and how many of them a person marks on right now. */
+    private val markScreens = mutableMapOf<String, Int>()
+    private var markingOpen = 0
+    @Volatile private var markJob: Job? = null
+    private var markJobOf: String? = null
+    /** A new mark, or a screen that opened: a wait of the queue ends. */
+    private val markWake = Channel<Unit>(Channel.CONFLATED)
+    /** The server's list moved on with a mark, and the screens that read the list, the cards or the report have not read it again. */
+    private var marksWentThrough = false
+    /** Tests shorten the waits between two tries with this. */
+    internal var markWaitsMs = listOf(10_000L, 30_000L, 60_000L)
+
+    /**
+     * A screen of the match is open on which its marks may go to the server: the marking screen itself ([marking]), the rally list,
+     * the status and the report. The review, the range editor and the rule screen are none of them. They work on the list they
+     * show, so the queue finishes the mark it is at and rests there.
+     */
+    fun marksMayGo(matchId: String, marking: Boolean = false) {
+        markScreens[matchId] = (markScreens[matchId] ?: 0) + 1
+        if (marking) markingOpen++
+        sendMarks(matchId)
+    }
+
+    /** That screen closed. */
+    fun marksRest(matchId: String, marking: Boolean = false) {
+        val left = (markScreens[matchId] ?: 0) - 1
+        if (left > 0) markScreens[matchId] = left else markScreens -= matchId
+        if (!marking) return
+        markingOpen = maxOf(0, markingOpen - 1)
+        // Marks went through while the person was marking, and the screen below shows the numbers from before them.
+        if (markingOpen == 0 && marksWentThrough && matchId in markScreens) sendMarks(matchId)
+    }
+
+    /** Sends the marks that may go, one after the other. A call while the queue runs only ends a wait of it. */
+    fun sendMarks(matchId: String) {
+        if (markJob?.isActive == true && markJobOf == matchId) {
+            markWake.trySend(Unit)
+            return
+        }
+        markJob?.cancel()
+        markJobOf = matchId
+        // The screen that opens reads the job of its match in the same moment. Marks that wait for a job can not wait for the screen.
+        if (_analysis.value.matchId != matchId && markingOf(matchId)?.next != null) watchAnalysis(matchId, startIfMissing = false)
+        markJob = viewModelScope.launch { runMarks(matchId) }
+    }
+
+    /** What became of the mark the queue was at. AGAIN: the app knows more now, so the same mark can go at once. */
+    private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, VIDEO_GONE, NO_ACCESS }
+
+    /** What the app knows about the match, as far as it decides whether its marks can go. */
+    private data class MarkGround(val open: Boolean, val job: Triple<String, String, Boolean>?, val hidden: Boolean)
+
+    private fun markGround(matchId: String, ui: AnalysisUi, state: AppUiState) = MarkGround(
+        ui.matchId == matchId, ui.job?.let { Triple(it.id, it.state, it.offersMarking) }, state.matches.any { it.localId == matchId && it.noAccess },
+    )
+
+    private suspend fun runMarks(matchId: String) {
+        fun here() = _analysis.value.matchId == matchId && matchId in markScreens
+        fun say(change: (AnalysisUi) -> AnalysisUi) = _analysis.update { if (it.matchId == matchId) change(it) else it }
+        var failures = 0
+        var again = 0
+        // Every reason that holds the marks back can end: an operator gives the match or its video back, somebody starts a new
+        // analysis. What the app has in memory does not hear of it, so a queue that starts there asks the server once.
+        var ask = true
+        try {
+            while (here()) {
+                if (markingOf(matchId)?.next == null) {
+                    // Where nothing waits, nothing holds a mark back either.
+                    say { it.copy(markTrouble = null) }
+                    if (!marksWentThrough || markingOpen > 0) break
+                    say { it.copy(sendingMarks = true, correcting = true) }
+                    readAfterMarks(matchId)
+                    say { it.copy(sendingMarks = false, correcting = false) }
+                    // A mark can have come while that was read.
+                    continue
+                }
+                // A correction of the person comes first. It works on the list it was made on.
+                if (_analysis.value.correcting) {
+                    _analysis.first { it.matchId != matchId || !it.correcting }
+                    continue
+                }
+                say { it.copy(sendingMarks = true) }
+                val end = sendMark(matchId, ask)
+                // A question that got lost is still open.
+                if (end != MarkEnd.NO_ANSWER) ask = false
+                say { it.copy(correcting = false) }
+                if (end == MarkEnd.AGAIN && ++again < MARK_TRIES) continue
+                again = 0
+                when (end) {
+                    MarkEnd.THROUGH, MarkEnd.REFUSED -> {
+                        failures = 0
+                        if (end == MarkEnd.THROUGH) marksWentThrough = true
+                        say { it.copy(markTrouble = null) }
+                    }
+                    MarkEnd.AGAIN, MarkEnd.NO_ANSWER, MarkEnd.NO_JOB -> {
+                        // The screens read the job when they open, and that takes a moment. Only a read that failed is a trouble.
+                        val trouble = end != MarkEnd.NO_JOB || _analysis.value.jobLoad == JobLoad.UNREACHABLE
+                        say { it.copy(sendingMarks = false, markTrouble = if (trouble) MarkTrouble.RETRYING else it.markTrouble) }
+                        val wait = markWaitsMs[minOf(failures++, markWaitsMs.lastIndex)]
+                        withTimeoutOrNull(wait) { if (end == MarkEnd.NO_JOB) somethingChanged(matchId) else markWake.receive() }
+                    }
+                    MarkEnd.NOT_TAKEN, MarkEnd.VIDEO_GONE, MarkEnd.NO_ACCESS -> {
+                        val trouble = when (end) {
+                            MarkEnd.VIDEO_GONE -> MarkTrouble.VIDEO_GONE
+                            // The server takes rallies, only not from this account. The screens say that with the match itself.
+                            MarkEnd.NO_ACCESS -> null
+                            else -> MarkTrouble.NOT_TAKEN
+                        }
+                        say { it.copy(sendingMarks = false, markTrouble = trouble) }
+                        if (_analysis.value.job?.running != true) {
+                            // Asking again gets the same answer until something happens, so the queue stands and lets no time tick. How the match
+                            // stands after that only the server can say. A wake that came while the answer was on its way is waiting already:
+                            // that answer can be older than it.
+                            somethingChanged(matchId)
+                            ask = true
+                        } else if (withTimeoutOrNull(markWaitsMs.first()) { somethingChanged(matchId) } == null) {
+                            // A run ends without a tap, and no screen but the status follows it. The queue looks for itself.
+                            readJob(matchId)
+                        }
+                    }
+                }
+            }
+        } finally {
+            say { it.copy(sendingMarks = false, correcting = it.correcting && !it.sendingMarks) }
+        }
+    }
+
+    /**
+     * Waits until the app knows something else about the match, or until something wakes the queue: a screen opened, or the person came
+     * back to the app or made a mark.
+     */
+    private suspend fun somethingChanged(matchId: String) = coroutineScope {
+        val then = markGround(matchId, _analysis.value, _state.value)
+        val change = launch { combine(_analysis, _state) { ui, state -> markGround(matchId, ui, state) }.first { it != then } }
+        // A wake that comes in the same moment as a change stays in the channel for the next turn.
+        select { change.onJoin {}; markWake.onReceive {} }
+        change.cancel()
+    }
+
+    /** Why no mark of the match can go, as far as the app knows. Null when one can, or when the app has no job yet. */
+    private fun heldBack(): MarkEnd? = _analysis.value.run {
+        when {
+            job != null -> MarkEnd.NOT_TAKEN.takeUnless { job.offersMarking }
+            jobLoad == JobLoad.NO_ACCESS -> MarkEnd.NO_ACCESS
+            jobLoad == JobLoad.VIDEO_MISSING -> MarkEnd.VIDEO_GONE
+            else -> null
+        }
+    }
+
+    /** The first mark that may go: its interval, and then its winner. With [ask] the server has the last word on what holds the marks back. */
+    private suspend fun sendMark(matchId: String, ask: Boolean): MarkEnd {
+        heldBack()?.let { known ->
+            if (!ask) return known
+            readJob(matchId)?.let { return it }
+            heldBack()?.let { return it }
+        }
+        val job = _analysis.value.job ?: run {
+            // The report reads no job by itself.
+            if (watchJob?.isActive != true) watchAnalysis(matchId, startIfMissing = false)
+            return MarkEnd.NO_JOB
+        }
+        val mark = markingOf(matchId)?.next ?: return MarkEnd.THROUGH
+        // Written down before the request leaves: from here on the server may have the rally, whatever becomes of the app.
+        mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(asked = true) } }
+        _analysis.update { if (it.matchId == matchId) it.copy(correcting = true) else it }
+        val waited = mark.rallyId?.takeIf { mark.jobId == job.id }
+        val rallyId = waited ?: when (val placed = placeMark(matchId, job, mark)) {
+            is Placed.At -> placed.rallyId
+            is Placed.Not -> return placed.end
+        }
+        // Without a winner the interval is all there is to send: the review asks for the rest.
+        if (mark.winner == null) return MarkEnd.THROUGH.also { mark(matchId) { marking -> marking.changeMark(mark.startMs) { null } } }
+        return nameWinner(matchId, job.id, rallyId, mark, mark.winner, waited != null)
+    }
+
+    private sealed interface Placed {
+        class At(val rallyId: String) : Placed
+        class Not(val end: MarkEnd) : Placed
+    }
+
+    /** Puts the interval of [mark] on the list of [job]: the rally the server made of it, or why there is none. */
+    private suspend fun placeMark(matchId: String, job: AnalysisJob, mark: RallyMark): Placed {
+        fun found(list: RallyList) = list.rallies.firstOrNull { !it.fromAnalyzer && it.startMs == mark.startMs && it.endMs == mark.endMs }?.id
+        if (mark.asked) {
+            // A request for it has left the phone before, and nobody knows what came of it. The list does.
+            val read = readList(matchId, job.id)
+            val list = read.getOrElse { return Placed.Not(endOf(matchId, it) ?: MarkEnd.NO_ANSWER) }
+            found(list)?.let { rallyId ->
+                rememberRally(matchId, job.id, mark, rallyId, list, answer = null)
+                // The job on the phone is the one from before the lost answer.
+                readJob(matchId)
+                return Placed.At(rallyId)
+            }
+        }
+        // The answer to a decision moves the list on and carries the new version in its job, so no read is needed between two marks.
+        val version = maxOf(markingOf(matchId)?.takeIf { it.jobId == job.id }?.listVersion ?: 0, job.rallyListVersion)
+        val sent = sendCorrection(job.id, version, found = { list -> found(list)?.let(::listOf) }) { api, jobId, at -> api.addRally(jobId, mark.startMs, mark.endMs, at) }
+        // On an overlap too: the rally in the way can be this mark, sent by a try whose answer was lost.
+        val rallyId = sent.list?.let(::found) ?: sent.affected.firstOrNull()
+        if (rallyId != null) {
+            rememberRally(matchId, job.id, mark, rallyId, sent.list, sent.job)
+            if (sent.job == null) readJob(matchId)
+            return Placed.At(rallyId)
+        }
+        sent.list?.let { takeList(matchId, job.id, it) }
+        val error = sent.answer.exceptionOrNull() ?: return Placed.Not(MarkEnd.NO_ANSWER)
+        return Placed.Not(
+            when {
+                sent.stale -> if (sent.list == null) MarkEnd.NO_ANSWER else MarkEnd.AGAIN
+                sent.refusal == "JOB_NOT_REVIEWABLE" || sent.refusal == "VIDEO_FILE_MISSING" -> readJob(matchId) ?: MarkEnd.NOT_TAKEN
+                else -> endOf(matchId, error) ?: MarkEnd.REFUSED.also {
+                    mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(refused = sent.refusal) } }
+                }
+            }
+        )
+    }
+
+    /** What the failure of any request of the queue says about the whole match. Null when the server refused this one mark. */
+    private suspend fun endOf(matchId: String, error: Throwable): MarkEnd? {
+        val refusal = (error as? ApiException)?.takeIf { it.refusesTheRequest } ?: return MarkEnd.NO_ANSWER
+        return when {
+            // The same word as an answer to the read of the job, so every screen of the match shows the same.
+            refusal.code == "NOT_A_MEMBER" -> MarkEnd.NO_ACCESS.also { jobRefused(matchId, error) }
+            // The video has another job, or the server no longer knows this one. The mark belongs to the video and goes to the newest.
+            refusal.code == "JOB_NOT_CURRENT" || (refusal.status == 404 && refusal.code != "CARD_NOT_FOUND") -> readJob(matchId) ?: MarkEnd.AGAIN
+            else -> null
+        }
+    }
+
+    /** Answers the winner question of the rally the server made of [mark]. [waited]: an earlier try made the rally, so a person can have corrected it since. */
+    private suspend fun nameWinner(matchId: String, jobId: String, rallyId: String, mark: RallyMark, winner: String, waited: Boolean): MarkEnd {
+        fun through() = mark(matchId) { marking -> marking.changeMark(mark.startMs) { null } }
+        val read = withContext(Dispatchers.IO) { runCatching { api().let { it.reviewCards(jobId, "SCORE", it.correctionTimeoutMs) } } }
+        val deck = read.getOrElse { return endOf(matchId, it) ?: MarkEnd.NO_ANSWER }
+        val card = deck.cards.firstOrNull { it.rallyId == rallyId && it.questionType == ReviewCard.RALLY_WINNER }
+        // The winner was named for this end, and a rally whose end moved asks again (ADR-0114). The list is read after the cards:
+        // a correction that comes in between makes the version of the card an old one, and the server refuses the answer.
+        val sameEnd = card?.open != true || !waited ||
+            readList(matchId, jobId).getOrElse { return endOf(matchId, it) ?: MarkEnd.NO_ANSWER }.rallies.any { it.id == rallyId && it.endMs == mark.endMs }
+        if (card == null || !card.open || !sameEnd) {
+            // The rally left the list or has another end, or its question has an answer: the one of a try whose own answer was
+            // lost, or one that a person gave elsewhere. The mark says nothing against any of them.
+            through()
+            readJob(matchId)
+            return MarkEnd.THROUGH
+        }
+        val key = markingOf(matchId)?.marks?.firstOrNull { it.startMs == mark.startMs && it.refused == null }?.decisionKey ?: UUID.randomUUID().toString()
+        mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(decisionKey = key) } }
+        val decided = sendDecision(card.id, winner, card.version, key)
+        val job = decided.getOrElse { error ->
+            val refusal = (error as? ApiException)?.code
+            if (refusal == "REVIEW_STALE_VERSION" || refusal == "CARD_NOT_FOUND") {
+                mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(decisionKey = null) } }
+                return MarkEnd.AGAIN
+            }
+            // Without an answer the server may have stored the decision, so the key stays for the next try. After a refusal the
+            // interval is on the list, and the review asks for its winner.
+            return endOf(matchId, error) ?: MarkEnd.THROUGH.also { through() }
+        }
+        _analysis.update { if (it.matchId == matchId) it.withJob(job) else it }
+        change { state ->
+            state.withMarking(matchId) { marking -> marking.changeMark(mark.startMs) { null }.copy(listVersion = maxOf(marking.listVersion, job.rallyListVersion)) }.withSummary(matchId, job)
+        }
+        return MarkEnd.THROUGH
+    }
+
+    private fun AppUiState.withSummary(matchId: String, job: AnalysisJob) =
+        copy(matches = matches.map { if (it.localId == matchId) it.withAnalysis(job.summary).copy(noAccess = false) else it })
+
+    /** The rally and the list that shows it go to the disk together: a mark that is on the list is never sent again. */
+    private fun rememberRally(matchId: String, jobId: String, mark: RallyMark, rallyId: String, list: RallyList?, answer: AnalysisJob?) {
+        _analysis.update { current ->
+            if (current.matchId != matchId || current.job?.id != jobId) return@update current
+            // The job of the answer comes to the screen together with its list, as after every correction.
+            (if (answer != null) current.withJob(answer) else current).let { if (list != null) it.copy(rallies = newer(list, it.rallies), ralliesLoad = RalliesLoad.READY) else it }
+        }
+        change { state ->
+            val marked = state.withMarking(matchId) { marking ->
+                // Without the list the interval is taken all the same. The next read brings the rest.
+                val known = if (list != null) marking.withList(jobId, list) else marking.withSpan(jobId, mark.span)
+                known.changeMark(mark.startMs) { it.copy(jobId = jobId, rallyId = rallyId) }
+            }
+            if (answer != null) marked.withSummary(matchId, answer) else marked
+        }
+    }
+
+    /** Shows a list the queue has read, on whatever screen of the match is open. */
+    private fun takeList(matchId: String, jobId: String, list: RallyList) {
+        _analysis.update { if (it.matchId == matchId && it.job?.id == jobId) it.copy(rallies = newer(list, it.rallies), ralliesLoad = RalliesLoad.READY) else it }
+        rememberList(matchId, jobId, list)
+    }
+
+    private suspend fun readList(matchId: String, jobId: String): Result<RallyList> =
+        withContext(Dispatchers.IO) { runCatching { api().let { it.rallies(jobId, it.correctionTimeoutMs) } } }.onSuccess { takeList(matchId, jobId, it) }
+
+    /** Reads the newest job of the video, when the one in memory is behind. Null once it is there, else why the marks can not go. */
+    private suspend fun readJob(matchId: String): MarkEnd? {
+        val videoId = videoIdOf(matchId) ?: return MarkEnd.NO_ANSWER
+        val read = withContext(Dispatchers.IO) { runCatching { api().let { it.latestAnalysis(videoId, it.correctionTimeoutMs) } } }
+        val job = read.getOrElse { error ->
+            return when (jobRefused(matchId, error)) {
+                JobLoad.VIDEO_MISSING -> MarkEnd.VIDEO_GONE
+                JobLoad.NO_ACCESS -> MarkEnd.NO_ACCESS
+                else -> MarkEnd.NO_ANSWER
+            }
+        }
+        publish(matchId, job)
+        return if (job == null) MarkEnd.NOT_TAKEN else null
+    }
+
+    /** The marks are through. Whatever screen of the match is open shows the list, the cards and the report of now, once. */
+    private suspend fun readAfterMarks(matchId: String) {
+        marksWentThrough = false
+        val jobId = _analysis.value.job?.id ?: return
+        if (_analysis.value.currentRallies == null) readList(matchId, jobId)
+        if (_analysis.value.deck != null) readCards()
+        // A report that the server refused comes back with the access that let the marks through.
+        if (reportJob?.isActive == true || _analysis.value.run { report != null || reportLoad == ReportLoad.NO_ACCESS }) loadReport(matchId)
+    }
+
+    private var reportJob: Job? = null
+
     fun loadReport(matchId: String) {
         val serverMatchId = _state.value.matches.firstOrNull { it.localId == matchId }?.session?.serverMatchId
         if (_analysis.value.matchId != matchId) _analysis.value = AnalysisUi(matchId = matchId)
@@ -1678,7 +2106,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _analysis.update { it.copy(reportLoad = ReportLoad.NONE, report = null) }
             return
         }
-        viewModelScope.launch {
+        // The newest read is the one that counts: an older one can hold the report from before the last correction.
+        reportJob?.cancel()
+        reportJob = viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) { runCatching { api().report(serverMatchId) } }
             // No answer and a refusal are failures of the connection or of the request. An answer that came and
             // can not be read as a report is the answer of another server version: asking again will not change it.
@@ -2873,6 +3303,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         readJob?.cancel()
         copyJob?.cancel()
         copyCheck?.second?.cancel()
+        // The marks lie in the folder of the account that leaves, and go on after its next login.
+        markJob?.cancel()
         refusedCopies.clear()
         watchJob?.cancel()
         refreshJob?.cancel()
@@ -2887,7 +3319,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, earlyEnds = stored.knownEarlyEnds(), upload = null, readingVideo = false, readingRecording = null,
                     recordingLengths = emptyMap(), recordingCopy = null,
                     captureEnded = false, videoRead = false, sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
-                    serverTeams = TeamsUi(), phoneCopies = emptyMap(),
+                    serverTeams = TeamsUi(), phoneCopies = emptyMap(), checkingCopy = null,
                 )
             }
         }

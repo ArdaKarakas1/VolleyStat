@@ -38,7 +38,7 @@ CHUNK_SIZE = 4 * 1024 * 1024
 CHUNK_ROUTE = re.compile(r"/v1/uploads/[^/]+/chunks")
 MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024
 ALLOWED_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska"}
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 
 class MatchRulesInput(BaseModel):
@@ -380,7 +380,7 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
                            (wanted.sets_to_win, wanted.set_target, wanted.deciding_set_target, match_id))
                 db.execute(
                     "UPDATE analysis_jobs SET rally_list_version=rally_list_version+1, revision=revision+1"
-                    " WHERE match_id=? AND state IN (?,?)", (match_id, jobs.NEEDS_REVIEW, jobs.COMPLETE))
+                    " WHERE match_id=? AND state IN (?,?)", (match_id, *jobs.LIST_STATES))
                 match = db.execute("SELECT * FROM matches WHERE id=?", (match_id,)).fetchone()
             return match_payload(match)
 
@@ -709,9 +709,9 @@ def create_app(storage_root: str | Path | None = None, analyzer: Analyzer | str 
         for job_id in removed.pending_job_ids:
             worker.release(job_id)
 
-    app.include_router(jobs.router(connect, analyzer, worker, current_user))
+    app.include_router(jobs.router(connect, analyzer, worker, current_user, video_path))
     app.include_router(review.router(connect, current_user))
-    app.include_router(corrections.router(connect, current_user))
+    app.include_router(corrections.router(connect, current_user, video_path))
     app.include_router(accounts.router(connect, db_path, signup_mode, limiter, hash_pool,
                                        current_user, files, worker.release, uptime, queue=queue, link_key=link_key))
     app.include_router(teams.router(connect, db_path, current_user, limiter, queue, link_key))

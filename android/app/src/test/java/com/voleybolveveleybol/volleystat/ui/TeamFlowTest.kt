@@ -600,7 +600,8 @@ class TeamFlowTest {
         compose.onNode(hasClickAction() and hasText(text(R.string.action_save))).performClick()
         waitFor(text(R.string.blocked_title))
         until { count("PUT /teams/t1/settings") == 1 }
-        assertTrue(shown("Güney Spor"))
+        // The first read of the team may answer only now and bring the old name back. The reads that follow the change end with the new one.
+        waitFor("Güney Spor")
 
         // Forma Numaran: the own number goes to the member's own route.
         standIn.answers["PUT /teams/t1/members/$me/jersey"] = {

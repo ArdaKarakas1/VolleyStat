@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -40,6 +41,7 @@ import com.voleybolveveleybol.volleystat.RalliesLoad
 import com.voleybolveveleybol.volleystat.model.EditTarget
 import com.voleybolveveleybol.volleystat.model.Rally
 import com.voleybolveveleybol.volleystat.model.RallyList
+import com.voleybolveveleybol.volleystat.model.RallyMark
 import com.voleybolveveleybol.volleystat.model.SetPoint
 import com.voleybolveveleybol.volleystat.model.gapTarget
 import com.voleybolveveleybol.volleystat.model.rallyTarget
@@ -62,6 +64,8 @@ import com.voleybolveveleybol.volleystat.ui.screens.ServerSection
 import com.voleybolveveleybol.volleystat.ui.screens.StartScreen
 import com.voleybolveveleybol.volleystat.AppUiState
 import com.voleybolveveleybol.volleystat.JobLoad
+import com.voleybolveveleybol.volleystat.MarkTrouble
+import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ReportLoad
 import com.voleybolveveleybol.volleystat.UploadProgress
 import com.voleybolveveleybol.volleystat.UploadRefusal
@@ -76,6 +80,7 @@ import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchReport
@@ -86,6 +91,7 @@ import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
 import com.voleybolveveleybol.volleystat.model.RoomLimit
 import com.voleybolveveleybol.volleystat.model.SetScore
+import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.Settings
 import com.voleybolveveleybol.volleystat.model.StatValue
 import com.voleybolveveleybol.volleystat.model.Team
@@ -96,6 +102,8 @@ import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.ui.screens.ClipPlaceholder
 import com.voleybolveveleybol.volleystat.ui.screens.GuideScreen
 import com.voleybolveveleybol.volleystat.ui.screens.HomeScreen
+import com.voleybolveveleybol.volleystat.ui.screens.ConfirmDialog
+import com.voleybolveveleybol.volleystat.ui.screens.MarkRalliesScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchCreateScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchTeamsScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchesScreen
@@ -749,6 +757,145 @@ class ScreenshotTest {
         shotOn("kucuk_12_ralli_duzelt_gonderiliyor", "+w320dp-h568dp-port", content = screen(second, 92_400, listState(waitingList).copy(correcting = true)))
         shotOn("kucuk_12_ralli_ekle", "+w320dp-h568dp-port", content = screen(pause, 151_200))
         shotOn("buyuk_yazi_12_ralli_duzelt", "+w411dp-h891dp-port", fontScale = 1.5f, content = screen(second, 92_400))
+    }
+
+    /** The marking screen in every state a person meets, on the usual phone in light and dark, and the hard ones on small phones. */
+    @Test fun s19_marking() {
+        val picture: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF3A3F4B), Color(0xFF8A6A45))))) }
+        val watched = match("m3").copy(homeTeam = "Kuzey Gençlik", awayTeam = "Güney Spor")
+        val longNames = watched.copy(homeTeam = "Karşıyaka Belediyesi Voleybol", awayTeam = "Karşıyaka Belediyesi Gençlik")
+        // Eleven rallies of a list that a person makes. Every number is invented.
+        val listed = List(11) { Span(30_000L * it + 20_000, 30_000L * it + 32_000) }
+        val base = Marking(jobId = "j1", listVersion = 22, durationMs = 5_530_000, listed = listed)
+        val between = base.copy(listed = listed.dropLast(1), marks = listOf(RallyMark(listed.last().startMs, listed.last().endMs, "AWAY", held = true)))
+        val scores = AnalysisUi("m3", rallies = RallyList(List(10) { rally(it + 1, listed[it].startMs, listed[it].endMs, after = SetPoint(1, minOf(it + 1, 7), maxOf(0, it - 6)), fromAnalyzer = false) }, 22, false, 5_530_000), ralliesLoad = RalliesLoad.READY)
+        fun screen(
+            marking: Marking, atMs: Long, analysis: AnalysisUi = scores, plays: Boolean = true, ended: Boolean = false, failed: Boolean = false, of: MatchRecord = watched,
+            fromServer: Boolean = false, checking: Boolean = false,
+        ): @Composable () -> Unit = {
+            val control = FakeControl(atMs, picture).also { it.playing = plays; it.ended = ended; it.failed = failed }
+            MarkRalliesScreen(of, marking, analysis, control.video.takeUnless { checking }, onMark = { it(marking) }, onOpenList = {}, onBack = {}, checkingCopy = checking, fromServer = fromServer)
+        }
+        val first = base.copy(listed = emptyList(), listVersion = 0)
+        val open = base.copy(openServeMs = 361_000)
+        val clash = base.copy(listed = listed + Span(370_000, 380_000), openServeMs = 361_000)
+        val refused = between.copy(marks = between.marks + RallyMark(140_000, 146_000, "HOME", asked = true, refused = "RALLY_OVERLAP"))
+        val waits = between.copy(marks = List(4) { RallyMark(20_000L + it, 21_000L + it, "HOME", asked = it == 0) } + between.marks)
+        shot("19_isaretle_ilk", content = screen(first, 0, plays = false))
+        shot("19_isaretle_ilk_koyu", dark = true, content = screen(first, 0, plays = false))
+        shot("19_isaretle_sunucudan", content = screen(first, 0, plays = false, fromServer = true))
+        shot("19_isaretle_donus", content = screen(base, 352_000, plays = false))
+        shot("19_isaretle_donus_koyu", dark = true, content = screen(base, 352_000, plays = false))
+        shot("19_isaretle_donus_oynuyor", content = screen(base, 352_000))
+        shot("19_isaretle_donus_acik_servis", content = screen(open, 368_000, plays = false))
+        shot("19_isaretle_kopya_denetimi", content = screen(first, 0, plays = false, checking = true))
+        shot("19_isaretle_arada", content = screen(between, 340_000))
+        shot("19_isaretle_arada_koyu", dark = true, content = screen(between, 340_000))
+        shot("19_isaretle_acik", content = screen(open, 368_000))
+        shot("19_isaretle_acik_koyu", dark = true, content = screen(open, 368_000))
+        shot("19_isaretle_uzun_ralli", content = screen(open, 425_000))
+        shot("19_isaretle_servisten_once", content = screen(open, 358_000, plays = false))
+        shot("19_isaretle_cakisma", content = screen(clash, 370_000, plays = false))
+        shot("19_isaretle_cakisma_koyu", dark = true, content = screen(clash, 370_000, plays = false))
+        shot("19_isaretle_yakin", content = screen(base, 105_000))
+        shot("19_isaretle_ralli_icinde", content = screen(base, 115_000))
+        shot("19_isaretle_ralli_sayilmayan", content = screen(base.copy(listed = listed.map { it.copy(rejected = true) }), 115_000))
+        shot("19_isaretle_bekleyen", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.RETRYING)))
+        shot("19_isaretle_alinmiyor", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.NOT_TAKEN)))
+        shot("19_isaretle_video_silinmis", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.VIDEO_GONE)))
+        shot("19_isaretle_reddedilen", content = screen(refused, 340_000))
+        shot("19_isaretle_reddedilen_koyu", dark = true, content = screen(refused, 340_000))
+        shot("19_isaretle_bitti_acik", content = screen(open.copy(openServeMs = 5_520_000), 5_529_000, plays = false, ended = true))
+        shot("19_isaretle_bitti", content = screen(between, 5_530_000, plays = false, ended = true))
+        shot("19_isaretle_video_yok", content = screen(open, 368_000, plays = false, failed = true))
+        // The video comes from the server: a rally that is still open, the end of the match, a serve inside a listed rally, and no video any more.
+        shot("19_isaretle_sunucudan_acik_servis", content = screen(open, 368_000, plays = false, fromServer = true))
+        shot("19_isaretle_sunucudan_bitti", content = screen(base, 5_530_000, plays = false, ended = true, fromServer = true))
+        shot("19_isaretle_servis_ralli_icinde", content = screen(base.copy(openServeMs = 325_000), 326_000, plays = false))
+        shot("19_isaretle_sunucudan_video_silinmis", content = screen(waits, 340_000, AnalysisUi("m3", JobLoad.VIDEO_MISSING), plays = false, fromServer = true))
+        shot("19_isaretle_erisim_yok", content = screen(waits, 340_000, AnalysisUi("m3", JobLoad.NO_ACCESS), plays = false, of = watched.copy(noAccess = true)))
+        // A phone on its side, and small phones with large text.
+        shotOn("yan_19_isaretle_acik", "+w891dp-h411dp-land", content = screen(open, 368_000))
+        shotOn("yan_19_isaretle_arada_koyu", "+w891dp-h411dp-land", dark = true, content = screen(between, 340_000))
+        shotOn("yan_kucuk_19_isaretle_arada", "+w568dp-h320dp-land", content = screen(between, 340_000))
+        shotOn("yan_kucuk_buyuk_yazi_19_isaretle_cakisma", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(clash, 370_000, plays = false))
+        shotOn("yan_kucuk_buyuk_yazi_19_isaretle_sunucudan", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(first, 0, plays = false, fromServer = true))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_sunucudan", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(first, 0, plays = false, fromServer = true))
+        shotOn("yan_kucuk_buyuk_yazi_19_isaretle_donus_acik_servis", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(open, 368_000, plays = false))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_cakisma", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(clash, 370_000, plays = false))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_donus_acik_servis", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000, plays = false))
+        shotOn("kucuk_19_isaretle_acik", "+w320dp-h568dp-port", content = screen(open, 368_000))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_acik", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_uzun_adlar", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000, of = longNames))
+        shotOn("buyuk_yazi_19_isaretle_arada", "+w411dp-h891dp-port", fontScale = 1.5f, content = screen(between, 340_000))
+        dialogShot("19_isaret_sil") {
+            ConfirmDialog(
+                stringResource(R.string.mark_delete_title), stringResource(R.string.mark_delete_body),
+                stringResource(R.string.mark_refused_delete), {}, {},
+            )
+        }
+    }
+
+    /** What the other screens of the match say on the way into the marking screen, and while marks wait on the phone. */
+    @Test fun s19_marking_on_other_screens() {
+        val waiting = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME"), RallyMark(20_000, 29_000, "AWAY")), atMs = 30_000)
+        val refused = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME", refused = "RALLY_OVERLAP")), atMs = 30_000)
+        val byHand = job(AnalysisSummary.COMPLETE, mock = false, open = 0, failure = "NO_RALLIES_FOUND").copy(proposed = null)
+        val failed = AnalysisSummary("j1", AnalysisSummary.FAILED, mock = false, reviewOpen = 0, reviewTotal = 0)
+        val openServe = Marking(jobId = "j1", openServeMs = 60_000, atMs = 65_000)
+        fun status(marking: Marking?, job: AnalysisJob?, load: JobLoad = JobLoad.READY): @Composable () -> Unit = {
+            StatusScreen(match("m3", analysis = failed).copy(marking = marking), null, AnalysisUi("m3", load, job), null, {}, {}, {}, {}, {}, {}, {}, onMark = {})
+        }
+        fun stopped(code: String) = job(AnalysisSummary.FAILED, mock = false, open = 0, failure = code).copy(canAddRallies = true)
+        shot("07_analiz_durdu_isaretle", content = status(null, stopped("NO_RALLIES_FOUND")))
+        shot("07_analiz_durdu_isaretle_koyu", dark = true, content = status(null, stopped("NO_RALLIES_FOUND")))
+        shot("07_analiz_durdu_isaretle_ikinci", content = status(null, stopped("JOB_TIMEOUT")))
+        shot("07_analiz_durdu_bekleyen", content = status(waiting, stopped("NO_RALLIES_FOUND")))
+        shot("07_isaretleme_suruyor", content = status(Marking(jobId = "j1", atMs = 30_000), byHand))
+        shot("07_isaretleme_suruyor_koyu", dark = true, content = status(Marking(jobId = "j1", atMs = 30_000), byHand))
+        shot("07_isaretleme_suruyor_acik_servis", content = status(openServe, byHand))
+        shot("07_isaretler_alinmiyor", content = status(waiting, job(AnalysisSummary.CANCELLED, mock = false, open = 0)))
+        shot("07_isaretler_yalniz_telefonda", content = status(waiting, null, JobLoad.VIDEO_MISSING))
+        shot("07_isaretler_baglanti_yok", content = status(waiting.copy(jobId = "j1"), null, JobLoad.UNREACHABLE))
+        shot("07_isaretler_erisim_yok", content = status(waiting, null, JobLoad.NO_ACCESS))
+        shot("07_isaretler_erisim_yok_koyu", dark = true, content = status(waiting, null, JobLoad.NO_ACCESS))
+        dialogShot("07_isaretler_telefondan_kaldir") {
+            ConfirmDialog(
+                stringResource(R.string.remove_from_phone_title), stringResource(R.string.remove_from_phone_body) + " " + stringResource(R.string.mark_only_here_no_access, 2),
+                stringResource(R.string.action_remove_from_phone), {}, {},
+            )
+        }
+        // The person has seen the match to its end, or has confirmed the list.
+        shot("07_elle_liste", content = status(Marking(jobId = "j1", atMs = 30_000, finished = true), byHand))
+        shot("07_elle_liste_koyu", dark = true, content = status(Marking(jobId = "j1", atMs = 30_000, finished = true), byHand))
+        shotOn("kucuk_buyuk_yazi_07_analiz_durdu_isaretle", "+w320dp-h568dp-port", fontScale = 1.5f, content = status(null, stopped("NO_RALLIES_FOUND")))
+        fun list(rallies: RallyList, marking: Marking?): @Composable () -> Unit = { RalliesScreen(finished.copy(marking = marking), listState(rallies), {}, {}, {}, {}, {}, {}, onMark = {}) }
+        val empty = decidedList.copy(rallies = emptyList(), matches = emptyList(), version = 0)
+        shot("11_ralli_listesi_bos", content = list(empty, null))
+        shot("11_ralli_listesi_bos_koyu", dark = true, content = list(empty, null))
+        shot("11_ralli_listesi_isaretle", content = list(decidedList, null))
+        shot("11_ralli_listesi_bekleyen", content = list(decidedList, waiting))
+        shot("11_ralli_listesi_bekleyen_koyu", dark = true, content = list(decidedList, waiting))
+        shot("11_ralli_listesi_reddedilen", content = list(decidedList, refused))
+        shot("11_ralli_listesi_acik_servis", content = list(decidedList, openServe))
+        shot("11_ralli_listesi_baglanti_yok_isaretler") {
+            RalliesScreen(finished.copy(marking = waiting.copy(jobId = "j1")), AnalysisUi("m1", JobLoad.UNREACHABLE), {}, {}, {}, {}, {}, {}, onMark = {})
+        }
+        shot("11_ralli_listesi_erisim_yok_isaretler") {
+            RalliesScreen(finished.copy(marking = waiting.copy(jobId = "j1")), AnalysisUi("m1", JobLoad.NO_ACCESS), {}, {}, {}, {}, {}, {}, onMark = {})
+        }
+        shotOn("12_ralli_ekle_uzun_bosluk", "+w411dp-h1100dp-port") {
+            RallyEditorScreen(EditTarget.OfGap(300_000, 420_000), listState(waitingList), FakeControl(300_000).video, { _, _ -> }, {}, {}, { _, _ -> }, {}, onMark = {})
+        }
+        val made = report.copy(ralliesProposed = null, ralliesTotal = 42, ralliesUserCreated = 42, failureCode = "NO_RALLIES_FOUND", corrections = 42)
+        shotOn("09_mac_raporu_elle_liste", "+w411dp-h2400dp-port") { ReportScreen(finished.copy(marking = Marking(atMs = 5)), ReportLoad.READY, made, {}, {}, {}, {}, {}, onMark = {}) }
+        shotOn("09_mac_raporu_elle_liste_bekleyen_koyu", "+w411dp-h2400dp-port", dark = true) { ReportScreen(finished.copy(marking = waiting), ReportLoad.READY, made, {}, {}, {}, {}, {}, onMark = {}) }
+        shotOn("09_mac_raporu_elle_liste_acik_servis", "+w411dp-h2400dp-port") { ReportScreen(finished.copy(marking = openServe), ReportLoad.READY, made, {}, {}, {}, {}, {}, onMark = {}) }
+        shot("09_mac_raporu_baglanti_yok_isaretler") { ReportScreen(finished.copy(marking = waiting.copy(jobId = "j1")), ReportLoad.UNREACHABLE, null, {}, {}, {}, {}, {}, onMark = {}) }
+        val marked = state.copy(matches = listOf(match("m5", analysis = failed).copy(marking = waiting), match("m6", analysis = failed)))
+        shot("maclar_isaretleme_suruyor") { MatchesScreen(marked, {}, {}) }
+        shot("maclar_isaretleme_suruyor_koyu", dark = true) { MatchesScreen(marked, {}, {}) }
+        shot("02_ana_ekran_isaretleme_suruyor") { HomeScreen(marked, {}, {}, {}, {}, {}) }
     }
 
     @Test fun s09_s10_report() {

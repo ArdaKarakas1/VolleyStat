@@ -17,7 +17,10 @@ from .analyzers.base import AWAY, HOME
 from .analyzers.demo import MOCK_DATA
 from .db import new_id, utc_now
 from .errors import fail
-from .jobs import COMPLETE, NEEDS_REVIEW, analyzer_payload, find_job, is_mock, job_payload, list_confirmed
+from .jobs import (
+    COMPLETE, LIST_STATES, NEEDS_REVIEW, analyzer_payload, failure_payload, find_job, is_mock, job_payload,
+    knows_lists_by_hand, list_confirmed, proposed_count,
+)
 
 RALLY_WINNER = "RALLY_WINNER"
 # The one operation in rally_corrections that changes no interval (corrections.py writes it).
@@ -191,7 +194,7 @@ def _change(db, card, selection: str | None, action: str, idempotency_key: str |
     still_open = db.execute(
         "SELECT COUNT(*) FROM review_cards WHERE job_id=? AND question_type=? AND status='OPEN'", (card["job_id"], RALLY_WINNER)
     ).fetchone()[0]
-    # Cards exist only on jobs whose run ended with rallies, so the job is in one of these two states.
+    # Cards exist only on jobs with a rally list, so the job is in one of these two states.
     # A winner decides which rallies count and for whom, so it moves the rally list on: a list the
     # user confirmed earlier is no longer the list that was confirmed. An action or a scorer is not.
     db.execute(
@@ -299,16 +302,17 @@ def router(connect, current_user) -> APIRouter:
             return response
 
     @api.get("/v1/matches/{match_id}/report")
-    def match_report(match_id: str, caller=Depends(current_user)):
+    def match_report(match_id: str, caller=Depends(current_user), by_hand_known: bool = Depends(knows_lists_by_hand)):
         with connect() as db:
             # REPORT_NOT_AVAILABLE below goes to the owner only.
             match = access.require(db, caller, "match", match_id, READ)
             # Read with the rallies: a rule changed after this transaction belongs to the next report.
             rules = report.MatchRules.of(match)
             # A newer job that is still running, failed or was cancelled does not hide an earlier result.
+            # A list that a person made on a failed run is a result only for a reader that can say so.
             job = db.execute(
-                "SELECT * FROM analysis_jobs WHERE match_id=? AND state IN (?,?) ORDER BY rowid DESC LIMIT 1",
-                (match_id, NEEDS_REVIEW, COMPLETE),
+                "SELECT * FROM analysis_jobs WHERE match_id=? AND state IN (?,?) AND (? OR failure_code IS NULL)"
+                " ORDER BY rowid DESC LIMIT 1", (match_id, *LIST_STATES, by_hand_known),
             ).fetchone()
             if not job:
                 fail("REPORT_NOT_AVAILABLE", "No analysis of this match has produced rallies yet", 404)
@@ -317,7 +321,7 @@ def router(connect, current_user) -> APIRouter:
                     "SELECT sequence, status, proposed_winner, winner, terminal_action, scorer_jersey,"
                     " proposal_id IS NULL AS user_created FROM rallies WHERE job_id=? ORDER BY sequence", (job["id"],))
             ]
-            proposed = db.execute("SELECT COUNT(*) FROM rally_proposals WHERE job_id=?", (job["id"],)).fetchone()[0]
+            proposed = proposed_count(db, job)
             # A confirmation is recorded with the corrections, and it is the one record that changes no interval.
             corrections = db.execute("SELECT COUNT(*) FROM rally_corrections WHERE job_id=? AND operation != ?",
                                      (job["id"], CONFIRM_LIST)).fetchone()[0]
@@ -325,6 +329,8 @@ def router(connect, current_user) -> APIRouter:
         return {
             "matchId": match_id, "jobId": job["id"], "revision": job["revision"],
             "analyzer": analyzer_payload(job), "mock": is_mock(job),
+            # Set when the run of that analyzer failed. A person made every rally of the list then.
+            "failure": failure_payload(job),
             # `corrections`: how many times the user added, moved, split or merged. Above zero, the
             # intervals of this report are no longer the analyzer's alone.
             "rallyList": {"confirmed": confirmed, "confirmedAt": job["list_confirmed_at"] if confirmed else None,

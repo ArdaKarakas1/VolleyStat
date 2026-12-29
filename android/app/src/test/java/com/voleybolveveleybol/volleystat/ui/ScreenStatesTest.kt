@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -26,6 +29,8 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import org.junit.Assert.assertNotEquals
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -39,6 +44,7 @@ import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.voleybolveveleybol.volleystat.AnalysisUi
+import com.voleybolveveleybol.volleystat.MarkTrouble
 import com.voleybolveveleybol.volleystat.RemovalFailure
 import com.voleybolveveleybol.volleystat.AppUiState
 import com.voleybolveveleybol.volleystat.CardReads
@@ -55,11 +61,16 @@ import com.voleybolveveleybol.volleystat.model.Coverage
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
+import com.voleybolveveleybol.volleystat.model.RallyMark
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
+import com.voleybolveveleybol.volleystat.model.Rally
+import com.voleybolveveleybol.volleystat.model.RallyList
+import com.voleybolveveleybol.volleystat.model.SetPoint
 import com.voleybolveveleybol.volleystat.model.SetScore
 import com.voleybolveveleybol.volleystat.model.StatValue
 import com.voleybolveveleybol.volleystat.model.TeamStats
@@ -725,6 +736,63 @@ class ScreenStatesTest {
         // The list holds five rallies, and the user added one of them.
         status(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW).copy(rallies = 5, proposed = 4)))
         compose.onNodeWithText(text(R.string.stage_rallies_done, 4)).performScrollTo().assertIsDisplayed()
+    }
+
+    private fun failed(code: String, canAdd: Boolean = true) = AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.FAILED, code).copy(rallies = 0, proposed = null, canAddRallies = canAdd))
+
+    /** The top of a button that stands below the form. */
+    private fun topOf(line: String) = compose.onNodeWithText(line).getUnclippedBoundsInRoot().top
+    private fun top(label: Int) = compose.onNodeWithText(text(label)).assertIsDisplayed().getUnclippedBoundsInRoot().top
+
+    @Test fun anAnalysisThatFoundNothingLeadsThePersonToTheirOwnList() {
+        var analysis by mutableStateOf(failed("NO_RALLIES_FOUND"))
+        var marks = 0
+        var retries = 0
+        show { StatusScreen(match, null, analysis, null, {}, {}, {}, { retries++ }, {}, {}, {}, onMark = { marks++ }) }
+        val mark = text(R.string.analysis_failed_mark_help, text(R.string.mark_open))
+        val retry = text(R.string.analysis_failed_retry_help, text(R.string.action_retry))
+        compose.onNodeWithText(text(R.string.analysis_failed_no_rallies)).assertIsDisplayed()
+        compose.onNodeWithText("$mark $retry").performScrollTo().assertIsDisplayed()
+        assertTrue("the same analysis of the same file is not the main way on", top(R.string.mark_open) < top(R.string.action_retry))
+        compose.onNodeWithText(text(R.string.mark_open)).performClick()
+        compose.onNodeWithText(text(R.string.action_retry)).performClick()
+        assertEquals(1 to 1, marks to retries)
+
+        // The analyzer broke off: another run can end better, so it stays the main button.
+        analysis = failed("ANALYZER_ERROR")
+        compose.waitForIdle()
+        compose.onNodeWithText("$retry $mark").performScrollTo().assertIsDisplayed()
+        assertTrue(top(R.string.action_retry) < top(R.string.mark_open))
+    }
+
+    @Test fun aServerThatTakesNoRallyGetsNoButtonForIt() {
+        show { StatusScreen(match, null, failed("VIDEO_UNREADABLE", canAdd = false), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.action_retry)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.mark_open)))
+        assertFalse("nothing explains a button that is not there", shown(text(R.string.analysis_failed_retry_help, text(R.string.action_retry))))
+    }
+
+    @Test fun aListAPersonMadeIsCalledNoProposalOfTheServer() {
+        var state by mutableStateOf(AnalysisSummary.NEEDS_REVIEW)
+        show { StatusScreen(match.copy(marking = Marking(finished = true)), null, AnalysisUi("m1", JobLoad.READY, job(state, "NO_RALLIES_FOUND").copy(proposed = null)), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.analysis_by_hand_body)).assertIsDisplayed()
+        listOf(AnalysisSummary.NEEDS_REVIEW, AnalysisSummary.COMPLETE).forEach {
+            state = it
+            compose.waitForIdle()
+            compose.onNodeWithText(text(R.string.stage_rallies_by_hand, 3)).performScrollTo().assertIsDisplayed()
+            listOf(text(R.string.analysis_failed_title), text(R.string.analysis_review_body), text(R.string.stage_rallies_done, 3), text(R.string.stage_rallies_done, 0)).forEach { wrong -> assertFalse(wrong, shown(wrong)) }
+        }
+    }
+
+    @Test fun theReportOfAListAPersonMadeNamesNoAnalyzerAndNoNumberOfIt() {
+        show {
+            ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(ralliesProposed = null, ralliesTotal = 37, ralliesUserCreated = 37, corrections = 40, failureCode = "NO_RALLIES_FOUND"), {}, {}, {}, {}, {})
+        }
+        compose.onNodeWithText(text(R.string.report_may_miss)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.report_source_by_hand)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.report_rallies_user)).performScrollTo().assertIsDisplayed()
+        assertFalse("a number nobody has is not shown", shown(text(R.string.report_rallies_total)))
+        listOf("null", text(R.string.report_source_corrected, "motion-baseline", "BASELINE"), text(R.string.analysis_failed_title)).forEach { assertFalse(it, compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty()) }
     }
 
     @Test fun noEditorOpensFromACardWhileACorrectionIsOnItsWay() {
@@ -1999,6 +2067,290 @@ class ScreenStatesTest {
         assertEquals(listOf("u", "r", "c", "w1", "w2", "w3"), unfinished(waiting + done + upload + review + cancelled).map { it.localId })
         show { HomeScreen(AppUiState(matches = waiting + done + upload + review), {}, {}, {}, {}, {}) }
         listOf("Yarım yükleme", "Sorular", "Bekleyen 1").forEach { assertTrue(it, shown(it)) }
+    }
+
+    /** Rallies on the phone that the server lacks: the match is neither broken nor finished, whatever its job says. */
+    @Test fun aMatchAPersonIsMarkingStandsUnderTheOngoingOnesAndIsNoFailure() {
+        fun analysis(state: String) = AnalysisSummary("j", state, mock = false, reviewOpen = 0, reviewTotal = 0, failureCode = "NO_RALLIES_FOUND")
+        val marks = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME")))
+        val said = text(R.string.status_marking)
+        var shown by mutableStateOf(match)
+        show { Text(matchChips(shown, upload = null).joinToString { it.first }) }
+        fun chip(of: MatchRecord): String {
+            shown = of
+            compose.waitForIdle()
+            return compose.onNode(hasText("", substring = true)).fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        }
+        listOf(AnalysisSummary.FAILED, AnalysisSummary.NEEDS_REVIEW, AnalysisSummary.COMPLETE).forEach { state ->
+            val with = match.copy(analysis = analysis(state), marking = marks)
+            assertEquals(state, said, chip(with))
+            assertEquals("an open serve in $state", said, chip(with.copy(marking = Marking(openServeMs = 4_000))))
+            assertEquals("a refused mark waits for the person in $state", said, chip(with.copy(marking = Marking(marks = listOf(RallyMark(1_000, 9_000, null, refused = "RALLY_OVERLAP"))))))
+            assertFalse("the server has everything, and the person has seen the end, in $state", chip(with.copy(marking = Marking(atMs = 9_000, finished = true))) == said)
+            assertEquals("a match with marks is not finished in $state", listOf(with), unfinished(listOf(with)))
+        }
+        // While another analysis of the same video runs, that is what the match does.
+        assertFalse(chip(match.copy(analysis = analysis(AnalysisSummary.PROCESSING), marking = marks)) == said)
+        assertTrue("without marks a report is finished", unfinished(listOf(match.copy(analysis = analysis(AnalysisSummary.COMPLETE), marking = Marking(atMs = 9_000, finished = true)))).isEmpty())
+        // Two rallies of a whole match went through in seconds. The rest of it is still to be marked.
+        val begun = match.copy(analysis = analysis(AnalysisSummary.COMPLETE), marking = Marking(atMs = 9_000))
+        assertEquals(said, chip(begun))
+        assertEquals(listOf(begun), unfinished(listOf(begun)))
+    }
+
+    /** The three screens that show a number of the list say that marks are missing from it, and which way they go. */
+    @Test fun everyScreenOfTheMatchSaysWhatTheServerDoesNotHave() {
+        var marks by mutableStateOf(listOf(RallyMark(1_000, 9_000, "HOME"), RallyMark(11_000, 19_000, "AWAY")))
+        val failed = failed("NO_RALLIES_FOUND")
+        show { StatusScreen(match.copy(marking = Marking(marks = marks)), null, failed, null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.mark_waiting_list, 2)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.mark_refused_list, 1)))
+        marks = listOf(RallyMark(1_000, 9_000, "HOME", refused = "RALLY_OVERLAP"))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.mark_refused_list, 1)).assertIsDisplayed()
+        assertFalse("a refused mark waits for nobody but the person", shown(text(R.string.mark_waiting_list, 1)))
+    }
+
+    /** The color of a stage's name. A stage that has not begun is paler than one that is done, and has an empty circle in place of the sign. */
+    private fun stageColor(title: Int): Color {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(text(title)).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        return layouts.single().layoutInput.style.color
+    }
+
+    private fun byHand(state: String) = AnalysisUi("m1", JobLoad.READY, job(state, "NO_RALLIES_FOUND").copy(rallies = 2, proposed = null, canAddRallies = true, reviewOpen = if (state == AnalysisSummary.COMPLETE) 0 else 1))
+
+    /** The marks of a person with a connection are on the server seconds after they leave. The rest of the match is still to be marked. */
+    @Test fun theStatusOfAListThatIsNotMarkedToItsEndCallsNothingFinished() {
+        var state by mutableStateOf(AnalysisSummary.COMPLETE)
+        var confirmed by mutableStateOf(false)
+        var marking by mutableStateOf<Marking?>(Marking(jobId = "j1", atMs = 40_000))
+        var marks = 0
+        show {
+            val ui = byHand(state).let { it.copy(job = it.job!!.copy(listConfirmed = confirmed)) }
+            StatusScreen(match.copy(analysis = ui.job!!.summary, marking = marking), null, ui, null, {}, {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+        }
+        listOf(AnalysisSummary.COMPLETE, AnalysisSummary.NEEDS_REVIEW).forEach {
+            state = it
+            compose.waitForIdle()
+            compose.onNodeWithText(text(R.string.status_marking)).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.analysis_marking_body, 2, text(R.string.mark_resume))).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.stage_rallies_by_hand, 2)).performScrollTo().assertIsDisplayed()
+            // Both lines count the same thing: an interval that the person took back is in it, and it is no rally.
+            listOf(text(R.string.analysis_marking_body, 2, ""), text(R.string.stage_rallies_by_hand, 2)).forEach { line -> assertTrue(line, "2 ralli aralığı" in line) }
+            listOf(R.string.analysis_complete_title, R.string.analysis_review_title, R.string.stage_review_done).forEach { wrong -> assertFalse(text(wrong), shown(text(wrong))) }
+            assertTrue("the way on is the main button in $it", top(R.string.mark_resume) < top(R.string.action_open_report))
+            assertNotEquals("a report of a part of the match is no report in $it", stageColor(R.string.stage_upload), stageColor(R.string.stage_report))
+            if (it == AnalysisSummary.COMPLETE) assertNotEquals("the review of the rest is still to come", stageColor(R.string.stage_upload), stageColor(R.string.stage_review))
+        }
+        assertTrue("the question of the rally that is there stays", top(R.string.mark_resume) < top(R.string.action_start_review))
+        compose.onNodeWithText(text(R.string.mark_resume)).performClick()
+        assertEquals(1, marks)
+
+        // The person has seen the end, or has confirmed the list. Now the match is what the server calls it.
+        state = AnalysisSummary.COMPLETE
+        marking = Marking(jobId = "j1", atMs = 60_000, finished = true)
+        compose.waitForIdle()
+        listOf(R.string.analysis_complete_title, R.string.stage_review_done).forEach { right -> compose.onNodeWithText(text(right)).performScrollTo().assertIsDisplayed() }
+        assertFalse(shown(text(R.string.status_marking)))
+        assertTrue(top(R.string.action_open_report) < top(R.string.mark_resume))
+        listOf(R.string.stage_review, R.string.stage_report).forEach { assertEquals("${text(it)} is one stage that is done", stageColor(R.string.stage_upload), stageColor(it)) }
+        // The end is seen, and a serve is still open. That is what is left of the marking, and no rest of a match.
+        marking = Marking(jobId = "j1", openServeMs = 50_000, atMs = 60_000, finished = true)
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.status_marking)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.mark_open_serve_list, "00:50")).performScrollTo().assertIsDisplayed()
+        assertFalse(shown(text(R.string.analysis_marking_body, 2, text(R.string.mark_resume))))
+        assertNotEquals("the report waits for that rally", stageColor(R.string.stage_upload), stageColor(R.string.stage_report))
+        marking = Marking(jobId = "j1", atMs = 40_000)
+        confirmed = true
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.analysis_complete_title)).performScrollTo().assertIsDisplayed()
+        // Nothing is left to go on with. A rally the person missed starts something new.
+        compose.onNodeWithText(text(R.string.mark_open)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.mark_resume)))
+    }
+
+    /** What the screen asks for has to be possible: nobody waits for an app that sends nothing, or for a button that is not there. */
+    @Test fun theStatusAsksForNothingThatCanNotHappenNow() {
+        val two = listOf(RallyMark(1_000, 9_000, "HOME"), RallyMark(11_000, 19_000, "AWAY"))
+        val no = RallyMark(21_000, 29_000, "HOME", refused = "RALLY_OVERLAP")
+        var marking by mutableStateOf(Marking(jobId = "j1", marks = two))
+        var analysis by mutableStateOf(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.CANCELLED).copy(canAddRallies = false)))
+        show { StatusScreen(match.copy(marking = marking), null, analysis, null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        fun says(line: String) = compose.onNodeWithText(line).performScrollTo().assertIsDisplayed()
+        listOf(AnalysisSummary.CANCELLED, AnalysisSummary.QUEUED, AnalysisSummary.PROCESSING).forEach {
+            analysis = AnalysisUi("m1", JobLoad.READY, job(it).copy(canAddRallies = false))
+            compose.waitForIdle()
+            says(text(R.string.mark_not_taken_list, 2))
+            assertFalse(it, shown(text(R.string.mark_waiting_list, 2)))
+        }
+        // No job at all: the video never got one, or this server has nothing that could run one. And a job that offers the marking,
+        // while the server has refused the first rally all the same.
+        val refuses = AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.FAILED).copy(canAddRallies = true), markTrouble = MarkTrouble.NOT_TAKEN)
+        listOf(AnalysisUi("m1", JobLoad.NO_JOB), AnalysisUi("m1", JobLoad.NO_ANALYZER), refuses).forEach {
+            analysis = it
+            compose.waitForIdle()
+            says(text(R.string.mark_not_taken_list, 2))
+            assertFalse("${it.jobLoad}", shown(text(R.string.mark_waiting_list, 2)))
+        }
+        analysis = refuses.copy(markTrouble = MarkTrouble.VIDEO_GONE)
+        compose.waitForIdle()
+        says(text(R.string.mark_only_here, 2))
+        // The queue tries again by itself after a lost connection, so the person waits for the app.
+        analysis = refuses.copy(markTrouble = MarkTrouble.RETRYING)
+        compose.waitForIdle()
+        says(text(R.string.mark_waiting_list, 2))
+
+        marking = Marking(jobId = "j1", marks = listOf(no), openServeMs = 40_000)
+        listOf(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.PROCESSING).copy(canAddRallies = false)), AnalysisUi("m1", JobLoad.NO_JOB), AnalysisUi("m1", JobLoad.NO_ANALYZER)).forEach {
+            analysis = it
+            compose.waitForIdle()
+            says(text(R.string.mark_refused_only, 1))
+            assertFalse("no button leads to the marking screen now", shown(text(R.string.mark_refused_list, 1)) || shown(text(R.string.mark_open_serve_list, "00:40")))
+        }
+
+        // An ordinary list. Whatever waits for the person waits on the marking screen, so the way there is on this screen.
+        analysis = AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.COMPLETE))
+        compose.waitForIdle()
+        says(text(R.string.mark_refused_list, 1))
+        says(text(R.string.mark_open_serve_list, "00:40"))
+        compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        // Each of the two is reason enough by itself.
+        listOf(Marking(jobId = "j1", marks = listOf(no)), Marking(jobId = "j1", openServeMs = 40_000)).forEach {
+            marking = it
+            compose.waitForIdle()
+            compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        }
+        marking = Marking(jobId = "j1", atMs = 40_000)
+        compose.waitForIdle()
+        assertFalse("nothing is left to do there", shown(text(R.string.mark_resume)))
+
+        // The video is gone from the server, and with it every job. The marks stay where they are.
+        marking = Marking(jobId = "j1", marks = two)
+        analysis = AnalysisUi("m1", JobLoad.VIDEO_MISSING)
+        compose.waitForIdle()
+        says(text(R.string.mark_only_here, 2))
+        assertFalse(shown(text(R.string.mark_waiting_list, 2)))
+    }
+
+    /** The phone keeps the list, the marks and the place, so a person goes on without the server. */
+    @Test fun withoutAnAnswerOfTheServerThePersonStillGetsBackToTheirMarks() {
+        val marked = match.copy(marking = Marking(jobId = "j1", marks = listOf(RallyMark(1_000, 9_000, "HOME")), atMs = 9_000))
+        var of by mutableStateOf(marked)
+        var screen by mutableStateOf(0)
+        var marks = 0
+        show {
+            when (screen) {
+                0 -> StatusScreen(of, null, AnalysisUi("m1", JobLoad.UNREACHABLE), null, {}, {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+                1 -> RalliesScreen(of, AnalysisUi("m1", JobLoad.UNREACHABLE), {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+                2 -> RalliesScreen(of, byHand(AnalysisSummary.COMPLETE).copy(ralliesLoad = RalliesLoad.UNREACHABLE), {}, {}, {}, {}, {}, {}, onMark = { marks++ })
+                else -> ReportScreen(of, ReportLoad.UNREACHABLE, null, {}, {}, {}, {}, {}, onMark = { marks++ })
+            }
+        }
+        listOf(R.string.mark_waiting_list, R.string.mark_waiting_list, R.string.mark_waiting_list, R.string.mark_waiting_report).forEachIndexed { index, line ->
+            of = marked
+            screen = index
+            compose.waitForIdle()
+            compose.onNodeWithText(text(line, 1)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.action_retry)).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.mark_resume)).performClick()
+            assertEquals("screen $index", index + 1, marks)
+            // A phone that has never read a list does not know which rallies are there already.
+            of = match.copy(marking = Marking(atMs = 9_000))
+            compose.waitForIdle()
+            assertFalse("screen $index", shown(text(R.string.mark_resume)))
+        }
+    }
+
+    /** Only a lost connection leaves the way to the marking screen open: every other reason is an answer of the server about the match. */
+    @Test fun theListLeadsToTheMarkingScreenOnlyWhileTheServerIsSilent() {
+        val marked = match.copy(marking = Marking(jobId = "j1", marks = listOf(RallyMark(1_000, 9_000, "HOME")), atMs = 9_000))
+        val answers = mapOf(
+            JobLoad.NO_JOB to R.string.mark_not_taken_list, JobLoad.NO_ANALYZER to R.string.mark_not_taken_list,
+            JobLoad.VIDEO_MISSING to R.string.mark_only_here, JobLoad.NO_ACCESS to R.string.mark_only_here_no_access,
+        )
+        var analysis by mutableStateOf(AnalysisUi("m1", JobLoad.UNREACHABLE))
+        show { RalliesScreen(marked, analysis, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        answers.forEach { (load, line) ->
+            analysis = AnalysisUi("m1", load)
+            compose.waitForIdle()
+            compose.onNodeWithText(text(line, 1)).assertIsDisplayed()
+            assertFalse("$load", shown(text(R.string.mark_resume)))
+        }
+    }
+
+    /** The one button of such a match takes the marks along, so whoever is about to press it has read that they are nowhere else. */
+    @Test fun withoutAccessEveryScreenSaysThatTheMarksAreOnlyOnThePhone() {
+        val two = Marking(jobId = "j1", marks = listOf(RallyMark(1_000, 9_000, "HOME"), RallyMark(11_000, 19_000, "AWAY")))
+        val job = job(AnalysisSummary.NEEDS_REVIEW)
+        val list = RallyList(listOf(Rally("r1", 1, 20_000, 29_000, false, Rally.VERIFIED, "HOME", SetPoint(1, 1, 0))), 2, false, 60_000, listOf(part(SetScore(1, 1, 0, false))))
+        var marking by mutableStateOf<Marking?>(two)
+        var screen by mutableStateOf(0)
+        show {
+            val of = match.copy(marking = marking)
+            when (screen) {
+                0 -> StatusScreen(of, null, AnalysisUi("m1", JobLoad.NO_ACCESS), null, {}, {}, {}, {}, {}, {}, {}, onMark = {})
+                // The server refused the removal, and nobody has read the job.
+                1 -> StatusScreen(of, null, AnalysisUi("m1", JobLoad.READY, job), RemovalFailure.NO_ACCESS, {}, {}, {}, {}, {}, {}, {}, onMark = {})
+                2 -> RalliesScreen(of, AnalysisUi("m1", JobLoad.NO_ACCESS), {}, {}, {}, {}, {}, {}, onMark = {})
+                3 -> RalliesScreen(of, AnalysisUi("m1", JobLoad.READY, job, ralliesLoad = RalliesLoad.NO_ACCESS), {}, {}, {}, {}, {}, {}, onMark = {})
+                // The list from before the refusal is still on the screen.
+                4 -> RalliesScreen(of, AnalysisUi("m1", JobLoad.READY, job, rallies = list, ralliesLoad = RalliesLoad.NO_ACCESS), {}, {}, {}, {}, {}, {}, onMark = {})
+                else -> ReportScreen(of, ReportLoad.NO_ACCESS, null, {}, {}, {}, {}, {}, onMark = {})
+            }
+        }
+        (0..5).forEach {
+            screen = it
+            marking = two
+            compose.waitForIdle()
+            compose.onNodeWithText(text(R.string.match_no_access)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.mark_only_here_no_access, 2)).performScrollTo().assertIsDisplayed()
+            listOf(R.string.mark_waiting_list, R.string.mark_not_taken_list, R.string.mark_only_here, R.string.mark_waiting_report).forEach { wrong -> assertFalse("screen $it", shown(text(wrong, 2))) }
+            assertTrue("screen $it: first the refusal, then what it means for the marks", topOf(text(R.string.match_no_access)) < topOf(text(R.string.mark_only_here_no_access, 2)))
+            // Nobody is sent to the marking screen from here.
+            marking = Marking(jobId = "j1", marks = listOf(RallyMark(21_000, 29_000, "HOME", refused = "RALLY_OVERLAP")), openServeMs = 40_000)
+            compose.waitForIdle()
+            assertFalse("screen $it", shown(text(R.string.mark_refused_list, 1)) || shown(text(R.string.mark_open_serve_list, "00:40")) || shown(text(R.string.mark_resume)))
+        }
+
+        screen = 0
+        fun remove() = compose.onNode(hasClickAction() and hasText(text(R.string.action_remove_from_phone)) and !hasAnyAncestor(isDialog())).performClick()
+        fun inTheDialog(line: String) = hasText(line, substring = true) and hasAnyAncestor(isDialog())
+        // The dialog covers the notice, so it says the same.
+        marking = two
+        compose.waitForIdle()
+        remove()
+        compose.onNode(inTheDialog(text(R.string.remove_from_phone_body))).assertIsDisplayed()
+        compose.onNode(inTheDialog(text(R.string.mark_only_here_no_access, 2))).assertIsDisplayed()
+        compose.onNode(hasClickAction() and hasText(text(R.string.action_give_up)) and hasAnyAncestor(isDialog())).performClick()
+        marking = null
+        compose.waitForIdle()
+        remove()
+        compose.onNodeWithText(text(R.string.remove_from_phone_body)).assertIsDisplayed()
+    }
+
+    /** A serve without an end is a rally the person has seen. The list and the report lack it like any other. */
+    @Test fun aServeWithoutAnEndIsMissingFromTheListAndFromTheReport() {
+        val done = RallyList(listOf(Rally("r1", 1, 1_000, 9_000, false, Rally.VERIFIED, "HOME", SetPoint(1, 1, 0))), 2, false, 60_000, listOf(part(SetScore(1, 1, 0, false))))
+        var of by mutableStateOf(match.copy(marking = Marking(jobId = "j1", openServeMs = 40_000)))
+        var onReport by mutableStateOf(false)
+        show {
+            if (onReport) ReportScreen(of, ReportLoad.READY, report("PARTIAL"), {}, {}, {}, {}, {}, onMark = {})
+            else RalliesScreen(of, byHand(AnalysisSummary.COMPLETE).copy(rallies = done, ralliesLoad = RalliesLoad.READY), {}, {}, {}, {}, {}, {}, onMark = {})
+        }
+        compose.onNodeWithText(text(R.string.mark_open_serve_list, "00:40")).assertIsDisplayed()
+        assertFalse("nobody confirms a list that lacks a rally", shown(text(R.string.action_check_score)))
+        onReport = true
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.mark_open_serve_report, "00:40")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.mark_resume)).performScrollTo().assertIsDisplayed()
+        of = match.copy(marking = Marking(jobId = "j1", atMs = 45_000))
+        onReport = false
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.action_check_score)).assertIsDisplayed()
     }
 
     /** A job that was cancelled did start, so its match says neither that nothing began nor that something broke. */

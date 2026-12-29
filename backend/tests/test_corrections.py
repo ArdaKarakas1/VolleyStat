@@ -244,7 +244,7 @@ def test_a_correction_made_on_an_older_list_is_refused(match):
     assert missing.status_code == 422
 
 
-def test_corrections_need_a_job_whose_run_ended_with_rallies(storage, make_clip):
+def test_corrections_need_a_job_that_has_a_rally_list(storage, make_clip):
     analyzer = ScriptedAnalyzer(result=proposals(SPANS))
     with serve(storage, analyzer) as client:
         video = store(client, make_clip("minute.mp4", size="320x180", seconds=60))
@@ -261,7 +261,10 @@ def test_corrections_need_a_job_whose_run_ended_with_rallies(storage, make_clip)
         analyzer.result = []
         failed = request_job(client, video["id"])["id"]
         assert run_pending(client) == 1 and job_of(client, failed)["state"] == "FAILED"
+        # A person can start the list of a failed run (test_by_hand.py). Here the video has a list already.
         refused = client.post(f"/v1/analyses/{failed}/rallies", json={"startMs": 1, "endMs": 2, "expectedListVersion": 0})
+        assert (code(refused), refused.json()["error"]["details"]) == ("JOB_NOT_CURRENT", {"jobId": queued, "state": "NEEDS_REVIEW"})
+        refused = client.post(f"/v1/analyses/{failed}/rally-list/confirm", json={"expectedListVersion": 0})
         assert (code(refused), refused.json()["error"]["details"]) == ("JOB_NOT_REVIEWABLE", {"state": "FAILED"})
 
         unknown = client.post("/v1/analyses/no-such-job/rallies", json={"startMs": 1, "endMs": 2, "expectedListVersion": 0})

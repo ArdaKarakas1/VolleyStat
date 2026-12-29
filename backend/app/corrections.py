@@ -2,6 +2,7 @@
 
 An analyzer misses rallies, joins two into one and cuts one in two. These routes let the user
 put the list right. A correction changes which intervals are rallies; it never decides a winner.
+When the run failed there is no list, and the first added rally starts one (ADR-0124).
 An answer stays with a rally as long as the rally keeps the end that the user judged in the
 evidence clip, and is asked for again when that end changes.
 
@@ -12,7 +13,8 @@ went through. What the analyzer proposed stays in rally_proposals, untouched.
 from __future__ import annotations
 
 import json
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -21,7 +23,10 @@ from . import access
 from .access import REVIEW
 from .db import new_id, utc_now
 from .errors import fail
-from .jobs import COMPLETE, NEEDS_REVIEW, clip_bounds, find_job, is_mock, job_payload, list_confirmed
+from .jobs import (
+    COMPLETE, FAILED, LIST_STATES, NEEDS_REVIEW, clip_bounds, find_job, first_rally_refusal, is_mock, job_payload,
+    list_confirmed,
+)
 from .review import CONFIRM_LIST, RALLY_WINNER, _audit, _set_answer, rally_payloads
 
 ADD = "ADD"
@@ -45,10 +50,22 @@ class SplitInput(_OnList):
 
 
 def _reviewable(db, job_id: str):
-    """The job, if its run ended with rallies. Before that there is no list to correct, and a row added early would break the run."""
+    """The job, if it has a rally list. Before its run ends there is none to correct, and a row added early would break the run."""
     job = find_job(db, job_id)
-    if job["state"] not in (NEEDS_REVIEW, COMPLETE):
+    if job["state"] not in LIST_STATES:
         fail("JOB_NOT_REVIEWABLE", "The analysis has no rally list to correct", 409, state=job["state"])
+    return job
+
+
+def _takes_a_rally(db, job_id: str, video_path: Callable[[Any], Path]):
+    """The job, if a rally can be added to it: it has a list, or its run failed and a person may start one."""
+    job = find_job(db, job_id)
+    if job["state"] != FAILED:
+        return _reviewable(db, job_id)
+    refusal = first_rally_refusal(db, job, video_path)
+    if refusal:
+        code, message, details = refusal
+        fail(code, message, 409, **details)
     return job
 
 
@@ -134,7 +151,11 @@ def _snapshot(db, *rally_ids: str | None) -> str:
 
 def _record(db, job, correction_id: str, operation: str, before: str, after: str, rally_id: str | None = None,
             created: str | None = None, removed: str | None = None, moves_list: bool = True) -> dict[str, Any]:
-    """Close a correction: the list version, the job state, the audit row and the answer to the client."""
+    """Close a correction: the list version, the job state, the audit row and the answer to the client.
+
+    The first rally of a failed run takes the job out of FAILED here, in the transaction that writes
+    the rally. The failure code stays: it is how everybody can tell that no analyzer found this list.
+    """
     still_open = db.execute(
         "SELECT COUNT(*) FROM review_cards WHERE job_id=? AND question_type=? AND status='OPEN'", (job["id"], RALLY_WINNER)
     ).fetchone()[0]
@@ -158,7 +179,7 @@ def _changed(db, job, correction_id: str | None, affected_ids: tuple[str, ...], 
             "removed": list(removed_ids), **closing}
 
 
-def router(connect, current_user) -> APIRouter:
+def router(connect, current_user, video_path: Callable[[Any], Path]) -> APIRouter:
     api = APIRouter()
 
     def allowed_on(db, caller, kind: str, object_id: str) -> None:
@@ -169,10 +190,10 @@ def router(connect, current_user) -> APIRouter:
 
     @api.post("/v1/analyses/{job_id}/rallies", status_code=201)
     def add_rally(job_id: str, payload: IntervalInput, caller=Depends(current_user)):
-        """Add a rally that the analyzer missed."""
+        """Add a rally that the analyzer missed, or the first one of a list that its failed run left empty."""
         with connect(write=True) as db:
             allowed_on(db, caller, "job", job_id)
-            job = _reviewable(db, job_id)
+            job = _takes_a_rally(db, job_id, video_path)
             _on_current_list(job, payload.expectedListVersion)
             duration_ms = _duration_ms(db, job)
             _check_interval(db, job, payload.startMs, payload.endMs, duration_ms)
