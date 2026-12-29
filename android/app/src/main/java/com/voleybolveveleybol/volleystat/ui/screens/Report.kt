@@ -428,7 +428,8 @@ fun ReportScreen(
                         // The four rows below the gap add up to the first one. What the analyzer proposed is another
                         // number once the user has merged or added rallies.
                         FactRow(stringResource(R.string.report_rallies_listed), report.ralliesTotal.toString())
-                        FactRow(stringResource(R.string.report_rallies_total), report.ralliesProposed.toString())
+                        // After an analysis that failed nobody knows what it would have proposed, so the row goes: a missing number is no 0.
+                        report.ralliesProposed?.let { FactRow(stringResource(R.string.report_rallies_total), it.toString()) }
                         FactRow(stringResource(R.string.report_rallies_user), report.ralliesUserCreated.toString())
                         Spacer(Modifier.height(4.dp))
                         FactRow(stringResource(R.string.report_rallies_verified), report.ralliesVerified.toString())
@@ -436,9 +437,11 @@ fun ReportScreen(
                         FactRow(stringResource(R.string.report_rallies_unresolved), report.ralliesUnresolved.toString())
                         FactRow(stringResource(R.string.report_rallies_rejected), report.ralliesRejected.toString())
                         Spacer(Modifier.height(4.dp))
-                        // Once the user has moved, added, split or merged, the intervals are not the analyzer's alone.
+                        // Once the user has moved, added, split or merged, the intervals are not the analyzer's alone. After an
+                        // analysis that failed none of them is, so the line names no analyzer.
                         Text(
-                            stringResource(if (report.corrections > 0) R.string.report_source_corrected else R.string.report_source, report.analyzerId, report.analyzerKind),
+                            if (report.byHand) stringResource(R.string.report_source_by_hand)
+                            else stringResource(if (report.corrections > 0) R.string.report_source_corrected else R.string.report_source, report.analyzerId, report.analyzerKind),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         // The rule the server counted this report's set score with. Without one the report names none.

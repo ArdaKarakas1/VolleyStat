@@ -18,14 +18,22 @@ data class AnalysisJob(
     val rallies: Int,
     val reviewOpen: Int,
     val reviewTotal: Int,
-    /** The rallies the analyzer proposed. No correction changes this number. */
-    val proposed: Int = rallies,
+    /** The rallies the analyzer proposed. No correction changes this number. Null after a run that failed: nobody knows what it would have found. */
+    val proposed: Int? = rallies,
     /** Moves with every correction of the rally list and every winner decision. */
     val rallyListVersion: Int = 0,
     /** The user declared the list complete, and nothing changed it since. */
     val listConfirmed: Boolean = false,
+    /** Whether the server takes a new rally for this job now. A server before 0.12 does not say it, and takes one only on a list that is there. */
+    val canAddRallies: Boolean = state == AnalysisSummary.NEEDS_REVIEW || state == AnalysisSummary.COMPLETE,
 ) {
     val summary get() = AnalysisSummary(id, state, mock, reviewOpen, reviewTotal, failureCode)
+
+    /** A person made every rally of this list, after the analysis had stopped without one (ADR-0124). */
+    val byHand get() = summary.byHand
+
+    /** Whether the app leads the person to the marking screen. The rallies of a demo are invented, so nobody adds real ones to them. */
+    val offersMarking get() = canAddRallies && !(mock && summary.hasList)
 }
 
 /**
@@ -166,9 +174,10 @@ data class MatchReport(
     val analyzerKind: String,
     val mock: Boolean,
     val verificationStatus: String,
-    val ralliesProposed: Int,
+    /** Null when the analysis failed and a person made the list: nobody knows what the analyzer would have proposed. */
+    val ralliesProposed: Int?,
     /** Every interval on the list: decided, open, unsure and "not a rally" together. */
-    val ralliesTotal: Int = ralliesProposed,
+    val ralliesTotal: Int = ralliesProposed ?: 0,
     val ralliesVerified: Int,
     val ralliesRejected: Int,
     val ralliesUnresolved: Int,
@@ -200,4 +209,9 @@ data class MatchReport(
     val coverage: List<Coverage>,
     /** The rule the server counted the set score with. Null when the answer named none the app could read. */
     val rules: MatchRules? = null,
-)
+    /** Why the analysis behind this report failed. A report beside a failure counts a list that only a person made. */
+    val failureCode: String? = null,
+) {
+    /** A person made every rally of this report's list (ADR-0124). */
+    val byHand get() = failureCode != null
+}

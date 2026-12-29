@@ -727,6 +727,62 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.stage_rallies_done, 4)).performScrollTo().assertIsDisplayed()
     }
 
+    private fun failed(code: String, canAdd: Boolean = true) = AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.FAILED, code).copy(rallies = 0, proposed = null, canAddRallies = canAdd))
+
+    /** The top of a button that stands below the form. */
+    private fun top(label: Int) = compose.onNodeWithText(text(label)).assertIsDisplayed().getUnclippedBoundsInRoot().top
+
+    @Test fun anAnalysisThatFoundNothingLeadsThePersonToTheirOwnList() {
+        var analysis by mutableStateOf(failed("NO_RALLIES_FOUND"))
+        var marks = 0
+        var retries = 0
+        show { StatusScreen(match, null, analysis, null, {}, {}, {}, { retries++ }, {}, {}, {}, onMark = { marks++ }) }
+        val mark = text(R.string.analysis_failed_mark_help, text(R.string.mark_open))
+        val retry = text(R.string.analysis_failed_retry_help, text(R.string.action_retry))
+        compose.onNodeWithText(text(R.string.analysis_failed_no_rallies)).assertIsDisplayed()
+        compose.onNodeWithText("$mark $retry").performScrollTo().assertIsDisplayed()
+        assertTrue("the same analysis of the same file is not the main way on", top(R.string.mark_open) < top(R.string.action_retry))
+        compose.onNodeWithText(text(R.string.mark_open)).performClick()
+        compose.onNodeWithText(text(R.string.action_retry)).performClick()
+        assertEquals(1 to 1, marks to retries)
+
+        // The analyzer broke off: another run can end better, so it stays the main button.
+        analysis = failed("ANALYZER_ERROR")
+        compose.waitForIdle()
+        compose.onNodeWithText("$retry $mark").performScrollTo().assertIsDisplayed()
+        assertTrue(top(R.string.action_retry) < top(R.string.mark_open))
+    }
+
+    @Test fun aServerThatTakesNoRallyGetsNoButtonForIt() {
+        show { StatusScreen(match, null, failed("VIDEO_UNREADABLE", canAdd = false), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.action_retry)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.mark_open)))
+        assertFalse("nothing explains a button that is not there", shown(text(R.string.analysis_failed_retry_help, text(R.string.action_retry))))
+    }
+
+    @Test fun aListAPersonMadeIsCalledNoProposalOfTheServer() {
+        var state by mutableStateOf(AnalysisSummary.NEEDS_REVIEW)
+        show { StatusScreen(match, null, AnalysisUi("m1", JobLoad.READY, job(state, "NO_RALLIES_FOUND").copy(proposed = null)), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.analysis_by_hand_body)).assertIsDisplayed()
+        listOf(AnalysisSummary.NEEDS_REVIEW, AnalysisSummary.COMPLETE).forEach {
+            state = it
+            compose.waitForIdle()
+            compose.onNodeWithText(text(R.string.stage_rallies_by_hand, 3)).performScrollTo().assertIsDisplayed()
+            listOf(text(R.string.analysis_failed_title), text(R.string.analysis_review_body), text(R.string.stage_rallies_done, 3), text(R.string.stage_rallies_done, 0)).forEach { wrong -> assertFalse(wrong, shown(wrong)) }
+        }
+    }
+
+    @Test fun theReportOfAListAPersonMadeNamesNoAnalyzerAndNoNumberOfIt() {
+        show {
+            ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(ralliesProposed = null, ralliesTotal = 37, ralliesUserCreated = 37, corrections = 40, failureCode = "NO_RALLIES_FOUND"), {}, {}, {}, {}, {})
+        }
+        compose.onNodeWithText(text(R.string.report_may_miss)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.report_source_by_hand)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.report_rallies_user)).performScrollTo().assertIsDisplayed()
+        assertFalse("a number nobody has is not shown", shown(text(R.string.report_rallies_total)))
+        listOf("null", text(R.string.report_source_corrected, "motion-baseline", "BASELINE"), text(R.string.analysis_failed_title)).forEach { assertFalse(it, compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty()) }
+    }
+
     @Test fun noEditorOpensFromACardWhileACorrectionIsOnItsWay() {
         val deck = ReviewDeck(listOf(card(1, null)), 0, 1)
         var correcting by mutableStateOf(true)

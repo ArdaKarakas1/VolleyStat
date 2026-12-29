@@ -108,6 +108,8 @@ fun StatusScreen(
     onOpenReport: () -> Unit,
     onBack: () -> Unit,
     onRemoveFromPhone: () -> Unit = {},
+    /** Opens the screen on which the user marks the rallies while watching. Null where the match can not open it. */
+    onMark: (() -> Unit)? = null,
 ) {
     val own = upload?.takeIf { it.matchId == match.localId }
     val check = match.check
@@ -127,6 +129,11 @@ fun StatusScreen(
     // The server answered NOT_A_MEMBER: it does not show this match to this account, and every call about it gets the same answer.
     val noAccess = own?.refusal == UploadRefusal.NoAccess || jobLoad == JobLoad.NO_ACCESS || removalFailure == RemovalFailure.NO_ACCESS
     var confirmPhoneRemoval by rememberSaveable { mutableStateOf(false) }
+    // The way out of an analysis that found nothing: the user makes the list. Where the server takes no rally there is none.
+    val markInstead = onMark?.takeIf { check != null && !noAccess && job?.state == AnalysisSummary.FAILED && job.offersMarking }
+    val markLabel = stringResource(R.string.mark_open)
+    // The analysis found nothing in this file. It runs in the same way again, so trying again is not the main button then.
+    val markFirst = job?.failureCode == "NO_RALLIES_FOUND"
 
     // ----- What the ring and the headline say -----
     val headline: String
@@ -225,7 +232,7 @@ fun StatusScreen(
         }
         job.state == AnalysisSummary.NEEDS_REVIEW -> {
             headline = stringResource(R.string.analysis_review_title)
-            detail = stringResource(R.string.analysis_review_body)
+            detail = stringResource(if (job.byHand) R.string.analysis_by_hand_body else R.string.analysis_review_body)
             fraction = if (job.reviewTotal > 0) (job.reviewTotal - job.reviewOpen) / job.reviewTotal.toFloat() else 0f
             ringIcon = R.drawable.ic_fact_check
             ringText = stringResource(R.string.review_position, job.reviewTotal - job.reviewOpen, job.reviewTotal)
@@ -280,6 +287,14 @@ fun StatusScreen(
                     SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
                 }
                 job?.state == AnalysisSummary.COMPLETE -> PrimaryButton(stringResource(R.string.action_open_report), onOpenReport, icon = R.drawable.ic_bar_chart)
+                markInstead != null && markFirst -> {
+                    PrimaryButton(markLabel, markInstead, icon = R.drawable.ic_sports_volleyball)
+                    SecondaryButton(stringResource(R.string.action_retry), onRestartAnalysis)
+                }
+                markInstead != null -> {
+                    PrimaryButton(stringResource(R.string.action_retry), onRestartAnalysis)
+                    SecondaryButton(markLabel, markInstead, icon = R.drawable.ic_sports_volleyball)
+                }
                 job?.state == AnalysisSummary.FAILED || job?.state == AnalysisSummary.CANCELLED || jobLoad == JobLoad.UNREACHABLE ||
                     (jobLoad == JobLoad.NO_JOB && check.status == VideoCheck.READY) ->
                     PrimaryButton(stringResource(if (jobLoad == JobLoad.NO_JOB) R.string.action_start_analysis else R.string.action_retry), onRestartAnalysis)
@@ -304,6 +319,13 @@ fun StatusScreen(
             Text(headline, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = if (check == null && connectionLost && !noAccess) Modifier.announced() else Modifier)
             if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             Text(match.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        // Two buttons, and each does something else with the same video. The main one is named first.
+        if (markInstead != null) {
+            val mark = stringResource(R.string.analysis_failed_mark_help, markLabel)
+            val retry = stringResource(R.string.analysis_failed_retry_help, stringResource(R.string.action_retry))
+            Notice(if (markFirst) "$mark $retry" else "$retry $mark", Tone.NEUTRAL)
         }
 
         // Without access the server's part of the upload belongs to a record this account can not see, so the screen names no bytes it holds.
@@ -387,7 +409,8 @@ fun StatusScreen(
                             jobLoad == JobLoad.NO_ANALYZER -> stringResource(R.string.analysis_none_title)
                             job?.state == AnalysisSummary.QUEUED -> stringResource(R.string.stage_queue_waiting)
                             job?.state == AnalysisSummary.PROCESSING -> stringResource(R.string.stage_rallies_running)
-                            job?.state == AnalysisSummary.NEEDS_REVIEW || job?.state == AnalysisSummary.COMPLETE -> stringResource(R.string.stage_rallies_done, job.proposed)
+                            job?.byHand == true -> stringResource(R.string.stage_rallies_by_hand, job.rallies)
+                            job?.state == AnalysisSummary.NEEDS_REVIEW || job?.state == AnalysisSummary.COMPLETE -> stringResource(R.string.stage_rallies_done, job.proposed ?: job.rallies)
                             else -> null
                         },
                         when {

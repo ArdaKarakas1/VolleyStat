@@ -68,6 +68,12 @@ data class AnalysisSummary(
     val reviewTotal: Int,
     val failureCode: String? = null,
 ) {
+    /** The job holds a rally list. */
+    val hasList get() = state == NEEDS_REVIEW || state == COMPLETE
+
+    /** A run that ends with rallies has no failure, so a failure beside a list says that a person made the whole list (ADR-0124). */
+    val byHand get() = hasList && failureCode != null
+
     companion object {
         const val QUEUED = "QUEUED"
         const val PROCESSING = "PROCESSING"

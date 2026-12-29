@@ -399,6 +399,7 @@
     <string name="stage_rallies">Ralli tespiti</string>
     <string name="stage_rallies_running">Sunucu videodaki ralli aralıklarını arıyor.</string>
     <string name="stage_rallies_done">Sunucu %1$d ralli aralığı önerdi.</string>
+    <string name="stage_rallies_by_hand">Analiz ralli önermedi. Listedeki %1$d ralli aralığını sen ekledin.</string>
     <string name="stage_review">Doğrulama</string>
     <string name="stage_review_open">%1$d ralli senin kararını bekliyor.</string>
     <string name="stage_review_done">Bütün ralliler için karar verdin.</string>
@@ -410,6 +411,8 @@
     <string name="analysis_processing_body">Bu ekranı kapatabilirsin. İş sunucuda sürer.</string>
     <string name="analysis_review_title">Doğrulama bekliyor</string>
     <string name="analysis_review_body">Sunucu ralli aralıklarını önerdi. Skoru senin kararların belirler.</string>
+    <!-- The analysis found nothing and the user made the whole list (ADR-0124). No text calls these rallies found or proposed. -->
+    <string name="analysis_by_hand_body">Listedeki rallileri sen ekledin. Skoru senin kararların belirler.</string>
     <string name="analysis_complete_title">Rapor hazır</string>
     <string name="analysis_failed_title">Analiz durdu</string>
     <string name="analysis_failed_no_rallies">Sunucu bu videoda ralli aralığı bulamadı.</string>
@@ -417,12 +420,18 @@
     <string name="analysis_failed_other">Sunucu analizi bitiremedi.</string>
     <string name="analysis_failed_timeout">Analiz sunucunun süre sınırını aştı.</string>
     <string name="analysis_failed_analyzer">Sunucudaki analiz programı hata verdi.</string>
+    <!-- What each button of a failed analysis does. %1$s is the label of the button: mark_open or mark_resume, and action_retry. -->
+    <string name="analysis_failed_mark_help">\"%1$s\" düğmesine basarsan uygulama videoyu açar. Maçı izlerken rallileri sen işaretlersin.</string>
+    <string name="analysis_failed_retry_help">\"%1$s\" düğmesine basarsan sunucu aynı videoda aynı analizi baştan çalıştırır.</string>
     <string name="analysis_cancelled_title">Analiz iptal oldu</string>
     <string name="analysis_cancelled_body">Sunucu bu analizi bitirmeden durdurdu. Analizi yeniden başlatabilirsin.</string>
     <string name="analysis_video_missing_title">Sunucu bu videoyu bulamadı</string>
     <string name="analysis_video_missing_body">Sunucu bu videoyu artık tutmuyor. Bu maçı silip videoyu yeni bir maçla yeniden yükleyebilirsin.</string>
     <string name="analysis_unreachable">Uygulama sunucudan iş durumunu alamadı.</string>
     <string name="action_start_analysis">Analizi Başlat</string>
+    <!-- The ways into the screen on which the user marks the rallies while watching (ADR-0124). -->
+    <string name="mark_open">Rallileri Kendim Ekle</string>
+    <string name="mark_resume">İşaretlemeye Devam Et</string>
     <string name="action_start_review">Doğrulamaya Başla</string>
     <string name="action_open_report">Raporu Aç</string>
     <string name="action_delete_match">Maçı sil</string>
@@ -637,6 +646,7 @@
     <string name="report_coverage_scorer">Sayıyı alan oyuncu</string>
     <string name="report_coverage_value">%1$d / %2$d</string>
     <string name="report_source">Ralli aralıkları: %1$s (%2$s). Kazananlar: senin kararların.</string>
+    <string name="report_source_by_hand">Ralli aralıklarını ve kazananları sen belirledin.</string>
     <string name="report_source_corrected">Ralli aralıkları: %1$s (%2$s) ve senin düzeltmelerin. Kazananlar: senin kararların.</string>
     <string name="report_unavailable_title">Rapor henüz yok</string>
     <string name="report_unavailable_body">Bu maç için analiz işi yok.</string>
