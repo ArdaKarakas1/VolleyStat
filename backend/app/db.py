@@ -453,13 +453,20 @@ CREATE INDEX IF NOT EXISTS join_attempts_due ON join_attempts(due_at) WHERE due_
 CREATE INDEX IF NOT EXISTS join_attempts_user ON join_attempts(user_id, state);
 CREATE INDEX IF NOT EXISTS join_attempts_closed ON join_attempts(pool_id, closed_at) WHERE closed_at IS NOT NULL;
 
--- What the copies of this database go by (backup.py). The row comes with the first deletion or the first copy.
+-- What the copies of this database go by (backup.py). Every deletion draws sixteen random hex digits, and a copy
+-- carries all of them along. So a copy without the newest one is from before a deletion, and one that has it is not,
+-- also when it was made by a later state of this storage than the one that a restore brought back.
+CREATE TABLE IF NOT EXISTS deletion_marks (
+  id INTEGER PRIMARY KEY,
+  mark TEXT NOT NULL
+);
+-- The row comes with the first copy.
 CREATE TABLE IF NOT EXISTS backup_state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  -- Eight hex digits that name this storage in the names of its copies. Drawn at the first copy
-  storage_id TEXT,
-  -- Sixteen random hex digits that every deletion draws anew. A copy with another mark is from before a deletion
-  deletion_mark TEXT NOT NULL DEFAULT '0000000000000000',
+  -- Eight hex digits that name this storage in the names of its copies
+  storage_id TEXT NOT NULL,
+  -- The time of the copy that a restore made this database from. A deletion clears it
+  restored_at TEXT,
   -- Only a copy holds the rest: when and from which storage folder it was made and by which server version
   copied_at TEXT,
   copied_from TEXT,
@@ -470,13 +477,17 @@ CREATE TABLE IF NOT EXISTS backup_state (
 CREATE TABLE IF NOT EXISTS backup_copies (
   folder TEXT NOT NULL,
   name TEXT NOT NULL,
+  -- The newest mark of this database that the copy holds
   deletion_mark TEXT NOT NULL,
+  -- 1 for a copy that can be newer than this database, because a restore brought back an older one
+  later INTEGER NOT NULL DEFAULT 0,
   -- Server clock in seconds since 1970
   copied_at REAL NOT NULL,
   size_bytes INTEGER NOT NULL,
   -- 0 for an unfinished file from before its first byte and for a copy until it has its name for good
   whole INTEGER NOT NULL DEFAULT 0,
-  -- Eight random hex digits for the disk that stood in this folder. Two disks can take turns at one path
+  -- Where the folder lay when the server first saw this disk, and eight random hex digits. Two disks can take turns at
+  -- one path
   disk TEXT NOT NULL,
   PRIMARY KEY (folder, name)
 );
@@ -505,8 +516,8 @@ DELETIONS = (
 )
 SCHEMA += "".join(
     f"CREATE TRIGGER IF NOT EXISTS backup_mark_{name} {event}\n"
-    "BEGIN INSERT INTO backup_state(id, deletion_mark) VALUES(1, lower(hex(randomblob(8))))"
-    " ON CONFLICT(id) DO UPDATE SET deletion_mark = excluded.deletion_mark; END;\n"
+    "BEGIN INSERT INTO deletion_marks(mark) VALUES(lower(hex(randomblob(8))));"
+    " UPDATE backup_state SET restored_at = NULL; END;\n"
     for name, event in DELETIONS)
 
 # Storage folders created by earlier previews lack the newer columns.

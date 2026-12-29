@@ -28,13 +28,15 @@ EXEMPT = {
     "server_clock": "one number that nobody deletes",
     "seat_pools": "goes with its team or its match",
     "open_matches": "goes with its match",
-    "backup_state": "holds the mark",
+    "backup_state": "holds no word about a person",
+    "deletion_marks": "holds the marks",
+    "server_run": "holds no word about a person",
 }
 
 
 def mark_of(storage) -> str:
-    found = rows(storage, "SELECT deletion_mark FROM backup_state WHERE id = 1")
-    return found[0]["deletion_mark"] if found else NO_DELETION
+    found = rows(storage, "SELECT mark FROM deletion_marks ORDER BY id DESC")
+    return found[0]["mark"] if found else NO_DELETION
 
 
 @pytest.fixture
@@ -60,7 +62,7 @@ def test_a_new_storage_has_no_mark_and_two_starts_make_the_same_file(tmp_path):
             made.append(list(db.iterdump()))
     assert made[0] == made[1]
     with closing(sqlite3.connect(tmp_path / "one")) as db:
-        assert db.execute("SELECT COUNT(*) FROM backup_state").fetchone() == (0,)
+        assert db.execute("SELECT (SELECT COUNT(*) FROM backup_state), (SELECT COUNT(*) FROM deletion_marks)").fetchone() == (0, 0)
 
 
 def deleted_match(client, storage, _clip):
@@ -162,7 +164,7 @@ def test_a_deletion_that_did_not_commit_leaves_the_mark(storage):
     with closing(sqlite3.connect(storage / "volleystat.sqlite3", isolation_level=None)) as db:
         db.execute("BEGIN")
         db.execute("DELETE FROM users")
-        assert db.execute("SELECT deletion_mark FROM backup_state").fetchone()[0] != NO_DELETION
+        assert db.execute("SELECT mark FROM deletion_marks").fetchone() is not None
         db.execute("ROLLBACK")
     assert mark_of(storage) == NO_DELETION
 

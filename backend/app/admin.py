@@ -170,9 +170,9 @@ REFUSALS = {
                       " kopyalar da kaybolur. Başka bir klasör seç.",
     "FOLDER_MISSING": "{folder} klasörü yok. Klasör başka bir diskteyse o diski tak. Yeni bir klasör istiyorsan önce"
                       " klasörü oluştur.",
-    "NOT_THE_FOLDER": "Sunucu {folder} klasörüne daha önce kopya yazdı ve klasör şimdi hiçbir kopya göstermiyor. Burası"
-                      " takılı olmayan bir diskin boş yeri olabilir, bu yüzden komut klasöre kopya yazmadı. Kopyalar"
-                      " kaybolduysa önce şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
+    "NOT_THE_FOLDER": "Sunucu {folder} klasörüne daha önce dosya yazdı ve klasör şimdi bu dosyaların hiçbirini göstermiyor."
+                      " Burası takılı olmayan bir diskin boş yeri olabilir, bu yüzden komut klasöre kopya yazmadı."
+                      " Dosyalar kaybolduysa önce şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
     "OTHER_DISK": "Komut {folder} klasöründe bu sunucunun kopyalarını buldu, ama kayıtlı {count} eski dosya orada yok. Bu"
                   " dosyalar o klasörün yerinde daha önce duran başka bir diskte olabilir. O diski takınca sunucu onları"
                   " siler. Disk kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
@@ -202,8 +202,9 @@ REFUSALS = {
 # Where `status` says it otherwise: it asked only, and it wrote nothing.
 SEEN = {
     "FOLDER_MISSING": "{folder} klasörü şu anda yok, diski takılı olmayabilir.",
-    "NOT_THE_FOLDER": "{folder} klasörü kayıtlı kopyaların hiçbirini göstermiyor. Sunucu bu klasöre kopya yazmaz. Doğru diski"
-                      " tak. Kopyalar kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget {quoted}",
+    "NOT_THE_FOLDER": "{folder} klasörü sunucunun oraya yazdığı dosyaların hiçbirini göstermiyor. Sunucu bu klasöre kopya"
+                      " yazmaz. Doğru diski tak. Dosyalar kaybolduysa şu komutu çalıştır: python -m app.admin backup --forget"
+                      " {quoted}",
 }
 
 
@@ -261,8 +262,9 @@ def backup_forget(db_path: Path, storage: Path, named: str) -> int:
     outdated = backup.Backups(storage, connector(db_path), VERSION).forget(folder)
     print(f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.")
     if outdated:
-        print(f"Bu kopyalardan {outdated} tanesi bir silmeden önceye ait. Sunucu onları artık aramaz. Diski bulursan"
-              " klasördeki adında volleystat geçen bütün dosyaları sil.")
+        print(f"Bu kopyalardan {outdated} tanesi bir silmeden önceye ait.")
+    # Said for current ones too: the next deletion makes old ones of them, and nobody will tell the operator then.
+    print("Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil.")
     return 0
 
 
@@ -288,9 +290,16 @@ def restore(source: Path, storage: Path) -> int:
         print(f"media klasöründe kopyanın tanımadığı {found.unknown_files} dosya var. Komut bu dosyalara dokunmadı.")
     print("Herkes yeniden giriş yapar. Kopyadan sonra şifresini değiştiren kişi eski şifresiyle girer.")
     print("Kaptanlar davetlerini yeniler. Kullanılmamış kayıt kodları artık geçmez.")
-    if found.newer is not None:
-        print(f"Aynı klasörde daha yeni bir kopya var: {found.newer}. O kopyayı istiyorsan sunucuyu başlatmadan"
-              f" {storage / backup.DATABASE} dosyasını sil ve bu komutu o kopyayla yeniden çalıştır.")
+    for newer, then in ((found.stays, "Kopya sunucunun kopya klasöründeyse sunucu ona ilk silmeye kadar dokunmaz ve ilk"
+                                      " silmeden sonra onu da siler."),
+                        (found.goes, "O kopyada bu veritabanından silinen bilgiler duruyor olabilir. Kopya sunucunun kopya"
+                                     " klasöründeyse sunucu açılınca onu siler.")):
+        if newer is not None:
+            print(f"Daha yeni tarihli bir kopya var: {newer}. O kopyayı istiyorsan sunucuyu başlatmadan"
+                  f" {storage / backup.DATABASE} dosyasını sil ve bu komutu o kopyayla yeniden çalıştır. {then}")
+    for folder in found.unseen:
+        print(f"Komut {folder} kopya klasörünü bulamadı ve oradaki kopyalara bakamadı. O klasörde daha yeni bir kopya"
+              " olabilir.")
     if found.videos == found.missing_videos and not found.unknown_files:
         # A folder with videos is the storage of a server and no place of a rehearsal. Nobody may read here that it can go.
         print(f"Bu bir denemeyse deneme sunucusuna asıl kopya klasörünü verme ve denemeden sonra {storage} klasörünü sil,"
@@ -383,7 +392,14 @@ def _backup_status(db_path: Path, storage: Path, running: bool, last: tuple[Path
     if folder is not None:
         say(copies_of_it.obstacle(folder))
     mark, known = copies_of_it.known()
-    _newest_status([copy for copy in known if copy.whole])
+    if folder is not None:
+        known = sorted(known + copies_of_it.unknown(folder), key=lambda copy: copy.name, reverse=True)
+    _newest_status([copy for copy in known if copy.whole and not copy.later])
+    later = [copy for copy in known if copy.later]
+    if later:
+        print(f"Bu veritabanından daha yeni bilgi taşıyabilen kopya: {len(later)}. En yenisi: {later[0].path}")
+        print("Sunucu bu kopyalara ilk silmeye kadar dokunmaz ve ilk silmeden sonra onları da siler. Onlardan birini istiyorsan"
+              " README dosyasındaki Yedek ve geri yükleme bölümünü izle.")
     outdated = [copy for copy in known if copy.mark != mark]
     if known:
         print(f"Silinen bilgileri hâlâ tutan kopya: {len(outdated)}")
@@ -501,6 +517,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.forget is not None:
                 return backup_forget(db_path, storage, args.forget)
             return backup_now(db_path, storage, args.to)
+        except KeyboardInterrupt:
+            # These three can take a while. What the command began is gone by now, or the next one removes it.
+            print("Sen komutu bitmeden durdurdun.", file=sys.stderr)
+            return 130
         except backup.Refused as problem:
             print(refused_line(problem), file=sys.stderr)
             if problem.code == "DAMAGED":

@@ -83,7 +83,7 @@ def test_a_new_server_goes_on_from_the_copy(storage, folder, after, make_clip):
     found = backup.restore(copy, after, VERSION)
 
     assert (found.accounts, found.matches, found.videos, found.missing_videos, found.unknown_files) == (1, 3, 2, 2, 0)
-    assert found.copied_at == rows_of(copy, "SELECT copied_at FROM backup_state")[0][0] and found.newer is None
+    assert found.copied_at == rows_of(copy, "SELECT copied_at FROM backup_state")[0][0] and found.stays is None
     # The restored database is no copy any more: its file, kept by hand later, must not carry the time of this one.
     assert rows(after, "SELECT copied_at, copied_from, server_version FROM backup_state") == [
         {"copied_at": None, "copied_from": None, "server_version": None}]
@@ -205,13 +205,33 @@ def test_a_restore_that_died_leaves_no_database_behind(storage, folder, after, b
                "backup.restore(Path(%r), Path(%r), %r)\n" % (str(copy), str(after), VERSION))
     died = subprocess.run([sys.executable, "-c", program], cwd=BACKEND, capture_output=True, text=True, timeout=60)
     assert died.returncode == 9, died
-    assert [path for path in after.iterdir() if path.name.startswith(".") and b"test.giden" in path.read_bytes()]
+    left = [path for path in after.iterdir() if path.name.startswith(".") and b"test.giden" in path.read_bytes()]
+    assert left
+    # What SQLite puts beside its file holds rows of the database as well.
+    for suffix in ("-journal", "-wal", "-shm"):
+        left[0].with_name(left[0].name + suffix).write_bytes(b"test.giden")
     if by == "restore":
         backup.restore(copy, after, VERSION)
     else:
         with serve(after, "none", start_worker=True):
             pass
     assert [path.name for path in after.iterdir() if path.name.startswith(".")] == []
+
+
+def test_a_leftover_that_can_not_be_removed_stops_no_server(storage, monkeypatch, caplog):
+    left = storage / f"{backup._UNFINISHED}0a1b2c3d.restore"
+    left.write_bytes(b"test.giden")
+    real = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self == left:
+            raise PermissionError(13, "Permission denied")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with serve(storage, "none", start_worker=True) as client:
+        assert client.get("/v1/health").status_code == 200
+    assert [text for text in caplog.messages if str(left) in text and "could not remove it" in text]
 
 
 def test_a_restored_file_holds_nothing_that_the_restore_took_out(storage, folder, after):
@@ -256,6 +276,7 @@ def test_a_copy_of_an_older_server_gets_its_new_tables(storage, folder, after):
     with closing(sqlite3.connect(storage / backup.DATABASE)) as db, db:
         for name, in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'backup_%'").fetchall():
             db.execute(f"DROP TRIGGER {name}")
+        db.execute("DROP TABLE deletion_marks")
         db.execute("DROP TABLE backup_state")
         db.execute("DROP TABLE backup_copies")
         db.execute("DROP TABLE server_run")
@@ -265,9 +286,9 @@ def test_a_copy_of_an_older_server_gets_its_new_tables(storage, folder, after):
     with serve(after, "none"):
         assert rows(after, "SELECT id, status FROM matches") == [{"id": match_id, "status": "LEGACY"}]
         # Its deletions tell the copies from now on.
-        assert rows(after, "SELECT * FROM backup_state") == []
+        assert rows(after, "SELECT * FROM backup_state") == rows(after, "SELECT * FROM deletion_marks") == []
         execute(after, "DELETE FROM matches")
-        assert rows(after, "SELECT deletion_mark FROM backup_state")[0]["deletion_mark"] != backup.NO_DELETION
+        assert len(rows(after, "SELECT mark FROM deletion_marks")) == 1
 
 
 def test_a_restored_server_goes_on_with_the_copies_in_the_folder(storage, folder, after, fake_clock):
@@ -338,7 +359,298 @@ def test_the_restore_names_a_newer_copy_beside_the_chosen_one(storage, folder, a
     first = copies.keep(folder, at_once=True).made
     fake_clock.advance(24 * 3600)
     second = copies.keep(folder, at_once=True).made
-    assert backup.restore(first.path, after, VERSION).newer == second.name
+    assert backup.restore(first.path, after, VERSION).stays == second.path
+
+
+# --- copies that are newer than the restored one ------------------------------------------------------------
+
+DAY = 24 * 3600
+
+
+class Line:
+    """One storage with a database, its clock and the folder of its copies."""
+
+    def __init__(self, storage, folder, clock):
+        self.storage, self.folder, self.clock = storage, folder, clock
+        migrate(storage / backup.DATABASE)
+        self.copies = backup.Backups(storage, connector(storage / backup.DATABASE), VERSION, clock)
+        self.server = backup.Keeper(storage, connector(storage / backup.DATABASE), folder, VERSION, clock)
+
+    def run(self, days: int) -> list[Path]:
+        """A server that looks after the folder once a day. Returns what it added."""
+        before = files(self.folder)
+        for _day in range(days):
+            self.clock.advance(DAY)
+            self.server.run_once()
+        return [path for path in files(self.folder) if path not in before]
+
+    def match(self, name: str) -> None:
+        execute(self.storage, "INSERT INTO matches(id, home_team, away_team) VALUES(?,?,'B')", name, name)
+
+    def delete(self, name: str) -> None:
+        with connector(self.storage / backup.DATABASE)(write=True) as db:
+            db.execute("DELETE FROM matches WHERE id=?", (name,))
+
+    def lose(self) -> None:
+        for path in self.storage.glob(backup.DATABASE + "*"):
+            path.unlink()
+
+    def restore(self, copy) -> backup.Restored:
+        """The database is lost, and a copy takes its place. The server starts again."""
+        self.lose()
+        found = backup.restore(copy, self.storage, VERSION)
+        self.__init__(self.storage, self.folder, self.clock)
+        return found
+
+
+def files(folder) -> list[Path]:
+    return sorted(folder.glob("volleystat-*"))
+
+
+def holding(folder, text: str) -> list[Path]:
+    return [path for path in files(folder) if text.encode() in path.read_bytes()]
+
+
+@pytest.fixture
+def line(storage, folder, fake_clock, monkeypatch):
+    monkeypatch.setattr(backup, "same_disk", lambda *_: False)
+    # The clock of the test is years off, and a copy from the future is named only when no other is there.
+    monkeypatch.setattr(backup.time, "time", fake_clock.time)
+    made = Line(storage, folder, fake_clock)
+    # A deletion before every copy, as in any database that is in use.
+    made.match("ilk")
+    made.delete("ilk")
+    return made
+
+
+@pytest.fixture
+def drawer(tmp_path):
+    made = tmp_path / "cekmece"
+    made.mkdir()
+    return made
+
+
+@pytest.mark.parametrize("before, since", [(True, True), (False, True), (True, False)])
+def test_newer_copies_stay_until_somebody_deletes_something(line, folder, drawer, monkeypatch, caplog, before, since):
+    """The operator took the wrong stick. The good copies lie in the folder of the setting, and the server that starts
+    on the old state leaves them there, also when their mark is the one of the old state."""
+    if not before:
+        execute(line.storage, "DELETE FROM deletion_marks")
+    line.match("eski")
+    line.match("giden")
+    first = line.run(1)[0]
+    wrong = shutil.copy(first, drawer)
+    if since:
+        line.delete("giden")
+    line.match("yeni")
+    newer = line.run(5)
+    first.unlink(missing_ok=True)
+    assert len(newer) == 5 == len(holding(folder, "yeni"))
+    monkeypatch.setenv(backup.SETTING, str(folder))
+
+    found = line.restore(Path(wrong))
+
+    assert (found.stays, found.goes) == (newer[-1], None)
+    caplog.clear()
+    line.clock.advance(60)
+    line.server.run_once()
+    # The restored database gets a copy of its own at once, and the log names the newest of the others.
+    own = [path for path in files(folder) if path not in newer]
+    assert len(own) == 1 and [text for text in caplog.messages if str(newer[-1]) in text and "newer than this database: 5." in text]
+    line.run(backup.KEEP_DAYS + 5)
+    assert [path for path in newer if path.exists()] == newer
+    assert len(files(folder)) == len(newer) + backup.KEEP_DAYS and own[0] not in files(folder)
+    # A start in between changes nothing of that.
+    line.__init__(line.storage, folder, line.clock)
+    line.run(1)
+    assert [path for path in newer if path.exists()] == newer
+
+    line.delete("eski")
+    line.clock.advance(60)
+    line.server.run_once()
+    assert len(files(folder)) == 1 and holding(folder, "eski") == holding(folder, "yeni") == []
+
+
+def test_a_newer_copy_can_still_be_restored_after_the_wrong_one(line, folder, drawer):
+    """The second restore. What the wrong state added since is from before a deletion of the right one."""
+    line.match("giden")
+    wrong = Path(shutil.copy(line.run(1)[0], drawer))
+    line.delete("giden")
+    line.match("yeni")
+    newer = line.run(3)
+    line.restore(wrong)
+    line.match("yanlis")
+    since = line.run(2)
+    assert len(since) == 2 == len(holding(folder, "giden"))
+
+    found = line.restore(newer[0])
+
+    # The newest file by date is one of the wrong state. The newest one of the right state is named beside it.
+    assert (found.stays, found.goes) == (newer[-1], since[-1])
+    line.clock.advance(60)
+    line.server.run_once()
+    assert holding(folder, "giden") == [] and [path for path in newer if path.exists()] == newer
+    # The clock of the wrong state went on, so no date says which of the two is newer. The marks do.
+    line.run(backup.KEEP_DAYS + 1)
+    assert [path for path in newer[1:] if path.exists()] == newer[1:] and not newer[0].exists()
+
+
+def test_the_newer_copies_stay_when_the_wrong_state_is_restored_again(line, folder, drawer):
+    """The database of the wrong state is damaged a week later, and its newest copy brings it back. Still nobody
+    deleted anything."""
+    line.match("giden")
+    wrong = Path(shutil.copy(line.run(1)[0], drawer))
+    line.delete("giden")
+    newer = line.run(2)
+    line.restore(wrong)
+    own = line.run(2)
+    found = line.restore(own[-1])
+    assert (found.stays, found.goes) == (None, None)
+    line.run(backup.KEEP_DAYS + 5)
+    assert [path for path in newer if path.exists()] == newer
+    line.delete("giden")
+    line.run(1)
+    assert len(files(folder)) == 1
+
+
+def test_older_copies_beside_a_restored_one_are_thinned_as_before(line, folder):
+    """The usual restore: the newest copy after a dead disk. Nothing in the folder is newer, so nothing waits there."""
+    line.match("eski")
+    old = line.run(backup.KEEP_DAYS)
+    found = line.restore(old[-1])
+    assert (found.stays, found.goes) == (None, None)
+    # Its own copy is not a day old, so the first pass makes none.
+    line.server.run_once()
+    assert files(folder) == old
+    line.run(backup.KEEP_DAYS)
+    assert len(files(folder)) == backup.KEEP_DAYS and not set(old) & set(files(folder))
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_file_of_the_database_itself_knows_its_time_by_its_copies(line, folder, drawer, known):
+    """A file from another backup program says nowhere when it was made. It knows the copies that were made before it."""
+    line.match("eski")
+    before = line.run(2)
+    if not known:
+        with connector(line.storage / backup.DATABASE)(write=True) as db:
+            db.execute("DELETE FROM backup_copies")
+    database.empty_write_ahead_log(line.storage / backup.DATABASE)
+    raw = Path(shutil.copy(line.storage / backup.DATABASE, drawer / "volleystat.sqlite3"))
+    newer = line.run(3)
+    found = line.restore(raw)
+    assert (found.copied_at, found.stays, found.goes) == (None, None, None)
+    line.run(backup.KEEP_DAYS + 1)
+    kept = newer if known else [*before, *newer]
+    assert [path for path in (*before, *newer) if path.exists()] == kept
+
+
+def test_a_database_that_somebody_put_back_by_hand_leaves_newer_copies_alone(line, folder, drawer):
+    """Without the command the file has its old table. A copy that knows more deletions is newer, whatever its date."""
+    line.match("giden")
+    line.run(1)
+    database.empty_write_ahead_log(line.storage / backup.DATABASE)
+    shutil.copy(line.storage / backup.DATABASE, drawer / "eski")
+    line.delete("giden")
+    newer = line.run(2)
+    line.lose()
+    shutil.copy(drawer / "eski", line.storage / backup.DATABASE)
+    line.__init__(line.storage, folder, line.clock)
+    line.run(backup.KEEP_DAYS + 3)
+    assert [path for path in newer if path.exists()] == newer
+
+
+def test_newer_copies_give_no_room_and_count_for_no_day(line, folder, drawer, monkeypatch):
+    """A full stick: the copies of the old state make room for each other, never the newer ones."""
+    line.match("eski")
+    wrong = Path(shutil.copy(line.run(1)[0], drawer))
+    newer = line.run(2)
+    line.restore(wrong)
+    line.run(3)
+    own = [path for path in files(folder) if path not in newer]
+    needed, used = line.copies._room(folder)[0], sum(path.stat().st_size for path in files(folder))
+    # One byte too few, when only the newest of the own copies and the newer ones stay.
+    size = needed + sum(path.stat().st_size for path in (*newer, own[-1])) - 1
+    monkeypatch.setattr(backup.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(
+        size, 0, size - sum(path.stat().st_size for path in files(folder))))
+    assert size > used and line.copies.obstacle(folder).code == "NO_SPACE"
+    line.run(1)
+    assert files(folder) == sorted([*newer, *own])
+    size += 1 + 100_000
+    line.clock.advance(backup.RETRY_SECONDS)
+    line.server.run_once()
+    assert [path for path in newer if path.exists()] == newer and [path.exists() for path in own] == [False] * 3 + [True]
+
+
+def test_a_newer_copy_that_nobody_can_read_is_an_old_one(line, folder, drawer):
+    """A damaged file proves nothing, and nobody could restore it."""
+    line.match("eski")
+    line.run(1)
+    line.delete("eski")
+    line.match("yeni")
+    good = Path(shutil.copy(line.run(1)[0], drawer))
+    damaged, empty = (folder / good.name.replace("-2026", f"-{year}") for year in ("2027", "2028"))
+    line.delete("yeni")
+    line.run(1)
+    damaged.write_bytes(b"x" * 5000)
+    empty.write_bytes(b"")
+    line.run(1)
+    assert not damaged.exists() and not empty.exists() and len(files(folder)) == 2
+
+
+def test_a_copy_that_can_not_be_read_now_is_no_old_one(line, folder, drawer, monkeypatch):
+    """The disk of the copies has a bad moment. Nothing goes, and the next try reads the copy."""
+    line.match("giden")
+    wrong = Path(shutil.copy(line.run(1)[0], drawer))
+    line.delete("giden")
+    newer = line.run(1)
+    line.restore(wrong)
+    real = backup._open
+
+    def bad(path, mode):
+        if path in newer:
+            error = sqlite3.OperationalError("disk I/O error")
+            error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+            raise error
+        return real(path, mode)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_open", bad)
+        patch.setenv(backup.SETTING, str(folder))
+        line.run(1)
+        # And a restore beside it says the worse of the two.
+        found = backup.restore(wrong, folder.with_name("ikinci"), VERSION)
+        assert (found.stays, found.goes) == (None, newer[0])
+    assert files(folder) == newer
+    line.run(1)
+    assert newer[0].exists() and len(files(folder)) == 2
+
+
+def test_a_restore_looks_into_the_folders_of_the_servers(line, folder, drawer, tmp_path, after, monkeypatch):
+    """The setting of this terminal names one, and the copy knows the one of the server it was made by."""
+    line.match("eski")
+    with connector(line.storage / backup.DATABASE)(write=True) as db:
+        db.execute("INSERT INTO server_run(id, backup_folder, disk_floor) VALUES(1, ?, 1)", (str(folder),))
+    wrong = Path(shutil.copy(line.run(1)[0], drawer))
+    newer = line.run(1)[0]
+    found = backup.restore(wrong, after, VERSION)
+    assert (found.stays, found.unseen) == (newer, ())
+    # The restored storage never had a server.
+    assert rows(after, "SELECT * FROM server_run") == []
+
+    other = tmp_path / "ayar"
+    other.mkdir()
+    line.clock.advance(DAY)
+    newest = line.copies.keep(other, at_once=True).made.path
+    monkeypatch.setenv(backup.SETTING, str(other))
+    assert backup.restore(wrong, tmp_path / "ikinci", VERSION).stays == newest
+    # Both disks are away: the copies there may be newer, and nobody can look.
+    for place in (folder, other):
+        place.rename(place.with_name(place.name + "-yok"))
+    found = backup.restore(wrong, tmp_path / "ucuncu", VERSION)
+    assert found.stays is None and found.unseen == (other, folder)
+    # A setting that is wrong does not stop a restore. The start of the server says it.
+    monkeypatch.setenv(backup.SETTING, "kopyalar")
+    assert backup.restore(wrong, tmp_path / "dorduncu", VERSION).unseen == (folder,)
 
 
 # --- what is refused ----------------------------------------------------------------------------------------
