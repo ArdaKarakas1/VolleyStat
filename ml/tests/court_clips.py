@@ -164,6 +164,22 @@ def moved(pictures, right, down):
     return result
 
 
+def zoomed_and_turned(pictures, zoom, turn=0.0):
+    """Every picture made larger by its own share `zoom` around the middle and turned by its
+    own angle `turn` in radians."""
+    height, width = pictures.shape[1:]
+    down, across = np.mgrid[:height, :width] - np.array([height / 2, width / 2])[:, None, None]
+    result = np.empty_like(pictures)
+    for number, (picture, larger, angle) in enumerate(zip(pictures.astype(np.float32), *np.broadcast_arrays(zoom, turn))):
+        x = np.clip((across * np.cos(angle) + down * np.sin(angle)) / (1 + larger) + width / 2, 0, width - 1.001)
+        y = np.clip((down * np.cos(angle) - across * np.sin(angle)) / (1 + larger) + height / 2, 0, height - 1.001)
+        left, top = x.astype(int), y.astype(int)
+        upper = picture[top, left] * (1 - x + left) + picture[top, left + 1] * (x - left)
+        lower = picture[top + 1, left] * (1 - x + left) + picture[top + 1, left + 1] * (x - left)
+        result[number] = np.round(upper * (1 - y + top) + lower * (y - top))
+    return result
+
+
 def swaying(pictures, fps, pixels=1.5):
     second = np.arange(len(pictures)) / fps
     return moved(pictures, pixels * np.sin(2 * np.pi * 0.4 * second), 0.6 * pixels * np.sin(2 * np.pi * 0.31 * second))
@@ -186,6 +202,12 @@ def panning(pictures, fps, pixels=40):
     """The camera follows the ball from side to side."""
     second = np.arange(len(pictures)) / fps
     return moved(pictures, pixels * np.sin(2 * np.pi * second / 6), np.zeros(len(pictures)))
+
+
+def zooming(pictures, fps, share=0.15):
+    """Somebody zooms in and out again every six seconds."""
+    second = np.arange(len(pictures)) / fps
+    return zoomed_and_turned(pictures, share * (1 - np.cos(2 * np.pi * second / 6)))
 
 
 def cut(pictures, fps, every_s=5):
