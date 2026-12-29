@@ -292,9 +292,9 @@ class MarkQueueTest {
         await("the refusal") { vm.analysis.value.markTrouble == MarkTrouble.NOT_TAKEN && !vm.analysis.value.sendingMarks }
         repeat(5) { pass(120); settle() }
         assertEquals(1, server.versions.size)
+        // No screen follows the job here. The queue looks for itself while the analysis runs.
         server.state = "FAILED"
-        vm.watchAnalysis("A", startIfMissing = false)
-        await("the rally") { vm.marking.marks.isEmpty() }
+        await("the rally") { pass(1); vm.marking.marks.isEmpty() }
         assertNull(vm.analysis.value.markTrouble)
         assertEquals(1, rallies.size)
     }
@@ -414,6 +414,250 @@ class MarkQueueTest {
         assertEquals(1, server.versions.size + server.requests.count { it.startsWith("POST") })
         assertEquals(1, vm.marking.waiting)
         assertFalse(vm.analysis.value.correcting || vm.analysis.value.sendingMarks)
+    }
+
+    /** Whichever request of a mark hears it first: the lists show the refusal, and nothing about the mark is lost. */
+    @Test fun everyRequestOfTheMarksTellsThatTheServerNoLongerShowsTheMatch() {
+        listOf("GET /analyses/j1/rallies", "GET /analyses/j1/review-cards", "POST /review-cards/card-r1/decisions").forEach { hidden ->
+            MarkServer().use { fresh ->
+                TestAccounts.seed(context, StoredState(matches = listOf(match())))
+                val vm = AppViewModel(context).also { it.baseUrlOverride = fresh.url }
+                vm.watchAnalysis("A", startIfMissing = false)
+                await("the job") { vm.analysis.value.job != null }
+                vm.openMarking("A")
+                // The read of the list speaks only for a mark whose own answer was lost.
+                val asked = hidden == "GET /analyses/j1/rallies"
+                fresh.offline = { asked && it.startsWith("POST") }
+                fresh.refuse = { if (it == hidden) Triple(403, "NOT_A_MEMBER", JSONObject()) else null }
+                vm.marksMayGo("A")
+                vm.rally(10_000, 22_000, HOME)
+                vm.mark("A") { it.released() }
+                vm.sendMarks("A")
+                await("the refusal of $hidden") { pass(1); vm.state.value.matches.single().noAccess }
+                val requests = fresh.requests.size
+                repeat(3) { pass(120); settle() }
+                assertEquals("$hidden: ${fresh.requests}", requests, fresh.requests.size)
+                assertEquals(hidden, HOME, vm.marking.marks.single().winner)
+                assertNull(hidden, vm.marking.marks.single().refused)
+                assertFalse(vm.analysis.value.correcting || vm.analysis.value.sendingMarks)
+            }
+        }
+    }
+
+    /** An end of the session is no word about a mark. The marks wait in the account's folder for its next login. */
+    @Test fun anEndedSessionCostsNoMarkAndNoWinner() {
+        listOf("POST /analyses/j1/rallies", "POST /review-cards/card-r1/decisions").forEach { refused ->
+            listOf("AUTH_REQUIRED", "LOGIN_FAILED").forEach { code ->
+                MarkServer().use { fresh ->
+                    TestAccounts.seed(context, StoredState(matches = listOf(match())))
+                    val vm = AppViewModel(context).also { it.baseUrlOverride = fresh.url }
+                    vm.watchAnalysis("A", startIfMissing = false)
+                    await("the job") { vm.analysis.value.job != null }
+                    vm.openMarking("A")
+                    fresh.refuse = { if (it == refused) Triple(401, code, JSONObject()) else null }
+                    vm.marksMayGo("A")
+                    vm.rally(10_000, 22_000, HOME)
+                    vm.mark("A") { it.released() }
+                    vm.sendMarks("A")
+                    await("the answer to $refused") { refused in fresh.requests }
+                    settle()
+                    val kept = TestAccounts.space(context).store.load().matches.single()
+                    assertEquals("$refused $code", HOME, kept.marking!!.marks.single().winner)
+                    assertNull("$refused $code", kept.marking!!.marks.single().refused)
+                    assertFalse("the match is still the account's", kept.noAccess)
+                }
+            }
+        }
+    }
+
+    @Test fun aVideoTheServerNoLongerHasEndsTheTriesAndSaysSo() {
+        // The answer to the mark itself, and to the read that looks for a mark whose answer was lost.
+        listOf(false, true).forEach { asked ->
+            MarkServer().use { fresh ->
+                TestAccounts.seed(context, StoredState(matches = listOf(match())))
+                val vm = AppViewModel(context).also { it.baseUrlOverride = fresh.url }
+                vm.watchAnalysis("A", startIfMissing = false)
+                await("the job") { vm.analysis.value.job != null }
+                vm.openMarking("A")
+                vm.marksMayGo("A")
+                fresh.offline = { asked }
+                fresh.refuse = fresh::gone
+                vm.rally(10_000, 22_000, HOME)
+                vm.mark("A") { it.released() }
+                vm.sendMarks("A")
+                if (asked) {
+                    await("the lost request") { vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
+                    fresh.offline = { false }
+                }
+                await("the word of the server, asked=$asked") { pass(1); vm.analysis.value.markTrouble == MarkTrouble.VIDEO_GONE }
+                assertEquals(JobLoad.VIDEO_MISSING, vm.analysis.value.jobLoad)
+                assertNull("a job without its video is none", vm.analysis.value.job)
+                val requests = fresh.requests.size
+                repeat(4) { pass(120); settle() }
+                assertEquals("asking again gets the same answer: ${fresh.requests}", requests, fresh.requests.size)
+                assertEquals(1, vm.marking.waiting)
+                assertFalse(vm.analysis.value.correcting || vm.analysis.value.sendingMarks)
+
+                // The operator puts the video back, and the person opens the status screen.
+                fresh.refuse = { null }
+                vm.watchAnalysis("A", startIfMissing = false)
+                await("the rally") { vm.marking.marks.isEmpty() }
+                assertNull(vm.analysis.value.markTrouble)
+            }
+        }
+    }
+
+    /** The job answers and its video does not: the mark waits, and nobody made a mistake with it. */
+    @Test fun aVideoWithoutItsFileTakesNoMarkAndRefusesNone() {
+        val vm = app().open()
+        server.refuse = { if (it == "POST /analyses/j1/rallies") Triple(409, "VIDEO_FILE_MISSING", JSONObject()) else null }
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the refusal") { vm.analysis.value.markTrouble == MarkTrouble.NOT_TAKEN && !vm.analysis.value.sendingMarks }
+        assertEquals(1, vm.marking.waiting)
+        assertTrue(vm.marking.refused.isEmpty())
+        repeat(3) { pass(120); settle() }
+        assertEquals("the rally is not asked for again", 1, server.requests.count { it.startsWith("POST") })
+    }
+
+    @Test fun aBusyServerAndAPageOfAnotherServerAreNoWordAboutTheMark() {
+        val answers = listOf<(MarkServer, String) -> Unit>(
+            { server, request -> var once = 1; server.refuse = { if (it == request && once-- > 0) Triple(429, "RATE_LIMITED", JSONObject()) else null } },
+            { server, request -> var once = 1; server.refuse = { if (it == request && once-- > 0) Triple(408, "REQUEST_TIMEOUT", JSONObject()) else null } },
+            { server, request -> var once = 1; server.page = { if (it == request && once-- > 0) 403 else null } },
+        )
+        listOf("POST /analyses/j1/rallies", "POST /review-cards/card-r1/decisions").forEach { request ->
+            answers.forEachIndexed { index, answer ->
+                MarkServer().use { fresh ->
+                    TestAccounts.seed(context, StoredState(matches = listOf(match())))
+                    val vm = AppViewModel(context).also { it.baseUrlOverride = fresh.url }
+                    vm.watchAnalysis("A", startIfMissing = false)
+                    await("the job") { vm.analysis.value.job != null }
+                    vm.openMarking("A")
+                    vm.marksMayGo("A")
+                    answer(fresh, request)
+                    vm.rally(10_000, 22_000, HOME)
+                    vm.mark("A") { it.released() }
+                    vm.sendMarks("A")
+                    await("the mark after answer $index to $request") { pass(1); vm.marking.marks.isEmpty() }
+                    assertEquals("answer $index to $request", listOf(Triple(10_000L, 22_000L, HOME)), fresh.listed.map { Triple(it.start, it.end, it.winner) })
+                }
+            }
+        }
+    }
+
+    /** ADR-0114: a rally whose end moved asks for its winner again. The answer that still waits here was given for the old end. */
+    @Test fun aWinnerThatWaitsIsNotGivenToARallyWhoseEndThePersonHasChanged() {
+        val vm = app().open()
+        var lost = true
+        server.offline = { lost && it.endsWith("/decisions") }
+        vm.rally(10_000, 22_000, HOME)
+        vm.rally(40_000, 55_000, AWAY)
+        vm.leave()
+        await("the interval without its winner") { vm.marking.marks.first().rallyId != null && vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
+        // The range editor: the queue rests, and the person moves the end.
+        vm.marksRest("A")
+        settle()
+        assertFalse(vm.analysis.value.correcting)
+        vm.loadRallies("A")
+        await("the list") { vm.analysis.value.currentRallies != null }
+        vm.moveRally("r1", 10_000, 31_000, "editor")
+        await("the correction") { vm.analysis.value.correctedOn == "editor" }
+        lost = false
+        vm.marksMayGo("A")
+        await("the other mark") { vm.marking.marks.isEmpty() }
+        assertEquals("the review asks who won the first one", listOf(Triple(10_000L, 31_000L, null), Triple(40_000L, 55_000L, AWAY)), rallies)
+    }
+
+    /** A rally whose start alone moved is still the one the person saw end. */
+    @Test fun aWinnerThatWaitsStaysWithARallyWhoseStartThePersonHasChanged() {
+        val vm = app().open()
+        var lost = true
+        server.offline = { lost && it.endsWith("/decisions") }
+        vm.rally(10_000, 22_000, HOME)
+        vm.leave()
+        await("the interval without its winner") { vm.marking.marks.first().rallyId != null && vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
+        vm.marksRest("A")
+        settle()
+        assertFalse(vm.analysis.value.correcting)
+        vm.loadRallies("A")
+        await("the list") { vm.analysis.value.currentRallies != null }
+        vm.moveRally("r1", 9_000, 22_000, "editor")
+        await("the correction") { vm.analysis.value.correctedOn == "editor" }
+        lost = false
+        vm.marksMayGo("A")
+        await("the winner") { vm.marking.marks.isEmpty() }
+        assertEquals(listOf(Triple(9_000L, 22_000L, HOME)), rallies)
+    }
+
+    /** The next login must not send what is left of a queue that belongs to another account. */
+    @Test fun aLogoutEndsTheQueueWhereItStands() {
+        val vm = app().open()
+        val reached = CountDownLatch(1)
+        val hold = CountDownLatch(1)
+        server.before = { if (it == "POST /analyses/j1/rallies") { reached.countDown(); hold.await(10, TimeUnit.SECONDS) } }
+        vm.rally(10_000, 22_000, HOME)
+        vm.leave()
+        await("the request") { reached.count == 0L }
+        vm.logout(evenWithoutAnswer = true)
+        await("the logout") { vm.state.value.matches.isEmpty() }
+        hold.countDown()
+        await("the mark on the server") { server.listed.size == 1 }
+        settle()
+        assertEquals("nothing went out after it: ${server.requests}", "POST /analyses/j1/rallies", server.requests.last { it.contains("j1") })
+        assertTrue("the next login finds it", TestAccounts.space(context).store.load().matches.single().marking!!.marks.single().asked)
+    }
+
+    /** One queue at a time: the one of a match that is no longer open does not go on beside the one of the match that is. */
+    @Test fun theQueueOfAnotherMatchTakesThePlaceOfTheOneThatRuns() {
+        val other = match("B").copy(check = VideoCheck("video-2", VideoCheck.READY, null, null, null, null, 600_000, null, emptyList()))
+        val vm = app(StoredState(matches = listOf(match(), other))).also { it.watchAnalysis("A", startIfMissing = false) }
+        await("the job") { vm.analysis.value.job != null }
+        vm.openMarking("A")
+        vm.marksMayGo("A")
+        val reached = CountDownLatch(1)
+        val hold = CountDownLatch(1)
+        server.before = { if (it == "POST /analyses/j1/rallies") { reached.countDown(); hold.await(10, TimeUnit.SECONDS) } }
+        fun marking() = vm.state.value.matches.first { it.localId == "A" }.marking!!
+        vm.rally(10_000, 22_000, HOME)
+        vm.mark("A") { it.released() }
+        vm.sendMarks("A")
+        await("the request") { reached.count == 0L }
+        vm.watchAnalysis("B", startIfMissing = false)
+        vm.marksMayGo("B")
+        hold.countDown()
+        await("the mark on the server") { server.listed.size == 1 }
+        settle()
+        assertEquals("${server.requests}", 0, server.requests.count { it == "GET /analyses/j1/rallies" })
+
+        // Back on the first match its queue finds the rally and asks for no second one.
+        vm.marksRest("B")
+        vm.marksRest("A")
+        vm.watchAnalysis("A", startIfMissing = false)
+        vm.marksMayGo("A")
+        await("the winner") { marking().marks.isEmpty() }
+        assertEquals(listOf(Triple(10_000L, 22_000L, HOME)), rallies)
+    }
+
+    /** The place of a rally is taken from the moment the server has it, whether the list with it came or not. */
+    @Test fun aRallyWhoseListDidNotComeStillTakesItsPlace() {
+        val vm = app().open()
+        server.offline = { it == "GET /analyses/j1/rallies" }
+        vm.rally(10_000, 22_000, null)
+        vm.leave()
+        await("the rally") { vm.marking.marks.isEmpty() }
+        assertEquals(listOf(Span(10_000, 22_000)), vm.marking.listed)
+        assertNull("no second mark on top of it", vm.mark("A") { it.serve(15_000) })
+    }
+
+    /** A phone that rebuilt the screen never told the app that the person left it. */
+    @Test fun theScreenThatOpensAgainLetsTheLastMarkGo() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, HOME)
+        settle()
+        assertEquals(0, vm.marking.waiting)
+        vm.openMarking("A")
+        assertEquals(1, vm.marking.waiting)
     }
 
     @Test fun aTapThatTheRulesRefuseWritesNothing() {

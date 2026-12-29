@@ -45,6 +45,8 @@ class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
     @Volatile var loseAnswer: (String) -> Boolean = { false }
     /** A refusal the server gives for this request: status, code and details. */
     @Volatile var refuse: (String) -> Triple<Int, String, JSONObject>? = { null }
+    /** The status of a page that something between the phone and the server answers with, in place of the API's envelope. */
+    @Volatile var page: (String) -> Int? = { null }
     /** A request waits here, as on a slow line. */
     @Volatile var before: (String) -> Unit = {}
 
@@ -58,6 +60,7 @@ class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
                     if (request.getHeader("X-VolleyStat-App") == null) unnamed += key
                     if (key.endsWith("/decisions")) keys += JSONObject(request.body.clone().readUtf8()).getString("idempotencyKey")
                     if (offline(key)) return@synchronized dropped()
+                    page(key)?.let { return@synchronized MockResponse().setResponseCode(it).setHeader("Content-Type", "text/html").setBody("<html></html>") }
                     val answer = refuse(key)?.let { (status, code, details) -> error(status, code, details) } ?: route(key, request)
                     if (loseAnswer(key)) dropped() else answer
                 }
@@ -124,6 +127,9 @@ class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
             .put("unattributed", JSONObject().put("home", home).put("away", away))
             .put("coverage", JSONArray(listOf(JSONObject().put("metricId", "RALLY_WINNER").put("eligibleN", listed.size).put("observedN", home + away).put("verifiedN", home + away).put("status", "PARTIAL"))))
     }
+
+    /** What the server answers once the video of the match, and every job of it, is gone. */
+    fun gone(key: String) = if (key.startsWith("GET /videos/")) Triple(404, "VIDEO_NOT_FOUND", JSONObject()) else Triple(404, "ANALYSIS_NOT_FOUND", JSONObject())
 
     /** What every change of the list does: a new version, no confirmation any more, and the state that follows from the open cards. */
     private fun moved() {

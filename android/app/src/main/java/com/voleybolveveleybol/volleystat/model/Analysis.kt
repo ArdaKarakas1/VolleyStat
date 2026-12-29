@@ -29,6 +29,9 @@ data class AnalysisJob(
 ) {
     val summary get() = AnalysisSummary(id, state, mock, reviewOpen, reviewTotal, failureCode)
 
+    /** The server still works on it, and its state changes without anybody's doing. */
+    val running get() = state == AnalysisSummary.QUEUED || state == AnalysisSummary.PROCESSING
+
     /** A person made every rally of this list, after the analysis had stopped without one (ADR-0124). */
     val byHand get() = summary.byHand
 

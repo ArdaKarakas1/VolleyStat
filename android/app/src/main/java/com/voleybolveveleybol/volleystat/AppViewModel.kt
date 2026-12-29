@@ -519,9 +519,9 @@ enum class CorrectionProblem { STALE, OVERLAP, OUTSIDE, NOT_READY, DEMO, UNREACH
 
 /**
  * Why the marks of the marking screen wait on the phone. RETRYING: no answer came, and the app tries again on its own. NOT_TAKEN:
- * the server takes no rally for this match now.
+ * the server takes no rally for this match now. VIDEO_GONE: the server no longer has the video, and asking again gets the same answer.
  */
-enum class MarkTrouble { RETRYING, NOT_TAKEN }
+enum class MarkTrouble { RETRYING, NOT_TAKEN, VIDEO_GONE }
 
 /** Analysis, review and report state of the one match that is open on screen. */
 data class AnalysisUi(
@@ -1290,31 +1290,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val job = outcome.getOrNull()
                 val error = outcome.exceptionOrNull()
-                // An answer the server would repeat ends the watch. Only a lost connection is tried again.
-                val refusal = when ((error as? ApiException)?.code) {
-                    "MODEL_NOT_CONFIGURED" -> JobLoad.NO_ANALYZER
-                    "VIDEO_NOT_FOUND", "VIDEO_NOT_READY", "VIDEO_FILE_MISSING" -> JobLoad.VIDEO_MISSING
-                    "NOT_A_MEMBER" -> JobLoad.NO_ACCESS
-                    else -> null
-                }
                 when {
-                    refusal != null -> {
-                        // The job is gone, and with it what belonged to it: a list without a job can not be corrected.
-                        _analysis.update { if (it.matchId == matchId) it.withJob(null).copy(jobLoad = refusal) else it }
-                        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
-                        return@launch
-                    }
+                    // An answer the server would repeat ends the watch. Only a lost connection is tried again.
+                    jobRefused(matchId, error) != null -> return@launch
                     error != null -> _analysis.update { if (it.matchId == matchId) it.copy(jobLoad = JobLoad.UNREACHABLE) else it }
                     else -> {
                         restartKey = null
                         publish(matchId, job)
                     }
                 }
-                val working = job?.state == AnalysisSummary.QUEUED || job?.state == AnalysisSummary.PROCESSING
-                if (error == null && !working) return@launch
+                if (error == null && job?.running != true) return@launch
                 delay(if (error != null) 5_000 else 2_000)
             }
         }
+    }
+
+    /** Takes down an answer to the read of the job that the server would repeat, and names it. Null when the next read can bring another one. */
+    private fun jobRefused(matchId: String, error: Throwable?): JobLoad? {
+        val refusal = when ((error as? ApiException)?.code) {
+            "MODEL_NOT_CONFIGURED" -> JobLoad.NO_ANALYZER
+            "VIDEO_NOT_FOUND", "VIDEO_NOT_READY", "VIDEO_FILE_MISSING" -> JobLoad.VIDEO_MISSING
+            "NOT_A_MEMBER" -> JobLoad.NO_ACCESS
+            else -> return null
+        }
+        // The job is gone, and with it what belonged to it: a list without a job can not be corrected.
+        _analysis.update { if (it.matchId == matchId) it.withJob(null).copy(jobLoad = refusal) else it }
+        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
+        return refusal
     }
 
     fun stopWatchingAnalysis() {
@@ -1797,7 +1799,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** What became of the mark the queue was at. AGAIN: the app knows more now, so the same mark can go at once. */
-    private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, NO_ACCESS }
+    private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, VIDEO_GONE, NO_ACCESS, SIGNED_OUT }
 
     private suspend fun runMarks(matchId: String) {
         fun here() = _analysis.value.matchId == matchId && matchId in markScreens
@@ -1839,11 +1841,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val wait = markWaitsMs[minOf(failures++, markWaitsMs.lastIndex)]
                         withTimeoutOrNull(wait) { if (end == MarkEnd.NO_JOB) jobChanged(matchId, null) else markWake.receive() }
                     }
-                    MarkEnd.NOT_TAKEN -> {
-                        say { it.copy(sendingMarks = false, markTrouble = MarkTrouble.NOT_TAKEN) }
-                        jobChanged(matchId, _analysis.value.job)
+                    MarkEnd.NOT_TAKEN, MarkEnd.VIDEO_GONE -> {
+                        say { it.copy(sendingMarks = false, markTrouble = if (end == MarkEnd.VIDEO_GONE) MarkTrouble.VIDEO_GONE else MarkTrouble.NOT_TAKEN) }
+                        val job = _analysis.value.job
+                        if (job?.running != true) {
+                            jobChanged(matchId, job)
+                        } else if (withTimeoutOrNull(markWaitsMs.first()) { jobChanged(matchId, job) } == null) {
+                            // A run ends without a tap, and no screen but the status follows it. The queue looks for itself.
+                            readJob(matchId)
+                        }
                     }
-                    MarkEnd.NO_ACCESS -> return
+                    MarkEnd.NO_ACCESS -> {
+                        markAccess(matchId, noAccess = true)
+                        say { it.copy(markTrouble = MarkTrouble.NOT_TAKEN) }
+                        return
+                    }
+                    // The app is on its way to the login. The marks lie in the folder of the account.
+                    MarkEnd.SIGNED_OUT -> return
                 }
             }
         } finally {
@@ -1864,6 +1878,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun sendMark(matchId: String): MarkEnd {
         val job = _analysis.value.job ?: run {
             if (_analysis.value.jobLoad == JobLoad.NO_ACCESS) return MarkEnd.NO_ACCESS
+            if (_analysis.value.jobLoad == JobLoad.VIDEO_MISSING) return MarkEnd.VIDEO_GONE
             // The report reads no job by itself.
             if (watchJob?.isActive != true) watchAnalysis(matchId, startIfMissing = false)
             return MarkEnd.NO_JOB
@@ -1873,13 +1888,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Written down before the request leaves: from here on the server may have the rally, whatever becomes of the app.
         mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(asked = true) } }
         _analysis.update { if (it.matchId == matchId) it.copy(correcting = true) else it }
-        val rallyId = mark.rallyId?.takeIf { mark.jobId == job.id } ?: when (val placed = placeMark(matchId, job, mark)) {
+        val waited = mark.rallyId?.takeIf { mark.jobId == job.id }
+        val rallyId = waited ?: when (val placed = placeMark(matchId, job, mark)) {
             is Placed.At -> placed.rallyId
             is Placed.Not -> return placed.end
         }
         // Without a winner the interval is all there is to send: the review asks for the rest.
         if (mark.winner == null) return MarkEnd.THROUGH.also { mark(matchId) { marking -> marking.changeMark(mark.startMs) { null } } }
-        return nameWinner(matchId, job.id, rallyId, mark, mark.winner)
+        return nameWinner(matchId, job.id, rallyId, mark, mark.winner, waited != null)
     }
 
     private sealed interface Placed {
@@ -1893,7 +1909,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (mark.asked) {
             // A request for it has left the phone before, and nobody knows what came of it. The list does.
             val read = readList(matchId, job.id)
-            val list = read.getOrElse { return Placed.Not(if ((it as? ApiException)?.code == "NOT_A_MEMBER") MarkEnd.NO_ACCESS else MarkEnd.NO_ANSWER) }
+            val list = read.getOrElse { return Placed.Not(endOf(matchId, it) ?: MarkEnd.NO_ANSWER) }
             found(list)?.let { rallyId ->
                 rememberRally(matchId, job.id, mark, rallyId, list, answer = null)
                 // The job on the phone is the one from before the lost answer.
@@ -1912,35 +1928,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return Placed.At(rallyId)
         }
         sent.list?.let { takeList(matchId, job.id, it) }
-        val refusal = sent.answer.exceptionOrNull() as? ApiException
+        val error = sent.answer.exceptionOrNull() ?: return Placed.Not(MarkEnd.NO_ANSWER)
         return Placed.Not(
             when {
-                refusal == null || !refusal.isFinal -> MarkEnd.NO_ANSWER
                 sent.stale -> if (sent.list == null) MarkEnd.NO_ANSWER else MarkEnd.AGAIN
-                refusal.code == "NOT_A_MEMBER" || refusal.status == 401 -> MarkEnd.NO_ACCESS.also { if (refusal.status != 401) markAccess(matchId, noAccess = true) }
-                // The video has another job, or the server no longer knows this one. The mark belongs to the video and goes to the newest.
-                refusal.code == "JOB_NOT_CURRENT" || refusal.status == 404 -> if (readJob(matchId)) MarkEnd.AGAIN else MarkEnd.NO_ANSWER
-                refusal.code == "JOB_NOT_REVIEWABLE" || refusal.code == "VIDEO_FILE_MISSING" -> MarkEnd.NOT_TAKEN.also { readJob(matchId) }
-                else -> {
-                    mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(refused = refusal.code) } }
-                    MarkEnd.REFUSED
+                sent.refusal == "JOB_NOT_REVIEWABLE" || sent.refusal == "VIDEO_FILE_MISSING" -> readJob(matchId) ?: MarkEnd.NOT_TAKEN
+                else -> endOf(matchId, error) ?: MarkEnd.REFUSED.also {
+                    mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(refused = sent.refusal) } }
                 }
             }
         )
     }
 
+    /** What the failure of any request of the queue says about the whole match. Null when the server refused this one mark. */
+    private suspend fun endOf(matchId: String, error: Throwable): MarkEnd? {
+        val refusal = (error as? ApiException)?.takeIf { it.isFinal } ?: return MarkEnd.NO_ANSWER
+        return when {
+            refusal.code == "NOT_A_MEMBER" -> MarkEnd.NO_ACCESS
+            refusal.status == 401 -> MarkEnd.SIGNED_OUT
+            // The video has another job, or the server no longer knows this one. The mark belongs to the video and goes to the newest.
+            refusal.code == "JOB_NOT_CURRENT" || (refusal.status == 404 && refusal.code != "CARD_NOT_FOUND") -> readJob(matchId) ?: MarkEnd.AGAIN
+            else -> null
+        }
+    }
+
     /** The server's own word on a request. A busy server, a broken one and whatever else stands before it can answer otherwise in a moment. */
     private val ApiException.isFinal get() = status in 400..499 && status != 408 && status != 429 && !withoutEnvelope
 
-    /** Answers the winner question of the rally the server made of [mark]. */
-    private suspend fun nameWinner(matchId: String, jobId: String, rallyId: String, mark: RallyMark, winner: String): MarkEnd {
+    /** Answers the winner question of the rally the server made of [mark]. [waited]: an earlier try made the rally, so a person can have corrected it since. */
+    private suspend fun nameWinner(matchId: String, jobId: String, rallyId: String, mark: RallyMark, winner: String, waited: Boolean): MarkEnd {
         fun through() = mark(matchId) { marking -> marking.changeMark(mark.startMs) { null } }
         val read = withContext(Dispatchers.IO) { runCatching { api().let { it.reviewCards(jobId, "SCORE", it.correctionTimeoutMs) } } }
-        val deck = read.getOrElse { return if ((it as? ApiException)?.code == "NOT_A_MEMBER") MarkEnd.NO_ACCESS else MarkEnd.NO_ANSWER }
+        val deck = read.getOrElse { return endOf(matchId, it) ?: MarkEnd.NO_ANSWER }
         val card = deck.cards.firstOrNull { it.rallyId == rallyId && it.questionType == ReviewCard.RALLY_WINNER }
-        if (card == null || !card.open) {
-            // The rally left the list, or its question has an answer: the one of a try whose own answer was lost, or one that a
-            // person gave elsewhere. The mark says nothing against either.
+        // The winner was named for this end, and a rally whose end moved asks again (ADR-0114). The list is read after the cards:
+        // a correction that comes in between makes the version of the card an old one, and the server refuses the answer.
+        val sameEnd = card?.open != true || !waited ||
+            readList(matchId, jobId).getOrElse { return endOf(matchId, it) ?: MarkEnd.NO_ANSWER }.rallies.any { it.id == rallyId && it.endMs == mark.endMs }
+        if (card == null || !card.open || !sameEnd) {
+            // The rally left the list or has another end, or its question has an answer: the one of a try whose own answer was
+            // lost, or one that a person gave elsewhere. The mark says nothing against any of them.
             through()
             readJob(matchId)
             return MarkEnd.THROUGH
@@ -1949,18 +1976,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(decisionKey = key) } }
         val decided = sendDecision(card.id, winner, card.version, key)
         val job = decided.getOrElse { error ->
-            val refusal = error as? ApiException
-            return when {
-                // The server may have stored the decision, so the key stays for the next try.
-                refusal == null || !refusal.isFinal -> MarkEnd.NO_ANSWER
-                refusal.code == "REVIEW_STALE_VERSION" || refusal.code == "CARD_NOT_FOUND" -> {
-                    mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(decisionKey = null) } }
-                    MarkEnd.AGAIN
-                }
-                refusal.code == "NOT_A_MEMBER" || refusal.status == 401 -> MarkEnd.NO_ACCESS
-                // The interval is on the list, and the review asks for its winner.
-                else -> MarkEnd.THROUGH.also { through() }
+            val refusal = (error as? ApiException)?.code
+            if (refusal == "REVIEW_STALE_VERSION" || refusal == "CARD_NOT_FOUND") {
+                mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(decisionKey = null) } }
+                return MarkEnd.AGAIN
             }
+            // Without an answer the server may have stored the decision, so the key stays for the next try. After a refusal the
+            // interval is on the list, and the review asks for its winner.
+            return endOf(matchId, error) ?: MarkEnd.THROUGH.also { through() }
         }
         _analysis.update { if (it.matchId == matchId) it.withJob(job) else it }
         change { state ->
@@ -1998,12 +2021,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun readList(matchId: String, jobId: String): Result<RallyList> =
         withContext(Dispatchers.IO) { runCatching { api().let { it.rallies(jobId, it.correctionTimeoutMs) } } }.onSuccess { takeList(matchId, jobId, it) }
 
-    /** Reads the newest job of the video, when the one in memory is behind. */
-    private suspend fun readJob(matchId: String): Boolean {
-        val videoId = videoIdOf(matchId) ?: return false
-        val job = withContext(Dispatchers.IO) { runCatching { api().let { it.latestAnalysis(videoId, it.correctionTimeoutMs) } }.getOrNull() } ?: return false
+    /** Reads the newest job of the video, when the one in memory is behind. Null once it is there, else why the marks can not go. */
+    private suspend fun readJob(matchId: String): MarkEnd? {
+        val videoId = videoIdOf(matchId) ?: return MarkEnd.NO_ANSWER
+        val read = withContext(Dispatchers.IO) { runCatching { api().let { it.latestAnalysis(videoId, it.correctionTimeoutMs) } } }
+        val job = read.getOrElse { error ->
+            return when (jobRefused(matchId, error)) {
+                JobLoad.VIDEO_MISSING -> MarkEnd.VIDEO_GONE
+                JobLoad.NO_ACCESS -> MarkEnd.NO_ACCESS
+                else -> MarkEnd.NO_ANSWER
+            }
+        }
         publish(matchId, job)
-        return true
+        return if (job == null) MarkEnd.NOT_TAKEN else null
     }
 
     /** The marks are through. Whatever screen of the match is open shows the list, the cards and the report of now, once. */
