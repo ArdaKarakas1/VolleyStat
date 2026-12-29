@@ -73,6 +73,23 @@ class ReviewQuestionsTest {
         assertEquals(1, tally.unsureWinners)
         assertEquals("the type of rally 2 and the player of rally 1", 2, tally.openDetails)
         assertEquals(1, tally.unsureTypes)
+        assertEquals(0, tally.unknownPlayers)
+    }
+
+    @Test fun anAnswerThatDecidesNothingIsCountedAndItsFirstCardIsKnown() {
+        val tally = deck(
+            winner(1, ReviewCard.HOME), type(1, "ATTACK"), scorer(1, "JERSEY:7"),
+            winner(2, ReviewCard.AWAY), type(2, "BLOCK"), scorer(2, ReviewCard.UNKNOWN_PLAYER),
+            winner(3, ReviewCard.HOME), type(3, ReviewCard.UNSURE),
+            winner(4, ReviewCard.HOME), type(4, "ACE"), scorer(4, ReviewCard.UNKNOWN_PLAYER),
+            winner(5, ReviewCard.HOME), type(5, ReviewCard.UNSURE),
+            winner(6, ReviewCard.HOME), type(6, "OPPONENT_ERROR"),
+        ).tally()
+        assertEquals("a player nobody knows is no open question", 0, tally.openDetails)
+        assertEquals(2, tally.unknownPlayers)
+        assertEquals(2, tally.unsureTypes)
+        assertEquals(2 to ReviewCard.SCORER, tally.unknownPlayer!!.let { it.rallySequence to it.questionType })
+        assertEquals(3 to ReviewCard.TERMINAL_ACTION, tally.unsureType!!.let { it.rallySequence to it.questionType })
     }
 
     @Test fun theScoreStopsAtTheFirstRallyWithoutAWinnerAsOnTheServer() {

@@ -588,7 +588,7 @@ class SmallScreenTest {
 
     private val jerseys = listOf(4 to "Ece", 7 to "Deniz", 9 to "Zeynep Naz", 12 to "", 18 to "Ayşe Karamanoğlu").map { (jersey, name) -> Player("p$jersey", name, jersey) }
 
-    private fun whoScored(roster: List<Player>, onAnswer: (String) -> Unit = {}): @Composable () -> Unit = {
+    private fun whoScored(roster: List<Player>, job: AnalysisJob = this.job, onAnswer: (String) -> Unit = {}): @Composable () -> Unit = {
         fun card(type: String, answer: String?) = ReviewCard(type, "r1", 1, type, if (type == ReviewCard.RALLY_WINNER) "SCORE" else "DETAIL", 2_000, 9_000, null, listOf(ReviewCard.UNKNOWN_PLAYER), if (answer == null) "OPEN" else "ANSWERED", answer, 1)
         val deck = ReviewDeck(listOf(card(ReviewCard.RALLY_WINNER, ReviewCard.HOME), card(ReviewCard.SCORER, null)), 1, 2)
         ReviewScreen(match(), AnalysisUi("m1", JobLoad.READY, job, deck, cursor = 1), true, roster, onAnswer, {}, {}, {}, {}) { ClipPlaceholder() }
@@ -605,6 +605,69 @@ class SmallScreenTest {
                 reach("the way out on $phone", button(text(R.string.review_unknown_player)))
                 clip.assertIsDisplayed()
             }
+        }
+    }
+
+    /** A job of a real match. The demo's banner takes the first lines of the screen, and a captain at work never sees it. */
+    private val real = job.copy(mock = false)
+
+    @Test fun aPhoneOnItsSideShowsTheQuestionWithAnAnswerWithoutScrolling() {
+        // Large text on the lowest screen leaves the form about a hundred and fifty points of height, and the question takes half of
+        // them. There the first answer shows with its first line, so the person sees that there is one and can tap it.
+        listOf(Phone(740, 360, 1f), Phone(568, 320, 1f), Phone(568, 320, 1.5f)).forEach { phone ->
+            on(phone, bar = Bar.SIDE, content = whoScored(jerseys, real)) {
+                fun whole(what: String, node: SemanticsNode) = assertTrue("$what shows ${node.boundsInRoot.height / density} of ${node.size.height / density} on $phone", node.boundsInRoot.height >= node.size.height - 1)
+                whole("the question", word(text(R.string.review_question_scorer)).fetchSemanticsNode())
+                val answers = listOf(R.string.review_type_jersey, R.string.review_unknown_player).map { button(text(it)).fetchSemanticsNode() }
+                val part = if (phone.scale == 1f) 1f else 0.5f
+                assertTrue("an answer shows on $phone", answers.any { it.size.height > 0 && it.boundsInRoot.height >= it.size.height * part - 1 })
+                // The number of the rally and the way to its limits are there as well, below the answers.
+                val fix = reach("the way to the rally's limits on $phone", button(text(R.string.review_fix_rally)))
+                assertTrue(fix.positionInRoot.y > button(text(R.string.review_unknown_player)).fetchSemanticsNode().positionInRoot.y)
+            }
+        }
+    }
+
+    // ----- 08: the end -----
+
+    private val theEnd: @Composable () -> Unit = {
+        fun card(rally: Int, type: String, answer: String?) = ReviewCard("$type$rally", "r$rally", rally, type, if (type == ReviewCard.RALLY_WINNER) "SCORE" else "DETAIL", 2_000, 9_000, null, emptyList(), if (answer == null) "OPEN" else "ANSWERED", answer, 1)
+        val cards = listOf(
+            card(1, ReviewCard.RALLY_WINNER, ReviewCard.HOME), card(1, ReviewCard.TERMINAL_ACTION, ReviewCard.UNSURE),
+            card(2, ReviewCard.RALLY_WINNER, ReviewCard.AWAY), card(2, ReviewCard.TERMINAL_ACTION, "ATTACK"), card(2, ReviewCard.SCORER, ReviewCard.UNKNOWN_PLAYER),
+            card(3, ReviewCard.RALLY_WINNER, ReviewCard.UNSURE), card(4, ReviewCard.RALLY_WINNER, null),
+        )
+        ReviewScreen(match(), AnalysisUi("m1", JobLoad.READY, real, ReviewDeck(cards, 6, 7), cursor = 7), true, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
+    }
+
+    @Test fun theEndOfTheReviewOnAPhoneOnItsSideShowsWhatIsUndecidedAboveItsButtons() {
+        val ways = listOf(text(R.string.action_go_to_rally, 3), text(R.string.review_go_open), text(R.string.action_open_report))
+        listOf(Phone(740, 360, 1f), Phone(568, 320, 1f)).forEach { phone ->
+            on(phone, bar = Bar.SIDE, content = theEnd) {
+                compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
+                // Side by side, so the three ways out take the height of one.
+                val tops = ways.map { button(it).fetchSemanticsNode() }.onEach { assertTrue("$it", it.boundsInRoot.height >= it.size.height - 1) }.map { it.positionInRoot.y }
+                assertEquals("on $phone", 1, tops.toSet().size)
+                listOf(R.string.review_end_unsure_types, R.string.review_end_unknown_players).forEach { reach("'${text(it, 1)}' on $phone", compose.onNodeWithText(text(it, 1))) }
+            }
+        }
+        on(Phone(740, 360, 1f), bar = Bar.SIDE, content = theEnd) {
+            val row = compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).fetchSemanticsNode()
+            assertTrue("the first row is whole", row.boundsInRoot.height >= row.size.height - 1)
+        }
+        // Upright the ways out stand one above the other, as on every other screen.
+        on(usual, content = theEnd) { assertEquals(3, ways.map { button(it).fetchSemanticsNode().positionInRoot.y }.toSet().size) }
+    }
+
+    @Test fun theEndOfTheReviewInPictures() {
+        listOf(
+            Triple(Phone(740, 360, 1f), false, "08_dogrulama_sonu_yatay"), Triple(Phone(740, 360, 1f), true, "08_dogrulama_sonu_yatay_koyu"),
+            Triple(Phone(568, 320, 1f), false, "kucuk_08_dogrulama_sonu_yatay"), Triple(usual, false, "08_dogrulama_sonu_belirsizler"), Triple(smallest, true, "kucuk_08_dogrulama_sonu_belirsizler_koyu"),
+        ).forEach { (phone, dark, name) ->
+            on(phone, bar = if (phone.width > phone.height) Bar.SIDE else Bar.BELOW, dark = dark, content = theEnd) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }
+        }
+        listOf(Phone(568, 320, 1.5f) to "kucuk_08_dogrulama_oyuncu_buyuk_yazi_yatay", Phone(740, 360, 1f) to "08_dogrulama_oyuncu_yatay").forEach { (phone, name) ->
+            on(phone, bar = Bar.SIDE, content = whoScored(jerseys, real)) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }
         }
     }
 

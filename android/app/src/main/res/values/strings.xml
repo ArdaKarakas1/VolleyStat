@@ -461,7 +461,7 @@
     <!-- The button that opens the field for a number, the field, and what stands there while no number is on offer. -->
     <string name="review_type_jersey">Forma numarası yaz</string>
     <string name="review_jersey_field">Numara</string>
-    <string name="review_type_note">Yazdığın numarayı bu takımın sonraki sayılarında tek dokunuşla seçebilirsin.</string>
+    <string name="review_type_note">Yazdığın numarayı bu maçta bu takımın sonraki sayılarında tek dokunuşla seçebilirsin.</string>
     <string name="review_previous">Önceki</string>
     <string name="review_next">Sonraki</string>
     <string name="review_skip">Atla</string>
@@ -472,28 +472,31 @@
     <string name="review_clip_failed">Uygulama klibi oynatamadı.</string>
     <string name="review_replay">Klibi baştan oynat</string>
     <string name="review_stale">Bu kart başka bir yerde değişmiş. Uygulama kartı yeniledi.</string>
+    <string name="review_card_gone">Yanıtladığın kart sunucuda artık yok. Sunucu yanıtını kaydetmedi. Uygulama kartları yeniledi.</string>
     <string name="review_save_failed">Uygulama kararını sunucuya yazamadı.</string>
     <string name="review_empty_title">Karar bekleyen ralli yok</string>
     <string name="review_empty_body">Bütün ralliler için karar verdin.</string>
     <!-- Once per account, before the first card. -->
     <string name="review_ask_title">Uygulama sana ne sorsun?</string>
-    <string name="review_ask_body">Uygulama her rallinin kazananını sorar. İstersen sayının türünü ve oyuncusunu da sorar.</string>
+    <string name="review_ask_body">Uygulama her rallinin kazananını sorar. İstersen uygulama sayının türünü ve oyuncusunu da sorar.</string>
     <string name="review_ask_winner">Yalnızca kazananı sor</string>
     <string name="review_ask_winner_body">Rapor set skorunu ve takımların sayılarını gösterir, sayı türlerini ve oyuncuları boş bırakır.</string>
     <string name="review_ask_details">Türü ve oyuncuyu da sor</string>
-    <string name="review_ask_details_body">Uygulama kazananını seçtiğin her ralli için en çok iki soru daha sorar. Rapor sayının türünü ve oyuncusunu da gösterir.</string>
+    <string name="review_ask_details_body">Uygulama kazananını seçtiğin her ralli için en çok iki soru daha sorar. Rapor sayıları türe ve oyuncuya göre de sayar.</string>
     <string name="review_ask_note">Uygulama bu seçimi hatırlar. Seçimini kartların altındaki \"%1$s\" düğmesiyle değiştirebilirsin.</string>
     <!-- Past the last card: what is undecided, each with what the report does with it. -->
     <string name="review_end_title">Kartların sonuna geldin</string>
     <string name="review_end_stop">Sunucu set skorunu %1$d. rallide durdurur, çünkü bu rallinin kazananı belli değil.</string>
     <string name="review_end_open_winners">%1$d rallinin kazananını seçmedin</string>
-    <string name="review_end_open_winners_body">Rapor bu rallileri sen kazananlarını seçince sayar.</string>
+    <string name="review_end_open_winners_body">Sen kazananı seçmeden rapor ralliyi saymaz.</string>
     <string name="review_end_unsure_winners">%1$d rallinin kazananından emin değilsin</string>
-    <string name="review_end_unsure_winners_body">Rapor bu rallileri saymaz. Klibi yeniden izleyip kazananı seçebilirsin.</string>
+    <string name="review_end_unsure_winners_body">Rapor kazananı belli olmayan ralliyi saymaz. Klibi yeniden izleyip kazananı seçebilirsin.</string>
     <string name="review_end_open_details">%1$d ayrıntı sorusunu yanıtlamadın</string>
-    <string name="review_end_open_details_body">Rapor bu rallilerin sayısını takıma yazar. Rapor sayının türünü ve oyuncusunu sen seçince gösterir.</string>
+    <string name="review_end_open_details_body">Rapor sayıyı kazanan takıma yine yazar. Sen soruyu yanıtlayınca rapor sayıyı türüne ya da oyuncusuna da yazar.</string>
     <string name="review_end_unsure_types">%1$d sayının türünden emin değilsin</string>
-    <string name="review_end_unsure_types_body">Rapor bu sayıları takıma yazar. Tür ve oyuncu satırları bu sayıları içermez.</string>
+    <string name="review_end_unsure_types_body">Rapor sayıyı kazanan takıma yine yazar. Tür ve oyuncu satırları bu sayıyı içermez.</string>
+    <string name="review_end_unknown_players">%1$d sayının oyuncusunu bilmiyorsun</string>
+    <string name="review_end_unknown_players_body">Rapor sayıyı kazanan takıma yine yazar. Klibi yeniden izleyip oyuncuyu seçebilirsin.</string>
     <string name="review_go_open">Açık Karta Dön</string>
     <!-- Also on the report, next to the notice that the set score stops at this rally. -->
     <string name="action_go_to_rally">%1$d. Ralliye Git</string>
@@ -594,21 +597,23 @@
     <string name="report_title">Maç Sonucu</string>
     <string name="report_score_unknown">Skor yok</string>
     <string name="report_score_partial">Kısmi skor</string>
-    <string name="report_score_at_least">Set skoru en az %1$d - %2$d</string>
-    <string name="report_matches_at_least">Kazanılan maç en az %1$d - %2$d</string>
+    <string name="report_score_spoken">Set skoru. %1$s, %2$s</string>
+    <string name="report_matches_spoken">Kazanılan maç. %1$s, %2$s</string>
     <string name="report_loading">Uygulama raporu alıyor</string>
     <string name="report_verification_draft">Taslak</string>
     <string name="report_verification_partial">Bir kısmını doğruladın</string>
     <string name="report_verification_done">Senin kararlarınla tamamlandı</string>
     <string name="report_rules">Skor kuralı: %1$s</string>
     <string name="report_set_open">%1$d. set sürüyor</string>
+    <string name="report_set_spoken">%1$s. %2$s, %3$s</string>
     <string name="report_may_miss">Rapor yalnızca listedeki rallileri sayar. Listede olmayan bir rallinin sayısı raporda yoktur. Sen ralli listesini onaylayınca set skorunun ve \"Sayı\" satırının artı işareti kalkar. Sayı türü satırlarının artı işareti, sen her sayının türünü seçince kalkar.</string>
     <string name="report_may_miss_demo">Rapor yalnızca listedeki rallileri sayar. Sunucu bu aralıkları uydurdu, bu yüzden sayılar gerçek maç hakkında bilgi vermez.</string>
     <string name="report_list_confirmed">Sen ralli listesinin videodaki bütün rallileri içerdiğini onayladın. Sunucu sayıları bu listeye göre sayar.</string>
     <string name="report_score_stopped">%1$d. rallinin kazananı belli değil. Sunucu set skorunu bu ralliden sonrası için hesaplamaz ve sonraki rallileri hiçbir maça yazmaz, ama doğrulanmış olanları videonun toplamında yine sayar.</string>
     <string name="report_open_rallies">Ralli Listesini Aç</string>
-    <string name="report_details_missing">%1$d sayının türünü ve %2$d sayının oyuncusunu seçmedin.</string>
-    <string name="report_players_missing">%1$d sayının oyuncusunu seçmedin.</string>
+    <string name="report_details_missing">Rapor %1$d sayının türünü ve %2$d sayının oyuncusunu bilmiyor.</string>
+    <string name="report_players_missing">Rapor %1$d sayının oyuncusunu bilmiyor.</string>
+    <string name="report_details_way">Doğrulamada bu soruları yanıtlayabilir ya da yanıtını değiştirebilirsin.</string>
     <string name="report_stats">Maç İstatistikleri</string>
     <string name="report_team_stats">Takım İstatistikleri</string>
     <string name="report_player_stats">Oyuncu İstatistikleri</string>

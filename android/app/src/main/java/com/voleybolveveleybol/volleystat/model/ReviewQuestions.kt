@@ -24,13 +24,18 @@ fun scorerChoices(roster: List<Player>, deck: ReviewDeck, side: String?): List<S
 /**
  * What the cards leave undecided, by what the report does with it. A rally without a winner is in no number of the
  * report ([openWinners], [unsureWinners]). A rally with a winner counts for its team whether or not the questions about
- * the type of the point and the player were answered ([openDetails], [unsureTypes]).
+ * the type of the point and the player were answered ([openDetails], [unsureTypes], [unknownPlayers]). The last two are
+ * answers, so no card is open for them, and the report still misses what they leave out.
  */
 data class ReviewTally(
     val openWinners: Int,
     val unsureWinners: Int,
     val openDetails: Int,
     val unsureTypes: Int,
+    val unknownPlayers: Int,
+    /** The first card that was answered with "not sure" about the type, and the first one whose player nobody knows. */
+    val unsureType: ReviewCard?,
+    val unknownPlayer: ReviewCard?,
     /** The winner question of the rally the set score stops at. Null when the count reaches the end of the list. */
     val stop: ReviewCard?,
 )
@@ -42,14 +47,17 @@ data class ReviewTally(
 fun ReviewDeck.tally(): ReviewTally {
     val (winners, details) = cards.partition { it.questionType == ReviewCard.RALLY_WINNER }
     fun unsure(card: ReviewCard) = !card.open && card.answer == ReviewCard.UNSURE
+    val unsureTypes = details.filter(::unsure)
+    val unknownPlayers = details.filter { it.answer == ReviewCard.UNKNOWN_PLAYER }
     return ReviewTally(
         openWinners = winners.count { it.open }, unsureWinners = winners.count(::unsure),
-        openDetails = details.count { it.open }, unsureTypes = details.count(::unsure),
+        openDetails = details.count { it.open }, unsureTypes = unsureTypes.size, unknownPlayers = unknownPlayers.size,
+        unsureType = unsureTypes.minByOrNull { it.rallySequence }, unknownPlayer = unknownPlayers.minByOrNull { it.rallySequence },
         stop = winners.filter { it.open || unsure(it) }.minByOrNull { it.rallySequence },
     )
 }
 
-/** Points of a report whose type, and whose player, nobody chose. An error of the opponent has no player and misses none. */
+/** Points of a report whose type, and whose player, the report does not know: nobody answered, or the answer was "not sure". An error of the opponent has no player and misses none. */
 data class MissingDetails(val types: Int, val players: Int)
 
 /** Null when the points miss nothing, or when the report does not carry the counts to tell. Counts that contradict each other tell nothing. */

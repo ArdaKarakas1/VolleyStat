@@ -94,6 +94,7 @@ import java.io.IOException
 import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONException
 
 /**
@@ -457,7 +458,27 @@ data class AppUiState(
 /** NO_ACCESS: the server does not show the match to this account (403 NOT_A_MEMBER); asking again gets the same answer. */
 enum class JobLoad { LOADING, READY, NO_JOB, NO_ANALYZER, VIDEO_MISSING, UNREACHABLE, NO_ACCESS }
 
-enum class ReviewProblem { STALE, SAVE_FAILED, LOAD_FAILED }
+/**
+ * STALE: the card changed after the screen read it, and nothing was stored. CARD_GONE: the server no longer has the card, because
+ * its rally changed elsewhere, and nothing was stored. The app has read the cards again in both cases.
+ */
+enum class ReviewProblem { STALE, CARD_GONE, SAVE_FAILED, LOAD_FAILED }
+
+/** The card a review [screen] (its back stack entry) was opened for: the winner question of a rally, or of the rally the set score stops at. */
+data class ReviewGoal(val screen: String? = null, val atRally: String? = null, val atScoreStop: Boolean = false)
+
+/**
+ * The reads of the cards of one job, by their numbers. Several can be on their way, and the last one to arrive is not always the
+ * last one that left: a read that left before a decision still holds the question the person has answered since.
+ */
+data class CardReads(
+    /** The newest read that left. */
+    val asked: Long = 0,
+    /** The newest read whose outcome is known, or that something newer has made void. Nothing up to it changes the cards any more. */
+    val settled: Long = 0,
+    /** The last outcome was a failure, so the cards on the screen can be older than the ones the server has. */
+    val failed: Boolean = false,
+)
 
 /**
  * OUTDATED: an answer came, but not one this app can read as a report. A server before 0.7 answers that way, and so may something else at its address.
@@ -505,8 +526,19 @@ data class AnalysisUi(
     val correctedOn: String? = null,
     /** The screen that sent the correction [correctionProblem] is about. */
     val problemOn: String? = null,
+    val cardReads: CardReads = CardReads(),
+    /** What a review screen was opened for and has not shown yet. A failed read leaves it here for the next one. */
+    val reviewGoal: ReviewGoal? = null,
+    /** The review screen that has shown its first cards, or whose user went on without them. From then on the user decides which card it shows. */
+    val reviewOpenedOn: String? = null,
 ) {
     val card: ReviewCard? get() = deck?.cards?.getOrNull(cursor)
+
+    /** Newer cards than the ones on the screen are on their way. */
+    val readingCards: Boolean get() = cardReads.asked > cardReads.settled
+
+    /** This state once the review no longer has to go to the card it was opened for. */
+    fun withoutGoal() = if (reviewGoal == null) this else copy(reviewGoal = null, reviewOpenedOn = reviewGoal.screen)
 
     /**
      * The rally list, unless the app knows that the server has moved on from it. Every winner
@@ -531,7 +563,7 @@ data class AnalysisUi(
         return copy(
             job = job, jobLoad = load, deck = null, cursor = 0, saving = false, reviewProblem = null,
             rallies = null, ralliesLoad = RalliesLoad.LOADING, correcting = false, correctionProblem = null, overlapsRally = null,
-            correctedOn = null, problemOn = null,
+            correctedOn = null, problemOn = null, cardReads = CardReads(), reviewGoal = null,
         )
     }
 }
@@ -1258,38 +1290,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun setDetailQuestions(asked: Boolean) {
         change { it.copy(detailQuestions = asked) }
-        if (_analysis.value.deck != null) loadReview(keepCursor = true)
+        // A read that is on its way asked with the old choice, and its cards will not be shown.
+        if (_analysis.value.run { deck != null || readingCards }) loadReview(keepCursor = true)
     }
 
+    /** Counts the reads of the cards. A read takes its number when it leaves. */
+    private val cardReadNumbers = AtomicLong()
+
+    /** Whether the cards of read [number], asked for with [scope], may take the place of the ones on the screen. */
+    private fun AnalysisUi.takesCards(number: Long, scope: String) = number > cardReads.settled && scope == cardScope
+
     /**
-     * Loads the cards and puts the cursor on the first one that still needs an answer. With
-     * [keepCursor] the card on screen stays on screen, wherever the new cards put it; when it is
-     * gone, the winner question of its rally takes its place, and when the rally is gone too, the
-     * first card that needs an answer. With [atRally] the winner question of that rally comes
-     * up, answered or not. With [atScoreStop] the winner question of the rally comes up that the set
-     * score stops at now; when nothing stops it any more, the first card that needs an answer.
+     * Loads the cards and puts the cursor on the first one that still needs an answer. With [atRally] the winner question of
+     * that rally comes up, answered or not. With [atScoreStop] the winner question of the rally comes up that the set score
+     * stops at now; when nothing stops it any more, the first card that needs an answer. A read that fails leaves this goal to
+     * the next one, until the person goes on without it. [screen] is the review's back stack entry.
+     *
+     * With [keepCursor] the card on screen stays on screen, wherever the new cards put it; when it is gone, the winner question
+     * of its rally takes its place, and when the rally is gone too, the first card that needs an answer.
      */
-    fun loadReview(keepCursor: Boolean = false, atRally: String? = null, atScoreStop: Boolean = false) {
+    fun loadReview(keepCursor: Boolean = false, atRally: String? = null, atScoreStop: Boolean = false, screen: String? = null) {
+        _analysis.update { current ->
+            when {
+                !keepCursor -> current.copy(reviewGoal = ReviewGoal(screen, atRally, atScoreStop), reviewOpenedOn = null)
+                // The goal of another review, which was left before its cards came, is not where this one goes.
+                screen != null && current.reviewGoal?.screen != screen -> current.copy(reviewGoal = null)
+                else -> current
+            }
+        }
+        readCards()
+    }
+
+    /** One read of the cards for [loadReview]. [said] is what the screen says beside the new cards: why it had to read them again. */
+    private fun readCards(said: ReviewProblem? = null) {
         val ui = _analysis.value
         val matchId = ui.matchId ?: return
         val jobId = ui.job?.id ?: return
         val scope = cardScope
+        val number = cardReadNumbers.incrementAndGet()
+        _analysis.update { if (it.matchId == matchId && it.job?.id == jobId) it.copy(cardReads = it.cardReads.copy(asked = number)) else it }
         viewModelScope.launch {
             val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope) }.getOrNull() }
             _analysis.update { current ->
                 // The cards belong to the match and the job they were asked for. By the time a slow
                 // answer arrives another match may be open, and its screen must never get these cards.
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
-                // The person switched the detail questions while these cards were on their way. The read that followed the
-                // switch brings the right ones, and these must not take their place when they arrive after them.
-                if (scope != cardScope) return@update current
-                if (deck == null) return@update current.copy(reviewProblem = ReviewProblem.LOAD_FAILED)
+                // The person switched the detail questions while these cards were on their way, or answered a card, or a newer
+                // read came first. The read that belongs to that brings the right ones, and these must not take their place.
+                if (!current.takesCards(number, scope)) return@update current
+                val reads = current.cardReads.copy(settled = number, failed = deck == null)
+                if (deck == null) return@update current.copy(cardReads = reads, reviewProblem = ReviewProblem.LOAD_FAILED)
                 fun indexOf(found: (ReviewCard) -> Boolean) = deck.cards.indexOfFirst(found).takeIf { it >= 0 }
                 val shown = current.card
+                val goal = current.reviewGoal
                 val cursor = when {
-                    atRally != null -> indexOf { it.rallyId == atRally && it.questionType == ReviewCard.RALLY_WINNER }
-                    atScoreStop -> deck.tally().stop?.let { stop -> indexOf { it.id == stop.id } }
-                    !keepCursor || current.deck == null -> null
+                    goal?.atRally != null -> indexOf { it.rallyId == goal.atRally && it.questionType == ReviewCard.RALLY_WINNER }
+                    goal?.atScoreStop == true -> deck.tally().stop?.let { stop -> indexOf { it.id == stop.id } }
+                    goal != null || current.deck == null -> null
                     // Past the last card stays past the last card.
                     shown == null -> deck.cards.size
                     // A correction renumbers the rallies, so the card is found by what it is and not by where it
@@ -1297,23 +1354,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     // it stood at may now hold the card of another rally.
                     else -> indexOf { it.id == shown.id } ?: indexOf { it.rallyId == shown.rallyId && it.questionType == ReviewCard.RALLY_WINNER }
                 } ?: indexOf { it.open } ?: deck.cards.size
-                current.copy(deck = deck, cursor = cursor, reviewProblem = null)
+                current.withoutGoal().copy(deck = deck, cursor = cursor, cardReads = reads, reviewProblem = said)
             }
         }
     }
 
-    /** Asks again for what the review screen is missing: the job first, then its cards. */
-    fun retryReview(matchId: String, atRally: String? = null, atScoreStop: Boolean = false) {
+    /** Asks again for what the review screen is missing: the job first, then its cards. The cards then come up where the failed read would have put them. */
+    fun retryReview(matchId: String) {
         val ui = _analysis.value
         if (ui.matchId != matchId || ui.job == null) {
             watchAnalysis(matchId, startIfMissing = false)
         } else {
             _analysis.update { it.copy(reviewProblem = null) }
-            loadReview(keepCursor = ui.deck != null, atRally = atRally, atScoreStop = atScoreStop)
+            readCards()
         }
     }
 
-    fun moveReview(step: Int) = _analysis.update { it.copy(cursor = (it.cursor + step).coerceIn(0, it.deck?.cards?.size ?: 0), reviewProblem = null) }
+    fun moveReview(step: Int) = _analysis.update {
+        // What was said about one card ends with it. Cards that did not come are a matter of every card, and of the end.
+        val problem = if (it.cardReads.failed) ReviewProblem.LOAD_FAILED else null
+        it.withoutGoal().copy(cursor = (it.cursor + step).coerceIn(0, it.deck?.cards?.size ?: 0), reviewProblem = problem)
+    }
 
     /**
      * The decision that is on its way, with its idempotency key. The same decision sent again
@@ -1331,7 +1392,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (ui.saving) return
         val decision = "${card.id}|$selection|${card.version}"
         val key = pendingDecision?.takeIf { it.first == decision }?.second ?: UUID.randomUUID().toString().also { pendingDecision = decision to it }
-        _analysis.update { it.copy(saving = true, reviewProblem = null) }
+        _analysis.update { it.withoutGoal().copy(saving = true, reviewProblem = null) }
         viewModelScope.launch {
             val decided = withContext(Dispatchers.IO) {
                 try {
@@ -1344,27 +1405,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // A refusal is the server's final word on this key. A lost connection is not: the
                 // server may have stored the decision, so the key is kept for the retry.
                 if (error is ApiException) pendingDecision = null
-                val stale = error is ApiException && error.code == "REVIEW_STALE_VERSION"
-                _analysis.update { if (it.matchId == matchId) it.copy(saving = false, reviewProblem = if (stale) ReviewProblem.STALE else ReviewProblem.SAVE_FAILED) else it }
-                if (stale && _analysis.value.matchId == matchId) loadReview(keepCursor = true)
+                // Both mean that this phone shows cards the server no longer has. Sending the same answer again can not help, reading them can.
+                val moved = when ((error as? ApiException)?.code) {
+                    "REVIEW_STALE_VERSION" -> ReviewProblem.STALE
+                    "CARD_NOT_FOUND" -> ReviewProblem.CARD_GONE
+                    else -> null
+                }
+                _analysis.update { if (it.matchId == matchId) it.copy(saving = false, reviewProblem = moved ?: ReviewProblem.SAVE_FAILED) else it }
+                if (moved != null && _analysis.value.matchId == matchId) readCards(said = moved)
                 return@launch
             }
             // The decision is stored from here on, whatever happens to the reload of the cards.
             publish(matchId, job)
             val scope = cardScope
+            // Every read that left before this moment can still hold the question as it was. This one can not.
+            val before = cardReadNumbers.get()
+            val number = cardReadNumbers.incrementAndGet()
+            _analysis.update { if (it.matchId == matchId && it.job?.id == jobId) it.copy(cardReads = it.cardReads.copy(asked = number, settled = before)) else it }
             val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope) }.getOrNull() }
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
+                val newest = current.takesCards(number, scope)
                 // The screen still shows the card as it was. The key stays, so the same tap again is
                 // answered from the server's record.
-                if (deck == null) return@update current.copy(saving = false, reviewProblem = ReviewProblem.LOAD_FAILED)
+                if (deck == null && newest) {
+                    return@update current.copy(saving = false, cardReads = current.cardReads.copy(settled = number, failed = true), reviewProblem = ReviewProblem.LOAD_FAILED)
+                }
                 pendingDecision = null
-                // As in loadReview: the read that followed the switch brings the cards of now.
+                // As in readCards: the read that followed the switch brings the cards of now.
                 if (scope != cardScope) return@update current.copy(saving = false)
+                // A read that left after this one can arrive before it. Its cards know the answer too, and the review goes on from them.
+                val cards = (if (newest) deck else current.deck) ?: return@update current.copy(saving = false)
+                if (!newest && current.card?.id != card.id) return@update current.copy(saving = false)
                 // The answer may have created follow-up cards right after this one; otherwise move on.
-                val here = deck.cards.indexOfFirst { it.id == card.id }
-                val next = deck.cards.withIndex().firstOrNull { (index, candidate) -> index > here && candidate.open }?.index ?: deck.cards.size
-                current.copy(deck = deck, cursor = next, saving = false, reviewProblem = null)
+                val here = cards.cards.indexOfFirst { it.id == card.id }
+                val next = cards.cards.withIndex().firstOrNull { (index, candidate) -> index > here && candidate.open }?.index ?: cards.cards.size
+                val reads = if (newest) current.cardReads.copy(settled = number, failed = false) else current.cardReads
+                current.copy(deck = cards, cursor = next, saving = false, cardReads = reads, reviewProblem = if (reads.failed) ReviewProblem.LOAD_FAILED else null)
             }
         }
     }
@@ -1528,7 +1605,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val blocker = (error as? ApiException)?.takeIf { problem == CorrectionProblem.OVERLAP }?.details?.optString("rallyId")
             val affected = sent.getOrNull()?.affected?.map { it.id } ?: onList.orEmpty()
             val job = sent.getOrNull()?.job
-            val deck = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, cardScope, wait) }.getOrNull() } else null
+            // The correction may have changed the cards as well. As after an answer, a read that left before now no longer counts.
+            val before = cardReadNumbers.get()
+            val number = cardReadNumbers.incrementAndGet()
+            val scope = cardScope
+            val read = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope, wait) }.getOrNull() } else null
             var shown = false
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
@@ -1539,6 +1620,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     // memory is the one from before the correction, so it is not shown as the list.
                     applied -> null
                     else -> current.rallies
+                }
+                val deck = read?.takeIf { current.takesCards(number, scope) }
+                val reads = when {
+                    deck != null -> CardReads(asked = maxOf(current.cardReads.asked, number), settled = number)
+                    applied && readsCards -> current.cardReads.copy(settled = maxOf(current.cardReads.settled, before))
+                    else -> current.cardReads
                 }
                 val cursor = deck?.cards?.let { cards ->
                     fun indexOf(found: (ReviewCard) -> Boolean) = cards.indexOfFirst(found).takeIf { it >= 0 }
@@ -1551,8 +1638,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // The job of the answer comes to the screen together with its list. A job that ran ahead of
                 // the list would make the list look old, and the editor would show "loading" over its video.
-                current.copy(
-                    job = job ?: current.job,
+                (if (deck == null) current else current.withoutGoal()).copy(
+                    job = job ?: current.job, cardReads = reads,
                     rallies = rallies, ralliesLoad = if (reloaded == null) RalliesLoad.UNREACHABLE else RalliesLoad.READY,
                     deck = deck ?: current.deck, cursor = cursor ?: current.cursor,
                     correcting = false, correctionProblem = problem,

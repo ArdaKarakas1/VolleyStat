@@ -52,6 +52,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The view model against a scripted stand-in server: what it does with slow, lost and refused
@@ -288,6 +289,172 @@ class AppViewModelTest {
         vm.loadReview(atScoreStop = true)
         await("the end of the cards") { vm.analysis.value.card == null }
         assertEquals(3, vm.analysis.value.cursor)
+    }
+
+    /** A view model that follows job jA of match A and has read its cards. [cards] answers every read with its number, from 1 on. */
+    private fun reviewing(cards: (read: Int, request: RecordedRequest) -> MockResponse): AppViewModel {
+        val reads = AtomicInteger()
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { cards(reads.incrementAndGet(), it) }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview()
+        await("the first cards") { vm.analysis.value.deck != null }
+        return vm
+    }
+
+    private fun decided() = ok(JSONObject().put("job", job("jA", "video-A", "NEEDS_REVIEW", open = 1)))
+
+    @Test fun cardsThatLeftTheServerBeforeADecisionDoNotBringTheOldQuestionBack() {
+        // The choice of the detail questions reads the cards again while the first one can already be answered.
+        listOf(200, 500).forEach { late ->
+            val slow = CountDownLatch(1)
+            val old = AtomicInteger()
+            on("POST /review-cards/A1/decisions") { decided() }
+            val vm = reviewing { read, _ ->
+                when (read) {
+                    1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                    2 -> {
+                        old.incrementAndGet()
+                        slow.await(8, TimeUnit.SECONDS)
+                        if (late == 200) ok(deck(card("A1", 1), card("A2", 2))) else refuse(late, "INTERNAL")
+                    }
+                    else -> ok(deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)))
+                }
+            }
+            vm.setDetailQuestions(true)
+            await("the slow read") { old.get() == 1 }
+            vm.answerReview("HOME")
+            await("the question after it") { vm.analysis.value.card?.id == "A1t" }
+            slow.countDown()
+            settle()
+            assertEquals("the old answer was a $late", "A1t", vm.analysis.value.card?.id)
+            assertNull("nothing is wrong with the cards on the screen", vm.analysis.value.reviewProblem)
+        }
+    }
+
+    @Test fun theCardsOfADecisionMadeWithTheOldChoiceLeaveTheScreenToTheReadAfterTheSwitch() {
+        val afterTheAnswer = CountDownLatch(1)
+        val afterTheSwitch = CountDownLatch(1)
+        val asked = CopyOnWriteArrayList<String?>()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, request ->
+            asked += request.requestUrl!!.queryParameter("scope")
+            if (read == 2) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            if (read == 3) afterTheSwitch.await(8, TimeUnit.SECONDS)
+            when (read) {
+                1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                2 -> ok(deck(card("A1", 1, "HOME"), card("A2", 2)))
+                else -> ok(deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)))
+            }
+        }
+        vm.answerReview("HOME")
+        await("the read after the answer") { asked.size == 2 }
+        vm.setDetailQuestions(true)
+        await("the read after the switch") { asked.size == 3 }
+        assertEquals(listOf("SCORE", "SCORE", "ALL"), asked.toList())
+        afterTheAnswer.countDown()
+        await("the end of the answer") { !vm.analysis.value.saving }
+        settle()
+        assertEquals("the winners alone would step over the type of rally 1", "A1", vm.analysis.value.card?.id)
+        afterTheSwitch.countDown()
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 3 }
+        assertEquals("A1", vm.analysis.value.card?.id)
+    }
+
+    @Test fun anAnswerToACardThatIsNoLongerThereSaysSoAndShowsTheCardsOfNow() {
+        // Another phone joined rally 1 with rally 2, so the card of the first one is gone.
+        on("POST /review-cards/A1/decisions") { refuse(404, "CARD_NOT_FOUND") }
+        val vm = reviewing { read, _ -> ok(if (read == 1) deck(card("A1", 1), card("A2", 2)) else deck(card("A2", 1))) }
+        assertEquals("A1", vm.analysis.value.card?.id)
+        vm.answerReview("HOME")
+        await("the cards of now") { vm.analysis.value.deck!!.cards.size == 1 }
+        assertEquals("A2", vm.analysis.value.card?.id)
+        assertFalse(vm.analysis.value.saving)
+        assertEquals("the person hears why another card stands there", ReviewProblem.CARD_GONE, vm.analysis.value.reviewProblem)
+        vm.moveReview(1)
+        assertNull("it was said about one answer", vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun aCardThatChangedElsewhereIsReadAgainAndTheScreenStillSaysSo() {
+        on("POST /review-cards/A1/decisions") { refuse(409, "REVIEW_STALE_VERSION") }
+        val vm = reviewing { read, _ -> ok(if (read == 1) deck(card("A1", 1), card("A2", 2)) else deck(card("A1", 1, "AWAY"), card("A2", 2))) }
+        vm.answerReview("HOME")
+        await("the card of now") { vm.analysis.value.card?.answer == "AWAY" }
+        assertEquals("A1", vm.analysis.value.card?.id)
+        assertEquals(ReviewProblem.STALE, vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun aReviewThatCouldNotReadItsCardsStillGoesToTheRallyItWasOpenedFor() {
+        listOf(true, false).forEach { scoreStop ->
+            var down = false
+            val vm = reviewing { _, _ -> if (down) refuse(503, "INTERNAL") else ok(deck(card("A1", 1, "HOME"), card("A2", 2, "UNSURE"), card("A3", 3))) }
+            assertEquals("the cards of an earlier visit are in memory", "A3", vm.analysis.value.card?.id)
+
+            down = true
+            if (scoreStop) vm.loadReview(atScoreStop = true) else vm.loadReview(atRally = "rally-A2")
+            await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            assertEquals("A3", vm.analysis.value.card?.id)
+            vm.retryReview("A")
+            settle()
+            down = false
+            vm.retryReview("A")
+            await("the rally it was opened for, by the score $scoreStop") { vm.analysis.value.card?.id == "A2" }
+
+            // From here on the person decides where to go. A later failure and its retry change nothing about that.
+            vm.moveReview(1)
+            down = true
+            vm.loadReview(keepCursor = true)
+            await("the next failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            down = false
+            vm.retryReview("A")
+            await("the cards") { vm.analysis.value.reviewProblem == null && !vm.analysis.value.readingCards }
+            assertEquals("A3", vm.analysis.value.card?.id)
+        }
+    }
+
+    @Test fun aPersonWhoWentOnFromTheOldCardsIsNotTakenBackByTheRetry() {
+        var down = false
+        on("POST /review-cards/A3/decisions") { decided() }
+        listOf<(AppViewModel) -> Unit>({ it.moveReview(-1); it.moveReview(1) }, { it.answerReview("HOME") }).forEachIndexed { way, goOn ->
+            down = false
+            val vm = reviewing { _, _ -> if (down) refuse(503, "INTERNAL") else ok(deck(card("A1", 1, "HOME"), card("A2", 2, "UNSURE"), card("A3", 3))) }
+            down = true
+            vm.loadReview(atScoreStop = true)
+            await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            goOn(vm)
+            await("the end of it") { !vm.analysis.value.saving }
+            down = false
+            vm.retryReview("A")
+            await("the cards") { vm.analysis.value.reviewProblem == null && !vm.analysis.value.readingCards }
+            assertEquals("way $way", "A3", vm.analysis.value.card?.id)
+        }
+    }
+
+    @Test fun cardsThatDidNotComeStayAFailureOfEveryCardUntilTheyCome() {
+        var down = false
+        val vm = reviewing { _, request ->
+            if (down) refuse(503, "INTERNAL")
+            else ok(if (request.requestUrl!!.queryParameter("scope") == "ALL") deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION")) else deck(card("A1", 1, "HOME")))
+        }
+        assertNull("past the last card", vm.analysis.value.card)
+        down = true
+        vm.setDetailQuestions(true)
+        assertTrue("the cards on the screen are older than the choice", vm.analysis.value.readingCards)
+        await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+        assertFalse(vm.analysis.value.readingCards)
+        vm.moveReview(-1)
+        vm.moveReview(1)
+        assertEquals("the end does not come back as if everything was decided", ReviewProblem.LOAD_FAILED, vm.analysis.value.reviewProblem)
+
+        down = false
+        vm.retryReview("A")
+        assertTrue(vm.analysis.value.readingCards)
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 2 }
+        assertNull(vm.analysis.value.reviewProblem)
+        assertFalse(vm.analysis.value.readingCards)
+        assertEquals("past the last card stays there", 2, vm.analysis.value.cursor)
     }
 
     @Test fun aStoredDecisionWhoseCardReloadFailedIsNotReportedAsUnsavedAndTheSameTapReusesItsKey() {

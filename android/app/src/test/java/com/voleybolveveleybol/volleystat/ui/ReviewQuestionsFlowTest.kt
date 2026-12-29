@@ -3,6 +3,7 @@ package com.voleybolveveleybol.volleystat.ui
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
@@ -26,7 +27,9 @@ import com.voleybolveveleybol.volleystat.data.StoredState
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.SetScore
+import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
@@ -72,6 +75,8 @@ class ReviewQuestionsFlowTest {
     private val answers = ConcurrentHashMap<String, String>()
     private val decisions = CopyOnWriteArrayList<Pair<String, String>>()
     private val scopes = CopyOnWriteArrayList<String?>()
+    /** The server is there and can not answer for the cards. */
+    @Volatile private var cardsFail = false
 
     /** The recording of the match. It is gone, unless a test writes it. */
     private val recording get() = File(TestAccounts.space(ApplicationProvider.getApplicationContext()).recordings, "m1.mp4")
@@ -83,7 +88,8 @@ class ReviewQuestionsFlowTest {
         analysis = AnalysisSummary("j1", AnalysisSummary.NEEDS_REVIEW, mock = false, reviewOpen = RALLIES, reviewTotal = RALLIES),
     )
 
-    private fun seed(match: MatchRecord) = TestAccounts.seed(ApplicationProvider.getApplicationContext(), StoredState(matches = listOf(match)))
+    private fun seed(match: MatchRecord, teams: List<Team> = emptyList()) =
+        TestAccounts.seed(ApplicationProvider.getApplicationContext(), StoredState(teams = teams, matches = listOf(match)))
 
     private fun winner(rally: Int) = answers["w$rally"]
     private fun won(rally: Int) = winner(rally).let { it == "HOME" || it == "AWAY" }
@@ -152,7 +158,7 @@ class ReviewQuestionsFlowTest {
                         path == "/matches/server-1/report" -> ok(report())
                         path == "/videos/video-1/analyses/latest" -> ok(job())
                         path == "/analyses/j1/rallies" -> ok(rallies())
-                        path == "/analyses/j1/review-cards" -> request.requestUrl!!.queryParameter("scope").let { scopes += it; ok(cards(it)) }
+                        path == "/analyses/j1/review-cards" -> request.requestUrl!!.queryParameter("scope").let { scopes += it; if (cardsFail) MockResponse().setResponseCode(503) else ok(cards(it)) }
                         path.startsWith("/review-cards/") -> {
                             val id = path.removePrefix("/review-cards/").removeSuffix("/decisions")
                             val selection = JSONObject(request.body.readUtf8()).getString("selection")
@@ -181,10 +187,18 @@ class ReviewQuestionsFlowTest {
         app.waitForIdle()
     }
 
-    private fun openTheReport() {
-        ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = server.url("/v1").toString()
-        app.setContent { VolleyStatTheme { VolleyStatApp(clipPlayer = { _, _, _, _ -> ClipPlaceholder() }) } }
+    private val viewModel get() = ViewModelProvider(app.activity)[AppViewModel::class.java]
+
+    private fun openTheApp() {
+        viewModel.baseUrlOverride = server.url("/v1").toString()
+        app.setContent {
+            VolleyStatTheme { VolleyStatApp(editorVideo = { _, _, _ -> remember { FakeControl(10_000).video } }, clipPlayer = { _, _, _, _ -> ClipPlaceholder() }) }
+        }
         app.onAllNodesWithText("$HOME_TEAM - $AWAY_TEAM", substring = true).onFirst().performClick()
+    }
+
+    private fun openTheReport() {
+        openTheApp()
         waitFor(text(R.string.report_open_review, RALLIES))
     }
 
@@ -247,6 +261,125 @@ class ReviewQuestionsFlowTest {
         assertEquals(listOf("s1" to "JERSEY:14", "s2" to "JERSEY:14", "s3" to "UNKNOWN_PLAYER"), decisions.filter { it.first.startsWith("s") })
     }
 
+    @Test fun anOpenNumberFieldAndItsNumberStayWithTheirCardWhenTheNextOneAsksTheSame() {
+        // Two scorer questions in a row: the winner and the type of rally 2 are answered already.
+        answers.putAll(mapOf("w1" to "HOME", "t1" to "ATTACK", "w2" to "HOME", "t2" to "BLOCK", "w3" to "AWAY", "t3" to "UNSURE"))
+        openTheApp()
+        waitFor(text(R.string.report_details_missing, 1, RALLIES))
+        app.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
+        app.onNodeWithText(text(R.string.action_go_review)).performScrollTo().performClick()
+        waitFor(text(R.string.review_question_scorer))
+        tap(text(R.string.review_type_jersey))
+        app.onNode(hasSetTextAction()).performTextInput("14")
+        app.onNode(hasSetTextAction()).performImeAction()
+
+        waitFor(text(R.string.review_position, 6, 8))
+        assertEquals(listOf("s1" to "JERSEY:14"), decisions.toList())
+        assertEquals("the field of rally 1 does not stand open on rally 2", 0, app.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
+        tap(text(R.string.review_type_jersey))
+        assertEquals("", app.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+    }
+
+    @Test fun theQuestionWhoScoredOffersTheRosterOfTheTeamThatWonTheRally() {
+        seed(match.copy(homeTeamId = "h", awayTeamId = "a"), listOf(Team("h", HOME_TEAM, listOf(Player("p1", "Deniz", 7))), Team("a", AWAY_TEAM, listOf(Player("p2", "Ece", 9)))))
+        openTheReview()
+        tap(text(R.string.review_ask_details))
+        attackBy(AWAY_TEAM)
+        val home = text(R.string.review_jersey_named, 7, "Deniz")
+        val away = text(R.string.review_jersey_named, 9, "Ece")
+        assertEquals(listOf(true, false), listOf(shown(away), shown(home)))
+        app.onNodeWithText(away).performScrollTo().performClick()
+
+        attackBy(HOME_TEAM)
+        assertEquals(listOf(true, false), listOf(shown(home), shown(away)))
+        app.onNodeWithText(home).performScrollTo().performClick()
+        waitFor(text(R.string.review_position, 7, 7))
+        assertEquals(listOf("s1" to "JERSEY:9", "s2" to "JERSEY:7"), decisions.filter { it.first.startsWith("s") })
+    }
+
+    /** Answers the three winners, the second one with "not sure", and goes back to the report from the end. */
+    private fun answerWithRallyTwoUnsure() {
+        waitFor(text(R.string.review_position, 1, RALLIES))
+        tap(HOME_TEAM)
+        waitFor(text(R.string.review_position, 2, RALLIES))
+        tap(text(R.string.review_unsure))
+        waitFor(text(R.string.review_position, 3, RALLIES))
+    }
+
+    @Test fun aFirstReadThatFailsStillLeadsToTheRallyWhenItIsAskedForAgain() {
+        openTheReview()
+        tap(text(R.string.review_ask_winner))
+        answerWithRallyTwoUnsure()
+        back()
+        waitFor(text(R.string.report_score_stopped, 2))
+        // The cards of this visit are still in memory, on rally 3, while the first read of the next one fails.
+        cardsFail = true
+        tap(text(R.string.action_go_to_rally, 2))
+        waitFor(text(R.string.review_load_failed))
+        app.onNodeWithText(text(R.string.review_position, 3, RALLIES)).assertIsDisplayed()
+        cardsFail = false
+        app.onNodeWithText(text(R.string.action_retry)).performScrollTo().performClick()
+        waitFor(text(R.string.review_position, 2, RALLIES))
+
+        // The screen has shown what it was opened for. The next failure and its retry leave the person where they went.
+        tap(text(R.string.review_next))
+        waitFor(text(R.string.review_position, 3, RALLIES))
+        cardsFail = true
+        app.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
+        waitFor(text(R.string.review_load_failed))
+        cardsFail = false
+        app.onNodeWithText(text(R.string.action_retry)).performScrollTo().performClick()
+        // With the type of rally 1 the card of rally 3 is the fourth of four.
+        waitFor(text(R.string.review_position, 4, 4))
+        // And so does the way to the range editor and back.
+        app.onNodeWithText(text(R.string.review_fix_rally)).performScrollTo().performClick()
+        waitFor(text(R.string.action_end_here))
+        val reads = scopes.size
+        back()
+        app.waitUntil(20_000) { app.waitForIdle(); scopes.size > reads && !viewModel.analysis.value.readingCards }
+        app.onNodeWithText(text(R.string.review_position, 4, 4)).assertIsDisplayed()
+    }
+
+    @Test fun cardsThatDoNotComeAtTheEndAreSaidToBeMissingUntilTheRetryBringsThem() {
+        (1..RALLIES).forEach { answers["w$it"] = "HOME" }
+        openTheApp()
+        waitFor(text(R.string.report_details_missing, RALLIES, RALLIES))
+        app.onNodeWithText(text(R.string.report_review_video)).performScrollTo().performClick()
+        waitFor(text(R.string.review_empty_title))
+        cardsFail = true
+        app.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
+        waitFor(text(R.string.review_load_failed))
+        assertEquals("the server holds a question for each of these rallies", false, shown(text(R.string.review_empty_title)))
+        tap(text(R.string.action_retry))
+        waitFor(text(R.string.review_load_failed))
+        assertEquals(false, shown(text(R.string.review_empty_title)))
+
+        cardsFail = false
+        tap(text(R.string.action_retry))
+        waitFor(text(R.string.review_end_open_details, RALLIES))
+        assertEquals(false, shown(text(R.string.review_load_failed)))
+        tap(text(R.string.review_go_open))
+        waitFor(text(R.string.review_question_action))
+    }
+
+    @Test fun comingBackFromTheRallyListWithoutAConnectionDoesNotCallEverythingDecided() {
+        (1..RALLIES).forEach { answers["w$it"] = "HOME" }
+        openTheApp()
+        waitFor(text(R.string.report_details_missing, RALLIES, RALLIES))
+        app.onNodeWithText(text(R.string.report_review_video)).performScrollTo().performClick()
+        waitFor(text(R.string.review_empty_title))
+        tap(text(R.string.rallies_title))
+        waitFor(text(R.string.rallies_help))
+        cardsFail = true
+        back()
+        waitFor(text(R.string.review_load_failed))
+        assertEquals(false, shown(text(R.string.review_empty_title)))
+        cardsFail = false
+        tap(text(R.string.action_retry))
+        waitFor(text(R.string.review_empty_title))
+        assertEquals(false, shown(text(R.string.review_load_failed)))
+    }
+
     @Test fun theNoticeOfTheReportOpensExactlyTheRallyTheScoreStopsAt() {
         openTheReview()
         tap(text(R.string.review_ask_winner))
@@ -276,9 +409,7 @@ class ReviewQuestionsFlowTest {
 
     @Test fun theSwitchOnTheReportBringsTheDetailQuestionsOfPointsThatAreDecided() {
         (1..RALLIES).forEach { answers["w$it"] = "HOME" }
-        ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = server.url("/v1").toString()
-        app.setContent { VolleyStatTheme { VolleyStatApp(clipPlayer = { _, _, _, _ -> ClipPlaceholder() }) } }
-        app.onAllNodesWithText("$HOME_TEAM - $AWAY_TEAM", substring = true).onFirst().performClick()
+        openTheApp()
         waitFor(text(R.string.report_details_missing, RALLIES, RALLIES))
         app.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
         app.onNodeWithText(text(R.string.action_go_review)).performScrollTo().performClick()

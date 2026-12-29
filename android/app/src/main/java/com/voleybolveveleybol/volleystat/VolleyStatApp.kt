@@ -367,7 +367,7 @@ fun VolleyStatApp(
     }
 
     @Composable
-    fun ReviewRoute(match: MatchRecord?, route: String, atRally: String? = null, atScoreStop: Boolean = false) {
+    fun ReviewRoute(entry: NavBackStackEntry, match: MatchRecord?, route: String, atRally: String? = null, atScoreStop: Boolean = false) {
         val videoId = match?.check?.videoId
         if (match == null || videoId == null) {
             LaunchedEffect(Unit) { leave(route) }
@@ -386,15 +386,16 @@ fun VolleyStatApp(
         // editor or the rally list, stays on the card it shows, which a correction may have chosen.
         // After the system ended the app, the screen comes back as opened and without its cards: the
         // user may have answered the rally it was opened for long ago, so it goes to the first open card.
-        // The screen counts as opened once it has shown its cards. Until then every load, a retry after a
-        // failed one included, still asks for the card it was opened for.
+        // The screen counts as opened once a read of its own has brought its cards, or once the user went on without
+        // it. The cards of an earlier visit are no such read: they may still be in memory while the first one fails.
         var opened by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(shown.job?.id) {
             if (shown.job != null) {
-                if (opened) viewModel.loadReview(keepCursor = true) else viewModel.loadReview(atRally = atRally, atScoreStop = atScoreStop)
+                if (opened) viewModel.loadReview(keepCursor = true, screen = entry.id)
+                else viewModel.loadReview(atRally = atRally, atScoreStop = atScoreStop, screen = entry.id)
             }
         }
-        LaunchedEffect(shown.deck != null) { if (shown.deck != null) opened = true }
+        LaunchedEffect(shown.reviewOpenedOn) { if (shown.reviewOpenedOn == entry.id) opened = true }
         // The scorer belongs to the side that won the rally, as answered on that rally's winner card.
         val winner = shown.card?.let { shown.deck?.winnerOf(it) }
         ReviewScreen(
@@ -409,7 +410,7 @@ fun VolleyStatApp(
             },
             onBack = { nav.popBackStack() },
             clip = { card -> playback(match, videoId, card.id) { from -> clipPlayer(from.url, card.clipStartMs, card.clipEndMs, from.headers) } },
-            onRetry = { viewModel.retryReview(match.localId, atRally.takeIf { !opened }, atScoreStop && !opened) },
+            onRetry = { viewModel.retryReview(match.localId) },
             onFixRally = { card -> go(Routes.rally(match.localId, card.rallyId)) },
             // The list may already be below, when this review was opened from it. Going back to it keeps the
             // way back short: review and list would otherwise pile up, two screens for every round.
@@ -862,11 +863,11 @@ fun VolleyStatApp(
                     )
                 }
             }
-            composable(Routes.REVIEW) { entry -> ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW) }
+            composable(Routes.REVIEW) { entry -> ReviewRoute(entry, match(entry.arguments?.getString("id")), Routes.REVIEW) }
             composable(Routes.REVIEW_AT) { entry ->
-                ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW_AT, atRally = entry.arguments?.getString("rally"))
+                ReviewRoute(entry, match(entry.arguments?.getString("id")), Routes.REVIEW_AT, atRally = entry.arguments?.getString("rally"))
             }
-            composable(Routes.REVIEW_STOP) { entry -> ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW_STOP, atScoreStop = true) }
+            composable(Routes.REVIEW_STOP) { entry -> ReviewRoute(entry, match(entry.arguments?.getString("id")), Routes.REVIEW_STOP, atScoreStop = true) }
             composable(Routes.REPORT) { entry ->
                 val match = match(entry.arguments?.getString("id"))
                 if (match == null) {

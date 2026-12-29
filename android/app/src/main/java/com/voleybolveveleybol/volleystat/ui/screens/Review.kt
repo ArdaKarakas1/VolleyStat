@@ -277,21 +277,26 @@ private fun DetailQuestionsChoice(onChoose: (Boolean) -> Unit) {
     )
 }
 
-/** What one kind of undecided card means for the report: how many there are, and what the report does with their rallies. */
+/**
+ * What one kind of undecided card means for the report: how many there are, and what the report does with their rallies. Cards
+ * that are answered are no open cards, so no button of the screen leads to them. The row does, with [first] and [onGo].
+ */
 @Composable
-private fun EndRow(title: String, body: String) = VsCard {
+private fun EndRow(title: String, body: String, first: ReviewCard? = null, onGo: (ReviewCard) -> Unit = {}) = VsCard {
     Text(title, style = MaterialTheme.typography.titleSmall)
     Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (first != null) SecondaryButton(stringResource(R.string.action_go_to_rally, first.rallySequence), onClick = { onGo(first) })
 }
 
 /**
- * Past the last card. The report treats an open winner, a "not sure", an open detail question and an unsure type each in its
- * own way, so each has its own count and its own sentence. Only a review without any of them says that everything is decided.
+ * Past the last card. The report treats an open winner, a "not sure", an open detail question, an unsure type and an unknown
+ * player each in its own way, so each has its own count and its own sentence. Only a review without an open card and without a
+ * rally that has no winner says that everything is decided, and only while its cards are [current]: the server may hold others.
  */
 @Composable
-private fun ReviewEnd(tally: ReviewTally) {
+private fun ReviewEnd(tally: ReviewTally, current: Boolean, onGo: (ReviewCard) -> Unit) {
     val decided = tally.stop == null && tally.openDetails == 0
-    if (decided) {
+    if (decided && current) {
         EmptyState(R.drawable.ic_task_alt, stringResource(R.string.review_empty_title), stringResource(R.string.review_empty_body))
     } else {
         SectionTitle(stringResource(R.string.review_end_title))
@@ -300,7 +305,39 @@ private fun ReviewEnd(tally: ReviewTally) {
     if (tally.openWinners > 0) EndRow(stringResource(R.string.review_end_open_winners, tally.openWinners), stringResource(R.string.review_end_open_winners_body))
     if (tally.unsureWinners > 0) EndRow(stringResource(R.string.review_end_unsure_winners, tally.unsureWinners), stringResource(R.string.review_end_unsure_winners_body))
     if (tally.openDetails > 0) EndRow(stringResource(R.string.review_end_open_details, tally.openDetails), stringResource(R.string.review_end_open_details_body))
-    if (tally.unsureTypes > 0) EndRow(stringResource(R.string.review_end_unsure_types, tally.unsureTypes), stringResource(R.string.review_end_unsure_types_body))
+    if (tally.unsureTypes > 0) EndRow(stringResource(R.string.review_end_unsure_types, tally.unsureTypes), stringResource(R.string.review_end_unsure_types_body), tally.unsureType, onGo)
+    if (tally.unknownPlayers > 0) EndRow(stringResource(R.string.review_end_unknown_players, tally.unknownPlayers), stringResource(R.string.review_end_unknown_players_body), tally.unknownPlayer, onGo)
+}
+
+/**
+ * The ways out of the end of the review, the first one filled. They stand one above the other. On a screen that is wider than high
+ * they stand side by side, because three rows of buttons leave a phone that lies on its side no room for what the end has to say.
+ */
+@Composable
+private fun EndButtons(vararg buttons: EndButton) {
+    val beside = lyingDown()
+    val button: @Composable (Int, Modifier) -> Unit = { index, modifier ->
+        val it = buttons[index]
+        // A third of a low screen has room for the words of a button, or for its picture and half of them.
+        if (index == 0) PrimaryButton(it.text, it.onClick, modifier, it.enabled, it.icon.takeUnless { beside }) else SecondaryButton(it.text, it.onClick, modifier, it.enabled)
+    }
+    if (beside) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons.indices.forEach { button(it, Modifier.weight(1f)) } }
+    } else {
+        buttons.indices.forEach { button(it, Modifier) }
+    }
+}
+
+private class EndButton(val text: String, val icon: Int? = null, val enabled: Boolean = true, val onClick: () -> Unit)
+
+/** The screen is wider than high, so [FlowScaffold] puts the clip beside the questions and little height is left for them. */
+@Composable
+private fun lyingDown() = LocalConfiguration.current.run { screenWidthDp > screenHeightDp }
+
+@Composable
+private fun CardsLoading() = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+    Text(stringResource(R.string.review_loading), style = MaterialTheme.typography.bodyMedium)
 }
 
 /**
@@ -331,6 +368,8 @@ fun ReviewScreen(
     // Without a job there are no cards to wait for. The screen says why instead of spinning.
     val jobProblem = analysis.jobProblem
     val loadFailed = analysis.reviewProblem == ReviewProblem.LOAD_FAILED
+    // The last read brought nothing. A new one may be on its way already; until it ends the cards are the old ones.
+    val outdated = loadFailed || analysis.cardReads.failed
     // Cards the user skipped stay open. Past the last card the screen must not say that everything is decided.
     val firstOpen = deck?.cards?.indexOfFirst { it.open } ?: -1
     val tally = remember(deck) { deck?.tally() }
@@ -360,18 +399,20 @@ fun ReviewScreen(
             if (card == null) {
                 // The rally the set score stops at comes first: everything the report counts after it waits for this one answer.
                 val stop = deck.cards.indexOfFirst { it.id == tally?.stop?.id }
-                if (stop >= 0) {
-                    PrimaryButton(stringResource(R.string.action_go_to_rally, deck.cards[stop].rallySequence), onClick = { onMove(stop - analysis.cursor) }, icon = R.drawable.ic_fact_check)
-                    if (firstOpen >= 0 && firstOpen != stop) SecondaryButton(stringResource(R.string.review_go_open), onClick = { onMove(firstOpen - analysis.cursor) })
-                    SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
-                } else if (firstOpen >= 0) {
-                    PrimaryButton(stringResource(R.string.review_go_open), onClick = { onMove(firstOpen - analysis.cursor) }, icon = R.drawable.ic_fact_check)
-                    SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
+                val goStop = if (stop < 0) null else EndButton(stringResource(R.string.action_go_to_rally, deck.cards[stop].rallySequence), R.drawable.ic_fact_check) { onMove(stop - analysis.cursor) }
+                val goOpen = if (firstOpen < 0 || firstOpen == stop) null else EndButton(stringResource(R.string.review_go_open), R.drawable.ic_fact_check) { onMove(firstOpen - analysis.cursor) }
+                val report = EndButton(stringResource(R.string.action_open_report), R.drawable.ic_bar_chart, onClick = onOpenReport)
+                if (outdated) {
+                    // The cards of now come first: the buttons after them lead by the cards from before.
+                    val retry = EndButton(stringResource(R.string.action_retry), enabled = !analysis.readingCards, onClick = onRetry)
+                    EndButtons(*listOfNotNull(retry, goStop ?: goOpen, report).toTypedArray())
+                } else if (goStop != null || goOpen != null) {
+                    EndButtons(*listOfNotNull(goStop, goOpen, report).toTypedArray())
                 } else {
-                    PrimaryButton(stringResource(R.string.action_open_report), onOpenReport, icon = R.drawable.ic_bar_chart)
                     // Every card is answered. The next step towards an exact score is the list: a rally the analyzer missed has no card.
-                    SecondaryButton(stringResource(R.string.rallies_title), onOpenRallies)
-                    if (deck.cards.isNotEmpty()) SecondaryButton(stringResource(R.string.review_previous), onClick = { onMove(-1) })
+                    val list = EndButton(stringResource(R.string.rallies_title), onClick = onOpenRallies)
+                    val previous = EndButton(stringResource(R.string.review_previous)) { onMove(-1) }.takeIf { deck.cards.isNotEmpty() }
+                    EndButtons(*listOfNotNull(report, list, previous).toTypedArray())
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -386,27 +427,36 @@ fun ReviewScreen(
         when {
             deck == null && jobProblem != null -> Notice(stringResource(jobProblemText(jobProblem)), if (jobProblem == JobLoad.UNREACHABLE) Tone.NEGATIVE else Tone.CAUTION)
             deck == null && loadFailed -> Notice(stringResource(R.string.review_load_failed), Tone.NEGATIVE)
-            deck == null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text(stringResource(R.string.review_loading), style = MaterialTheme.typography.bodyMedium)
-            }
+            deck == null -> CardsLoading()
             card == null -> {
-                ReviewEnd(tally ?: deck.tally())
+                when (analysis.reviewProblem) {
+                    ReviewProblem.LOAD_FAILED -> Notice(stringResource(R.string.review_load_failed), Tone.NEGATIVE)
+                    // The card that was refused was the last one, or the only one, so nothing stands in its place.
+                    ReviewProblem.CARD_GONE -> Notice(stringResource(R.string.review_card_gone), Tone.CAUTION)
+                    else -> if (analysis.readingCards) CardsLoading()
+                }
+                ReviewEnd(tally ?: deck.tally(), current = !outdated && !analysis.readingCards) { target -> onMove(deck.cards.indexOf(target) - analysis.cursor) }
                 VsCard { DetailQuestionsSwitch(detail == true, onDetail) }
             }
             asksForDetails -> DetailQuestionsChoice(onDetail)
             else -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.review_rally, card.rallySequence, formatClock(card.clipStartMs)), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
-                    )
-                    // Not while an answer or a correction is on its way: the editor would open on a list that is about to change.
-                    TextButton(onClick = { onFixRally(card) }, enabled = !analysis.saving && !analysis.correcting) { Text(stringResource(R.string.review_fix_rally)) }
+                val rally: @Composable () -> Unit = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.review_rally, card.rallySequence, formatClock(card.clipStartMs)), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+                        )
+                        // Not while an answer or a correction is on its way: the editor would open on a list that is about to change.
+                        TextButton(onClick = { onFixRally(card) }, enabled = !analysis.saving && !analysis.correcting) { Text(stringResource(R.string.review_fix_rally)) }
+                    }
                 }
+                // A phone on its side has height for the question and its first answers, or for this line and the question.
+                val questionFirst = lyingDown()
+                if (!questionFirst) rally()
 
                 when (analysis.reviewProblem) {
                     ReviewProblem.STALE -> Notice(stringResource(R.string.review_stale), Tone.CAUTION)
+                    ReviewProblem.CARD_GONE -> Notice(stringResource(R.string.review_card_gone), Tone.CAUTION)
                     ReviewProblem.SAVE_FAILED -> Notice(stringResource(R.string.review_save_failed), Tone.NEGATIVE)
                     // The cards on screen are the ones from before the failed load.
                     ReviewProblem.LOAD_FAILED -> {
@@ -471,6 +521,8 @@ fun ReviewScreen(
                         }
                     }
                 }
+
+                if (questionFirst) rally()
 
                 // Not while an answer is on its way: its cards were asked for with the switch as it stands.
                 VsCard { DetailQuestionsSwitch(detail == true, onDetail, enabled = enabled) }

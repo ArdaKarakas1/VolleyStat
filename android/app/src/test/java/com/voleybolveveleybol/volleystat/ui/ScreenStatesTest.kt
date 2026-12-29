@@ -40,6 +40,7 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import com.voleybolveveleybol.volleystat.AnalysisUi
 import com.voleybolveveleybol.volleystat.RemovalFailure
 import com.voleybolveveleybol.volleystat.AppUiState
+import com.voleybolveveleybol.volleystat.CardReads
 import com.voleybolveveleybol.volleystat.JobLoad
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RecordingFile
@@ -98,7 +99,9 @@ import com.voleybolveveleybol.volleystat.model.PlayerLine
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.filter
+import androidx.compose.ui.test.onSiblings
 import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.autofill.ContentType
@@ -214,6 +217,82 @@ class ScreenStatesTest {
         assertEquals(false, shown("Set skor"))
         compose.onNodeWithText(text(R.string.review_go_open)).performClick()
         assertEquals("to the open question about the type of rally 1", listOf(-3), moves)
+    }
+
+    /** The sentence that stands in one card with [title]: a count and what the report does with it belong together. */
+    private fun assertUnder(title: String, body: Int) = compose.onNodeWithText(title).onSiblings().filter(hasText(text(body))).assertCountEquals(1)
+
+    @Test fun everyKindOfUndecidedCardHasItsOwnCountAndItsOwnSentence() {
+        val moves = mutableListOf<Int>()
+        val cards = arrayOf(
+            card(1, "HOME"), typeCard(1, "ATTACK"), scorerCard(1, ReviewCard.UNKNOWN_PLAYER),
+            card(2, "HOME"), typeCard(2, null), card(3, "HOME"), typeCard(3, null), card(4, "AWAY"), typeCard(4, null), card(5, "AWAY"), typeCard(5, null), card(6, "HOME"), typeCard(6, null),
+            card(7, "HOME"), typeCard(7, ReviewCard.UNSURE), card(8, "HOME"), typeCard(8, ReviewCard.UNSURE), card(9, "HOME"), typeCard(9, ReviewCard.UNSURE), card(10, "HOME"), typeCard(10, ReviewCard.UNSURE),
+            card(11, ReviewCard.UNSURE), card(12, ReviewCard.UNSURE), card(13, null), card(14, null), card(15, null),
+        )
+        review(atTheEnd(*cards), onMove = { moves += it }, detail = true)
+
+        assertUnder(text(R.string.review_end_open_winners, 3), R.string.review_end_open_winners_body)
+        assertUnder(text(R.string.review_end_unsure_winners, 2), R.string.review_end_unsure_winners_body)
+        assertUnder(text(R.string.review_end_open_details, 5), R.string.review_end_open_details_body)
+        assertUnder(text(R.string.review_end_unsure_types, 4), R.string.review_end_unsure_types_body)
+        assertUnder(text(R.string.review_end_unknown_players, 1), R.string.review_end_unknown_players_body)
+        // The rally by its number on the list, and not by a count or by the place of its card.
+        compose.onNodeWithText(text(R.string.review_end_stop, 11)).assertExists()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 11)).performClick()
+        // The two kinds that are answered hold no open card. Their rows lead to the first one of each.
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 7)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 1)).performScrollTo().performClick()
+        assertEquals(listOf("c11", "t7", "s1"), moves.map { cards[cards.size + it].id })
+    }
+
+    private fun scorerCard(sequence: Int, answer: String?) = card(sequence, answer).copy(id = "s$sequence", questionType = ReviewCard.SCORER, scope = "DETAIL")
+
+    @Test fun aReviewWhoseOnlyGapIsAnUnknownPlayerSaysSoBesideThatEveryRallyIsDecided() {
+        // The report names the same number: its points without a player are the ones this row counts.
+        val moves = mutableListOf<Int>()
+        review(atTheEnd(card(1, "HOME"), typeCard(1, "ACE"), scorerCard(1, ReviewCard.UNKNOWN_PLAYER)), onMove = { moves += it }, detail = true)
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unknown_players, 1)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 1)).performScrollTo().performClick()
+        assertEquals(listOf(-1), moves)
+    }
+
+    @Test fun theChoiceOfTheQuestionsExplainsEachAnswerUnderItsOwnName() {
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1)), detail = null)
+        compose.onNode(hasClickAction() and hasText(text(R.string.review_ask_winner)) and hasText(text(R.string.review_ask_winner_body))).assertIsDisplayed()
+        compose.onNode(hasClickAction() and hasText(text(R.string.review_ask_details)) and hasText(text(R.string.review_ask_details_body))).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_ask_note, text(R.string.review_details_switch))).assertIsDisplayed()
+    }
+
+    @Test fun cardsThatDidNotLoadAtTheEndAreNotCalledDecidedAndCanBeAskedForAgain() {
+        var retries = 0
+        var ui by mutableStateOf(atTheEnd(card(1, "HOME")).copy(cardReads = CardReads(asked = 2, settled = 2, failed = true), reviewProblem = ReviewProblem.LOAD_FAILED))
+        show { ReviewScreen(match, ui, true, emptyList(), {}, {}, {}, {}, {}, { retries++ }) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_load_failed)).assertIsDisplayed()
+        listOf(R.string.review_empty_title, R.string.review_empty_body).forEach { assertEquals(false, shown(text(it))) }
+        compose.onNodeWithText(text(R.string.review_end_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_retry)).performClick()
+        assertEquals(1, retries)
+
+        // While the app asks again it still knows nothing more, and the button does not send a second request.
+        ui = ui.copy(cardReads = CardReads(asked = 3, settled = 2, failed = true), reviewProblem = null)
+        compose.onNodeWithText(text(R.string.review_loading)).assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.review_empty_title)))
+        compose.onNodeWithText(text(R.string.action_retry)).assertIsNotEnabled()
+
+        ui = ui.copy(cardReads = CardReads(asked = 3, settled = 3))
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.action_retry)))
+    }
+
+    @Test fun aCardThatIsGoneIsNamedOnTheCardAfterItAndAtTheEnd() {
+        var ui by mutableStateOf(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1), reviewProblem = ReviewProblem.CARD_GONE))
+        show { ReviewScreen(match, ui, false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_card_gone)).performScrollTo().assertIsDisplayed()
+        ui = atTheEnd(card(1, "HOME")).copy(reviewProblem = ReviewProblem.CARD_GONE)
+        compose.onNodeWithText(text(R.string.review_card_gone)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
     }
 
     @Test fun theSwitchForTheDetailQuestionsAlsoStandsAtTheEndOfTheReview() {
@@ -333,7 +412,7 @@ class ScreenStatesTest {
         show { ReportScreen(match, ReportLoad.READY, stoppedAfterThreeMatches, {}, {}, {}, {}, {}) }
         // Each side keeps its own count of matches won.
         compose.onNodeWithText("2+ - 1+").assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_matches_at_least, 2, 1)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.report_matches_spoken, "A Takımı: en az 2", "B Takımı: en az 1")).assertIsDisplayed()
         // The sets won of every part are a lower bound as well, and a screen reader says so.
         assertEquals(2, compose.onAllNodesWithText("3+ - 0+").fetchSemanticsNodes().size)
         compose.onNodeWithText("0+ - 3+").performScrollTo().assertIsDisplayed()
@@ -345,7 +424,7 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.report_part_stopped_note)).performScrollTo().assertIsDisplayed()
         assertFalse(shown(text(R.string.report_part_after_match_note)))
         // The open set is spoken as open, not only marked with a sign.
-        val spoken = text(R.string.report_part_sets, "25-22, " + text(R.string.report_set_open, 2) + ": 24-23")
+        val spoken = text(R.string.rallies_set_header, 1) + ". A Takımı: 25, B Takımı: 22. " + text(R.string.report_set_open, 2) + ". A Takımı: 24, B Takımı: 23"
         compose.onNodeWithContentDescription(spoken).performScrollTo().assertIsDisplayed()
     }
 
@@ -379,10 +458,24 @@ class ScreenStatesTest {
             assertEquals(2, compose.onAllNodesWithText(it).fetchSemanticsNodes().size)
         }
         compose.onNodeWithText(text(R.string.report_part_sets, "25-24…")).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_part_sets, text(R.string.report_set_open, 1) + ": 25-24")).assertIsDisplayed()
-        // Sets that all ended need no words beyond their scores.
-        assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.report_part_sets, "25-20, 25-18, 25-10")).fetchSemanticsNodes().size)
+        compose.onNodeWithContentDescription(text(R.string.report_set_open, 1) + ". A Takımı: 25, B Takımı: 24").assertIsDisplayed()
+        // A set that ended says whose points are whose as well.
+        val ended = listOf(18 to 25, 20 to 25, 23 to 25).mapIndexed { index, (home, away) -> text(R.string.rallies_set_header, index + 1) + ". A Takımı: $home, B Takımı: $away" }.joinToString(". ")
+        compose.onNodeWithContentDescription(ended).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(text(R.string.report_part_after_match_note)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun theSetScoreIsReadAloudWithTheNamesOfTheTeams() {
+        var shownReport by mutableStateOf(report("PARTIAL").copy(matches = listOf(part(SetScore(1, 25, 21, true), SetScore(2, 7, 9, false)))))
+        show { ReportScreen(match, ReportLoad.READY, shownReport, {}, {}, {}, {}, {}) }
+        compose.onNodeWithText("1+ - 0+").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Set skoru. A Takımı: en az 1, B Takımı: en az 0").assertIsDisplayed()
+        compose.onNodeWithContentDescription("1. set. A Takımı: 25, B Takımı: 21").assertIsDisplayed()
+        compose.onNodeWithContentDescription("2. set sürüyor. A Takımı: 7, B Takımı: 9").assertIsDisplayed()
+
+        shownReport = report("MEASURED")
+        compose.onNodeWithText("1 - 0").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Set skoru. A Takımı: 1, B Takımı: 0").assertIsDisplayed()
     }
 
     /** A row of two numbers under the names of the teams: one stop for a screen reader, which hears the label, then home, then away. */
@@ -549,9 +642,11 @@ class ScreenStatesTest {
         var reviews = 0
         show { ReportScreen(match, ReportLoad.READY, withoutDetails, { reviews++ }, {}, {}, {}, {}, detail = asked, onDetail = { asked = it }) }
         compose.onNodeWithText(text(R.string.report_details_missing, 18, 21)).performScrollTo().assertIsDisplayed()
-        assertEquals("the way to the questions waits for the switch", false, shown(text(R.string.action_go_review)))
+        listOf(R.string.action_go_review, R.string.report_details_way).forEach { assertEquals("the way to the questions waits for the switch", false, shown(text(it))) }
         compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
         assertTrue(asked)
+        // Some of these points may have the answer "not sure". The review holds no open question for them, so the card names the other way too.
+        compose.onNodeWithText(text(R.string.report_details_way)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(text(R.string.action_go_review)).performScrollTo().performClick()
         assertEquals(1, reviews)
     }
