@@ -175,7 +175,7 @@ class AccountTextsTest {
         val sentences = listOf(
             string(R.string.start_body), string(R.string.start_body_link), string(R.string.start_body_any, string(R.string.action_create_account)),
             string(R.string.register_code_empty_ok), string(R.string.register_code_invalid_open), string(R.string.privacy_signup_open),
-            string(R.string.upload_one_unfinished),
+            string(R.string.upload_one_unfinished), string(R.string.upload_one_unfinished_listed),
         )
         val label = string(R.string.action_have_signup_code)
         sentences.forEach { shown -> assertTrue(shown, shown.isNotBlank() && shown.endsWith(".")) }

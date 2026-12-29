@@ -49,6 +49,9 @@ class AccountStandIn : AutoCloseable {
      */
     @Volatile var teams: org.json.JSONArray = org.json.JSONArray()
 
+    /** The matches GET /matches answers with, whatever the session, as [teams] does. Empty by default. */
+    @Volatile var matches: org.json.JSONArray = org.json.JSONArray()
+
     /** Routes as "METHOD /path" that answer this way instead of as the stand-in would, while they are in here. */
     val answers = ConcurrentHashMap<String, () -> MockResponse>()
 
@@ -145,6 +148,7 @@ class AccountStandIn : AutoCloseable {
                 }
             }
             "GET /teams" -> ok(JSONObject().put("teams", teams))
+            "GET /matches" -> ok(JSONObject().put("matches", matches))
             "POST /me/delete" -> when {
                 signedIn == null -> refuse(401, "AUTH_REQUIRED")
                 body.getString("password") != signedIn.password -> refuse(403, "PASSWORD_WRONG")

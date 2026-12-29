@@ -68,6 +68,9 @@
     <!-- Matches -->
     <string name="matches_empty_title">Henüz maç yok</string>
     <string name="matches_empty_body">Yüklediğin her maç bu listede durur.</string>
+    <!-- The app asks the server for the matches of the account, and has no answer yet or got none. It names no reason. -->
+    <string name="matches_loading">Uygulama maçları alıyor</string>
+    <string name="matches_load_failed">Uygulama bu hesabın maçlarını sunucudan alamadı.</string>
     <string name="status_upload_pending">Yükleme bekliyor</string>
     <string name="status_uploading">Yükleniyor</string>
     <string name="status_no_connection">Bağlantı bekliyor</string>
@@ -374,10 +377,12 @@
     <string name="upload_error_source">Uygulama videoyu telefondan okuyamadı. Video silinmiş ya da taşınmış olabilir.</string>
     <string name="upload_error_refused">Sunucu yüklemeyi kabul etmedi.</string>
     <!-- Slice B3: the server's limits, worded with the numbers the server sent (docs/API_V1.md, Depolama sınırları). -->
-    <string name="upload_quota_personal">Sunucu bu hesabın kişisel maç videolarına %1$s yer ayırdı. Sunucu bu hesaba en çok %2$s yer ayırır. Yeni video için önce eski bir maçı silebilirsin.</string>
+    <string name="upload_quota_personal">Sunucu bu hesabın kişisel maç videolarına %1$s yer ayırdı. Sunucu bu hesaba en çok %2$s yer ayırır. Yeni video için önce eski bir maçı silebilirsin. Sen bir maçı silince sunucu o maçın raporunu, istatistiklerini ve verdiğin kararları da siler.</string>
     <string name="upload_quota_server">Sunucu bütün hesapların kişisel maç videolarına en çok %1$s yer ayırır. Bu video kalan yere sığmadı. Video telefonunda kalır. Yüklemeyi sonra yeniden deneyebilirsin.</string>
     <!-- Slice B4: 409 QUOTA_EXCEEDED, scope PERSONAL, reason UNFINISHED_UPLOAD. Every account opened without an operator code meets it. -->
     <string name="upload_one_unfinished">Bu hesabın bitmemiş bir kişisel video yüklemesi var. Sunucu bu hesaptan aynı anda tek bir bitmemiş kişisel yükleme kabul eder. O yükleme bitince ya da sunucu onu silince bu videoyu yeniden gönderebilirsin. Sunucu bir gün boyunca parça almayan yüklemeyi siler.</string>
+    <!-- The same after the app has read the account's matches: the other match stands on that list. -->
+    <string name="upload_one_unfinished_listed">Bu hesabın bitmemiş bir kişisel video yüklemesi var. Sunucu bu hesaptan aynı anda tek bir bitmemiş kişisel yükleme kabul eder. O yükleme bitince bu videoyu yeniden gönderebilirsin. O yüklemeyi istemiyorsan maçını Maçlar listesinden silebilirsin. Sunucu bir gün boyunca parça almayan yüklemeyi kendisi siler.</string>
     <!-- The server had this match and no longer has it. The buttons below start the upload again or remove the match (action_cancel_upload). -->
     <string name="upload_gone">Sunucuda bu maçın yüklemesi yok. Bu maçı başka bir telefondan sildiysen yüklemeyi iptal edebilirsin. Yeniden denersen uygulama maçı sunucuda yeniden açar ve videoyu baştan gönderir.</string>
     <string name="upload_storage_full">Bu videonun yüklemesi ve varsa süren öteki yüklemeler bitince sunucunun diskindeki boş yer %1$s sınırının altına inerdi. Sunucu bu yüzden yüklemeyi durdurdu. Video telefonunda kalır. Yüklemeyi sonra yeniden deneyebilirsin.</string>
@@ -396,6 +401,15 @@
     <string name="action_remove_from_phone">Telefondan Kaldır</string>
     <string name="remove_from_phone_title">Bu maçı telefondan kaldırayım mı?</string>
     <string name="remove_from_phone_body">Uygulama maç kaydını yalnız bu telefondan siler ve sunucuya bir istek göndermez. Telefonundaki video dosyası kalır.</string>
+    <!-- The same for a match whose video is not on this phone. -->
+    <string name="remove_from_phone_body_no_video">Uygulama maç kaydını yalnız bu telefondan siler ve sunucuya bir istek göndermez.</string>
+    <!-- A match the server had and no longer has. The button is action_delete_match. -->
+    <string name="match_gone_title">Sunucuda bu maç artık yok</string>
+    <string name="match_gone_body">Uygulama bu yüzden maçın videosunu ve raporunu sunucudan alamaz. Maçı başka bir telefondan sildiysen bu telefondaki kaydı da silebilirsin.</string>
+    <!-- A match without a video on this phone and without a whole one on the server. The button is action_delete_match. -->
+    <string name="upload_unfinished_title">Bu maçın yüklemesi bitmedi</string>
+    <string name="server_video_absent_title">Sunucuda bu maçın videosu yok</string>
+    <string name="no_phone_video_body">Bu telefondaki kayıtta video dosyası yok, bu yüzden uygulama videoyu buradan gönderemez. Yükleme başka bir telefonda başladıysa onu o telefondan sürdürebilirsin. O telefon yanında yoksa ya da uygulamayı yeniden kurduysan maçı silip videoyu yeni bir maçla gönderebilirsin.</string>
     <string name="stage_upload">Video yükleme</string>
     <string name="stage_upload_done">Sunucu videoyu aldı.</string>
     <string name="stage_check">Dosya kontrolü</string>
@@ -447,6 +461,10 @@
     <string name="delete_title">Bu maçı sileyim mi?</string>
     <string name="delete_body_uploaded">Uygulama maç kaydını siler. Sunucu bu maçın videosunu, analiz sonuçlarını, verdiğin kararları ve maç bilgilerini siler. Telefonundaki video dosyası kalır.</string>
     <string name="delete_body_local">Uygulama maç kaydını siler. Telefonundaki video dosyası kalır.</string>
+    <!-- The bodies for a match whose video is not on this phone: the server has the whole video, a part of it or none, or the match is gone there. -->
+    <string name="delete_body_no_phone_video">Sunucu bu maçın videosunu, analiz sonuçlarını, verdiğin kararları ve maç bilgilerini siler. Uygulama maçı listeden kaldırır. Bu telefondaki kayıtta video dosyası yok. Videonun başka bir kopyası yoksa video geri gelmez.</string>
+    <string name="delete_body_server_rest">Sunucu bu maç için tuttuğu her şeyi siler. Maçın videosunu başka bir telefon gönderiyorsa o yükleme durur. Uygulama maçı listeden kaldırır.</string>
+    <string name="delete_body_record">Uygulama maç kaydını siler.</string>
     <string name="warn_low_resolution">Çözünürlük 720p altında. Top ve forma numaraları net görünmez.</string>
     <string name="warn_low_frame_rate">Kare hızı düşük. Hızlı toplar karelerin arasında kaybolabilir.</string>
     <string name="warn_portrait">Kamera videoyu dikey çekmiş. Sahanın tamamı kadraja girmeyebilir.</string>

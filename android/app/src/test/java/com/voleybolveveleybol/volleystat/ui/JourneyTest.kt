@@ -109,6 +109,8 @@ class JourneyTest {
         tap(R.string.nav_profile)
         app.onNodeWithText(text(R.string.profile_today)).assertIsDisplayed()
         tap(R.string.nav_matches)
+        // The tab lists the matches of the account, which arrive from GET /matches off the main thread.
+        waitFor(text(R.string.matches_empty_title))
         app.onNodeWithText(text(R.string.matches_empty_title)).assertIsDisplayed()
         tap(R.string.nav_home)
         app.onNodeWithText(text(R.string.home_new_match_body)).assertIsDisplayed()

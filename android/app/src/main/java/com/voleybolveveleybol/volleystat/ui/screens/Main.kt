@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.voleybolveveleybol.volleystat.AppUiState
+import com.voleybolveveleybol.volleystat.MatchList
 import com.voleybolveveleybol.volleystat.FEEDBACK_ADDRESS
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ServerTest
@@ -84,6 +85,7 @@ import com.voleybolveveleybol.volleystat.ui.components.StatusChip
 import com.voleybolveveleybol.volleystat.ui.components.TeamBadge
 import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.components.VsCard
+import com.voleybolveveleybol.volleystat.ui.components.announced
 import com.voleybolveveleybol.volleystat.ui.formatBytes
 import com.voleybolveveleybol.volleystat.ui.formatDay
 import com.voleybolveveleybol.volleystat.ui.percentOf
@@ -202,10 +204,14 @@ private fun NewMatchCard(onClick: () -> Unit) {
 
 /**
  * What is not finished: unfinished uploads, rejected files, analysis in progress, stopped analyses, open reviews, marks that are
- * still on the phone and files without an analysis. The last ones stand at the end: nothing runs there and the person has nothing to do, and Home shows only the first few.
+ * still on the phone, files without an analysis, matches whose video is neither here nor whole on the server and matches the server
+ * no longer has. From the files without an analysis on they stand at the end: nothing runs there and the person has nothing to go on
+ * with, and Home shows only the first few.
  */
 internal fun unfinished(matches: List<MatchRecord>): List<MatchRecord> =
-    matches.filter { it.status != MatchStatus.REPORT_READY || it.marksOpen }.sortedBy { it.status == MatchStatus.FILE_ACCEPTED }
+    matches.filter { it.status != MatchStatus.REPORT_READY || it.marksOpen }.sortedBy {
+        it.gone || it.status in setOf(MatchStatus.FILE_ACCEPTED, MatchStatus.UPLOAD_UNFINISHED, MatchStatus.NO_SERVER_VIDEO)
+    }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -226,6 +232,8 @@ fun HomeScreen(
     // The teams the server holds (slice B4). While the list is unread, or its read failed, the row names no count: "Henüz
     // takım yok" would be false for an account with teams.
     val serverTeams = state.serverTeams.teams
+    // The same for the matches of the account: the phone alone does not know what another phone sent.
+    val read = state.matchList == MatchList.READ
     val attention = unfinished(state.matches)
     TabScaffold {
         Text(
@@ -263,7 +271,7 @@ fun HomeScreen(
         }
         VsCard(padding = PaddingValues(vertical = 4.dp)) {
             ListRow(R.drawable.ic_calendar_today, stringResource(R.string.home_matches),
-                if (state.matches.isEmpty()) stringResource(R.string.home_no_matches) else pluralStringResource(R.plurals.count_matches, state.matches.size, state.matches.size), onOpenMatches)
+                if (state.matches.isNotEmpty()) pluralStringResource(R.plurals.count_matches, state.matches.size, state.matches.size) else if (read) stringResource(R.string.home_no_matches) else null, onOpenMatches)
             RowDivider()
             ListRow(
                 R.drawable.ic_apparel, stringResource(R.string.home_teams),
@@ -276,9 +284,9 @@ fun HomeScreen(
             )
             RowDivider()
             ListRow(R.drawable.ic_bar_chart, stringResource(R.string.home_reports),
-                if (reports == 0) stringResource(R.string.home_no_reports) else pluralStringResource(R.plurals.count_reports, reports, reports), onOpenMatches)
+                if (reports > 0) pluralStringResource(R.plurals.count_reports, reports, reports) else if (read) stringResource(R.string.home_no_reports) else null, onOpenMatches)
         }
-        if (state.matches.isEmpty()) {
+        if (state.matches.isEmpty() && read) {
             VsCard(padding = PaddingValues(vertical = 4.dp)) {
                 ListRow(R.drawable.ic_videocam, stringResource(R.string.home_guide_title), stringResource(R.string.home_guide_body), onOpenGuide)
             }
@@ -305,15 +313,21 @@ fun HomeScreen(
 }
 
 @Composable
-fun MatchesScreen(state: AppUiState, onNewMatch: () -> Unit, onOpenMatch: (MatchRecord) -> Unit) {
+fun MatchesScreen(state: AppUiState, onNewMatch: () -> Unit, onOpenMatch: (MatchRecord) -> Unit, onRetry: () -> Unit = {}) {
     TabScaffold {
         ScreenTitle(stringResource(R.string.nav_matches))
-        if (state.matches.isEmpty()) {
-            EmptyState(R.drawable.ic_calendar_today, stringResource(R.string.matches_empty_title), stringResource(R.string.matches_empty_body)) {
+        when {
+            // A read that failed says nothing here: the matches are the last ones the server gave.
+            state.matches.isNotEmpty() -> state.matches.forEach { match -> MatchCard(match, state.upload, onClick = { onOpenMatch(match) }) }
+            // Unread is no empty list: the app waits for the server's answer.
+            state.matchList == MatchList.UNREAD -> Waiting(stringResource(R.string.matches_loading))
+            state.matchList == MatchList.FAILED -> {
+                Notice(stringResource(R.string.matches_load_failed), Tone.NEGATIVE, Modifier.announced())
+                SecondaryButton(stringResource(R.string.action_retry), onRetry)
+            }
+            else -> EmptyState(R.drawable.ic_calendar_today, stringResource(R.string.matches_empty_title), stringResource(R.string.matches_empty_body)) {
                 PrimaryButton(stringResource(R.string.home_new_match), onNewMatch, icon = R.drawable.ic_add)
             }
-        } else {
-            state.matches.forEach { match -> MatchCard(match, state.upload, onClick = { onOpenMatch(match) }) }
         }
     }
 }

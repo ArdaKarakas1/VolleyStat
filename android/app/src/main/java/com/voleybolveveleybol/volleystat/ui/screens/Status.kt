@@ -36,7 +36,9 @@ import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.marksOpen
 import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.VideoCheck
+import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
 import com.voleybolveveleybol.volleystat.ui.components.Notice
 import com.voleybolveveleybol.volleystat.ui.components.PrimaryButton
@@ -94,6 +96,9 @@ private fun warningText(code: String): Int? = when (code) {
  *
  * A match the server does not show to this account (403 NOT_A_MEMBER on the upload, the job or the
  * removal) offers one way only: [onRemoveFromPhone], which sends nothing to the server.
+ *
+ * A match the server no longer has, and one whose video this phone does not have and the server does not have whole, offer one way
+ * too: the deletion.
  */
 @Composable
 fun StatusScreen(
@@ -111,6 +116,8 @@ fun StatusScreen(
     onRemoveFromPhone: () -> Unit = {},
     /** Opens the screen on which the user marks the rallies while watching. Null where the match can not open it. */
     onMark: (() -> Unit)? = null,
+    /** The app has read the account's matches from the server, so every match of the account stands on the list of Maçlar. */
+    listRead: Boolean = false,
 ) {
     val own = upload?.takeIf { it.matchId == match.localId }
     val check = match.check
@@ -128,17 +135,22 @@ fun StatusScreen(
     val jobLoad = if (analysis.matchId == match.localId) analysis.jobLoad else JobLoad.LOADING
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
     // The server answered NOT_A_MEMBER: it does not show this match to this account, and every call about it gets the same answer.
-    val noAccess = own?.refusal == UploadRefusal.NoAccess || jobLoad == JobLoad.NO_ACCESS || removalFailure == RemovalFailure.NO_ACCESS
+    // A match without a video on both sides has no other call whose answer could say so, and the mark of the lists speaks for it.
+    val noAccess = own?.refusal == UploadRefusal.NoAccess || jobLoad == JobLoad.NO_ACCESS || removalFailure == RemovalFailure.NO_ACCESS ||
+        (match.noAccess && match.video == null && check == null)
+    val gone = !noAccess && match.status == MatchStatus.GONE
+    // Nothing goes on here: the server has nothing to show, and this phone has nothing to send.
+    val ended = gone || (!noAccess && match.video == null && check == null)
     var confirmPhoneRemoval by rememberSaveable { mutableStateOf(false) }
     // The way out of an analysis that found nothing: the user makes the list. Where the server takes no rally there is none.
-    val markInstead = onMark?.takeIf { check != null && !noAccess && job?.state == AnalysisSummary.FAILED && job.offersMarking }
+    val markInstead = onMark?.takeIf { check != null && !noAccess && !gone && job?.state == AnalysisSummary.FAILED && job.offersMarking }
     val markLabel = markLabel(match)
     // A person is making the list of this match, and it is not known to be whole. No headline calls the match ready for that long.
     val goesOn = job?.byHand == true && match.copy(analysis = job.summary).marksOpen
     val marks = match.marking
     val markOn = onMark?.takeIf {
         when {
-            noAccess || check == null -> false
+            noAccess || gone || check == null -> false
             // A list that a person makes is often not complete when they leave. They go on from here. On any other list a rally that
             // the server refused, or one without an end, waits for them on the marking screen and nowhere else.
             job != null -> job.offersMarking && (job.byHand || (job.summary.hasList && (marks?.refused?.isNotEmpty() == true || marks?.openServeMs != null)))
@@ -163,6 +175,18 @@ fun StatusScreen(
             detail = null
             fraction = 0f
             ringIcon = R.drawable.ic_lock
+        }
+        gone -> {
+            headline = stringResource(R.string.match_gone_title)
+            detail = stringResource(R.string.match_gone_body)
+            fraction = 0f
+            ringIcon = R.drawable.ic_error
+        }
+        check == null && match.video == null -> {
+            headline = stringResource(if (match.session.uploadId != null) R.string.upload_unfinished_title else R.string.server_video_absent_title)
+            detail = stringResource(R.string.no_phone_video_body)
+            fraction = 0f
+            ringIcon = R.drawable.ic_upload
         }
         // The app does not know why it gets no answer, so it names no cause. The ring keeps what the server already has.
         check == null && connectionLost -> {
@@ -297,10 +321,12 @@ fun StatusScreen(
         actions = {
             when {
                 noAccess -> PrimaryButton(stringResource(R.string.action_remove_from_phone), { confirmPhoneRemoval = true })
+                ended -> PrimaryButton(stringResource(R.string.action_delete_match), { confirmRemove = true })
                 check == null && uploading -> SecondaryButton(stringResource(R.string.action_pause), onPause, enabled = own?.pausedByUser != true)
                 check == null && deadEnd -> Unit
                 check == null -> PrimaryButton(
-                    stringResource(if (own?.failure == UploadFailure.SERVER_REFUSED || own?.failure == UploadFailure.CHECKSUM_KEEPS_FAILING) R.string.action_retry else R.string.action_resume),
+                    // An upload the server no longer has does not go on. It starts over.
+                    stringResource(if (match.gone || own?.failure == UploadFailure.SERVER_REFUSED || own?.failure == UploadFailure.CHECKSUM_KEEPS_FAILING) R.string.action_retry else R.string.action_resume),
                     onResume, enabled = !busyElsewhere,
                 )
                 goesOn && markOn != null -> {
@@ -332,7 +358,7 @@ fun StatusScreen(
                 }
                 else -> Unit
             }
-            if (check == null && !noAccess) {
+            if (check == null && !noAccess && !ended) {
                 TextButton(onClick = { confirmRemove = true }, modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.touchTarget)) {
                     Text(stringResource(R.string.action_cancel_upload), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
                 }
@@ -353,7 +379,7 @@ fun StatusScreen(
             Text(match.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        if (!noAccess) MarksNotice(marks, analysis.takeIf { it.matchId == match.localId })
+        if (!noAccess) MarksNotice(marks, analysis.takeIf { it.matchId == match.localId }, gone = gone)
         // Two buttons, and each does something else with the same video. The main one is named first.
         if (markInstead != null) {
             val mark = stringResource(R.string.analysis_failed_mark_help, markLabel)
@@ -366,7 +392,10 @@ fun StatusScreen(
             Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
             MarksNotice(marks, null, noAccess = true)
         }
-        own?.failure?.takeUnless { noAccess }?.let { failure ->
+        // The mark outlives the refusal it came with, for the next start of the app too.
+        if (match.gone && !ended && !uploading && own?.refusal != UploadRefusal.UploadGone) Notice(stringResource(R.string.upload_gone), Tone.CAUTION)
+        // Once the server has the video, how its upload stopped before is of no use to anybody.
+        own?.failure?.takeUnless { noAccess || check != null }?.let { failure ->
             val what = when (failure) {
                 UploadFailure.SERVER_UNREACHABLE -> stringResource(R.string.upload_error_unreachable)
                 UploadFailure.TOO_LARGE -> stringResource(R.string.upload_error_too_large)
@@ -377,7 +406,8 @@ fun StatusScreen(
                     is UploadRefusal.ServerQuota -> stringResource(R.string.upload_quota_server, formatBytesInText(refusal.limitBytes))
                     is UploadRefusal.StorageFull -> stringResource(R.string.upload_storage_full, formatBytesInText(refusal.floorBytes))
                     // The rule's own text: the answer's numbers name the space the account holds, so the text names none.
-                    UploadRefusal.OneUnfinished -> stringResource(R.string.upload_one_unfinished)
+                    // It names the list of Maçlar as the way out only when that list has the other match.
+                    UploadRefusal.OneUnfinished -> stringResource(if (listRead) R.string.upload_one_unfinished_listed else R.string.upload_one_unfinished)
                     UploadRefusal.UploadGone -> stringResource(R.string.upload_gone)
                     UploadRefusal.NoAccess, null -> stringResource(R.string.upload_error_refused)
                 }
@@ -389,7 +419,7 @@ fun StatusScreen(
             Notice(what + kept + next, if (deadEnd) Tone.NEGATIVE else Tone.CAUTION)
         }
         // Without access this match has no upload to start, so the other upload holds nothing up.
-        if (busyElsewhere && !noAccess) Notice(stringResource(R.string.upload_busy), Tone.NEUTRAL)
+        if (busyElsewhere && !noAccess && !ended) Notice(stringResource(R.string.upload_busy), Tone.NEUTRAL)
         if (removalFailure != null && !noAccess) {
             Notice(
                 stringResource(when (removalFailure) {
@@ -403,8 +433,8 @@ fun StatusScreen(
             )
         }
 
-        // The stages describe the server's work on a match; without access the server shows none of it.
-        if (!noAccess) VsCard {
+        // The stages describe the server's work on a match; without access the server shows none of it, and here none goes on.
+        if (!noAccess && !ended) VsCard {
             val fileOk = check?.status == VideoCheck.READY
             StageList(
                 listOf(
@@ -478,23 +508,26 @@ fun StatusScreen(
                 )
             )
         }
-        if (!noAccess) check?.warnings?.mapNotNull(::warningText)?.forEach { Notice(stringResource(it), Tone.CAUTION) }
+        if (!noAccess && !gone) check?.warnings?.mapNotNull(::warningText)?.forEach { Notice(stringResource(it), Tone.CAUTION) }
     }
 
     if (confirmPhoneRemoval) {
         // The dialog covers the notice, and its button is the one that takes the marks along.
         val waiting = marks?.waiting ?: 0
-        val body = stringResource(R.string.remove_from_phone_body) + if (waiting > 0) " " + stringResource(R.string.mark_only_here_no_access, waiting) else ""
+        val body = stringResource(if (match.video != null) R.string.remove_from_phone_body else R.string.remove_from_phone_body_no_video) + if (waiting > 0) " " + stringResource(R.string.mark_only_here_no_access, waiting) else ""
         ConfirmDialog(
             stringResource(R.string.remove_from_phone_title), body, stringResource(R.string.action_remove_from_phone),
             onConfirm = { confirmPhoneRemoval = false; onRemoveFromPhone() }, onDismiss = { confirmPhoneRemoval = false },
         )
     }
     if (confirmRemove && !noAccess) {
-        val uploaded = check != null
+        // Everything but an upload that this phone can go on with is a deletion.
+        val uploaded = check != null || ended
         ConfirmDialog(
             stringResource(if (uploaded) R.string.delete_title else R.string.cancel_title),
             stringResource(when {
+                gone -> if (match.video != null) R.string.delete_body_local else R.string.delete_body_record
+                match.video == null -> if (check != null) R.string.delete_body_no_phone_video else R.string.delete_body_server_rest
                 uploaded -> R.string.delete_body_uploaded
                 match.session.uploadId != null -> R.string.cancel_body
                 else -> R.string.delete_body_local

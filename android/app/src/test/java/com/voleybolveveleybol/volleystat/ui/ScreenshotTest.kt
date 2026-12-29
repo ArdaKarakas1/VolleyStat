@@ -64,6 +64,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.ServerSection
 import com.voleybolveveleybol.volleystat.ui.screens.StartScreen
 import com.voleybolveveleybol.volleystat.AppUiState
 import com.voleybolveveleybol.volleystat.JobLoad
+import com.voleybolveveleybol.volleystat.MatchList
 import com.voleybolveveleybol.volleystat.MarkTrouble
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ReportLoad
@@ -292,7 +293,7 @@ class ScreenshotTest {
         shot("02_ana_ekran_baglanti_bekliyor") {
             HomeScreen(state.copy(upload = state.upload!!.copy(connectionLost = true), matches = listOf(uploading, match("m4"), finished)), {}, {}, {}, {}, {})
         }
-        shot("02_ana_ekran_bos") { HomeScreen(AppUiState(), {}, {}, {}, {}, {}) }
+        shot("02_ana_ekran_bos") { HomeScreen(AppUiState(matchList = MatchList.READ), {}, {}, {}, {}, {}) }
         shot("02_ana_ekran_koyu", dark = true) { HomeScreen(state, {}, {}, {}, {}, {}) }
         // The keystore could not seal the session.
         shot("02_ana_ekran_oturum_saklanamadi") { HomeScreen(state.copy(account = state.account.copy(sessionNotKept = true)), {}, {}, {}, {}, {}) }
@@ -312,6 +313,33 @@ class ScreenshotTest {
         shot("profil") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
         // The privacy lines sit below the first screen; a tall window keeps all of them in one picture.
         shotOn("profil_gizlilik", "+w411dp-h2600dp-port") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
+    }
+
+    /** The matches of the account on a phone that sent none of them, and what the app says while it has no answer. */
+    @Test fun theMatchesOnAnotherPhone() {
+        fun copy(of: MatchRecord, homeTeam: String) = of.copy(localId = homeTeam, homeTeam = homeTeam, video = null)
+        val started = copy(match("s1", check = null, session = UploadSession("abc", "srv", "up", 1_337_000_000)), "Kuzey Gençlik")
+        val empty = copy(match("s2", check = null, session = UploadSession("abc", "srv", null, 0, matchConfirmed = true)), "Sahil Spor")
+        val gone = match("s3", analysis = finished.analysis, name = "Hazırlık Maçı").lost()
+        val matches = state.copy(upload = null, matchList = MatchList.READ, matches = listOf(copy(finished, "A Takımı"), started, empty, gone))
+        fun screen(match: MatchRecord): @Composable () -> Unit = { StatusScreen(match, null, AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}) }
+        listOf(false, true).forEach { dark ->
+            val suffix = if (dark) "_koyu" else ""
+            shot("maclar_ikinci_telefon$suffix", dark = dark) { MatchesScreen(matches, {}, {}) }
+            shot("maclar_alinamadi$suffix", dark = dark) { MatchesScreen(AppUiState(matchList = MatchList.FAILED), {}, {}) }
+            shot("07_yukleme_bitmedi_video_yok$suffix", dark = dark, content = screen(started))
+            shot("07_mac_sunucuda_yok$suffix", dark = dark, content = screen(gone))
+            shot("07_yukleme_sunucuda_yok$suffix", dark = dark, content = screen(uploading.lost()))
+        }
+        shot("maclar_aliniyor") { MatchesScreen(AppUiState(), {}, {}) }
+        shot("02_ana_ekran_yanit_yok") { HomeScreen(AppUiState(), {}, {}, {}, {}, {}) }
+        shotOn("kucuk_buyuk_yazi_maclar_ikinci_telefon", "+w320dp-h568dp-port", fontScale = 1.5f) { MatchesScreen(matches, {}, {}) }
+        shotOn("kucuk_buyuk_yazi_maclar_alinamadi", "+w320dp-h568dp-port", fontScale = 1.5f) { MatchesScreen(AppUiState(matchList = MatchList.FAILED), {}, {}) }
+        // A tall window of the same width shows all of what a small phone scrolls through.
+        listOf("07_yukleme_bitmedi_video_yok" to started, "07_mac_sunucuda_yok" to gone, "07_yukleme_sunucuda_yok" to uploading.lost()).forEach { (name, match) ->
+            shotOn("kucuk_buyuk_yazi_$name", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(match))
+            shotOn("kucuk_buyuk_yazi_${name}_tamami", "+w320dp-h1300dp-port", fontScale = 1.5f, content = screen(match))
+        }
     }
 
     /** The recordings of the app's camera: free, in a setup, with a match, unreadable, and a copy on its way or at its end. */
@@ -591,6 +619,7 @@ class ScreenshotTest {
         // Slice B4: the one-unfinished-upload rule in its own words.
         val (unfinishedMatch, unfinished) = refused(UploadRefusal.OneUnfinished, "QUOTA_EXCEEDED")
         shot("07_yukleme_tek_yarim", content = screen(unfinishedMatch, unfinished, AnalysisUi()))
+        shot("07_yukleme_tek_yarim_maclarda") { StatusScreen(unfinishedMatch, unfinished, AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}, listRead = true) }
         shot("07_erisim_yok", content = screen(strangerMatch, stranger, AnalysisUi()))
         shot("07_erisim_yok_koyu", dark = true, content = screen(strangerMatch, stranger, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_erisim_yok", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(strangerMatch, stranger, AnalysisUi()))

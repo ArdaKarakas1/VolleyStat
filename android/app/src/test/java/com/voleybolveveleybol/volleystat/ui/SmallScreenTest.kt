@@ -63,6 +63,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.RalliesScreen
 import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MarkRalliesScreen
 import com.voleybolveveleybol.volleystat.model.Span
+import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.RallyMark
 import com.voleybolveveleybol.volleystat.model.Marking
@@ -961,6 +962,22 @@ class SmallScreenTest {
                 assertReadable("what waits, on $phone", word(text(R.string.mark_waiting_list, 1)))
             }
             on(phone, content = { RalliesScreen(match(), empty, {}, {}, {}, {}, {}, {}, onMark = {}) }) { reach("the way out of an empty list on $phone", button(text(R.string.mark_open))) }
+        }
+    }
+
+    /** The longest texts about a match that has nothing to go on with here, and the question before its deletion. */
+    @Test fun aMatchWithoutAVideoSaysWhyOnTheSmallestPhone() {
+        val copy = match().copy(video = null, session = UploadSession("sha", "srv", "up", 4))
+        val whole = copy.copy(check = VideoCheck("v1", VideoCheck.READY, null, 1920, 1080, 30.0, 60_000, "h264", emptyList()))
+        listOf(smallest, large, largest).forEach { phone ->
+            on(phone, content = { StatusScreen(copy, null, AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}) }) {
+                listOf(R.string.upload_unfinished_title, R.string.no_phone_video_body).forEach { assertReadable("${text(it)} on $phone", word(text(it))) }
+                reach("the deletion on $phone", button(text(R.string.action_delete_match)))
+            }
+            on(phone, content = { StatusScreen(whole, null, AnalysisUi("m1", JobLoad.NO_JOB), null, {}, {}, {}, {}, {}, {}, {}) }) {
+                compose.onNode(hasContentDescription(text(R.string.action_delete_match))).performClick()
+                assertReadable("the question on $phone", word(text(R.string.delete_body_no_phone_video)))
+            }
         }
     }
 

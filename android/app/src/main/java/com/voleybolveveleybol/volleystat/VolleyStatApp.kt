@@ -711,7 +711,7 @@ fun VolleyStatApp(
             }
             composable(Routes.MATCHES) {
                 LaunchedEffect(Unit) { viewModel.refreshMatches() }
-                MatchesScreen(state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open)
+                MatchesScreen(state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open, onRetry = viewModel::refreshMatches)
             }
             composable(Routes.TEAMS) {
                 LaunchedEffect(Unit) { viewModel.loadTeams() }
@@ -949,7 +949,8 @@ fun VolleyStatApp(
                     LaunchedEffect(Unit) { leave(Routes.STATUS, toHome = true) }
                 } else {
                     // Follow the job from the moment the server accepted the file, and stop when the screen closes.
-                    val ready = match.check?.status == com.voleybolveveleybol.volleystat.model.VideoCheck.READY
+                    // A match the server no longer has has no job to follow.
+                    val ready = match.check?.status == com.voleybolveveleybol.volleystat.model.VideoCheck.READY && !match.gone
                     DisposableEffect(match.localId, ready) {
                         if (ready) viewModel.watchAnalysis(match.localId)
                         onDispose { viewModel.stopWatchingAnalysis() }
@@ -965,6 +966,7 @@ fun VolleyStatApp(
                         // Sends nothing to the server. Once the record is gone this route leaves for Home.
                         onRemoveFromPhone = { viewModel.removeFromPhone(match.localId) },
                         onMark = { go(Routes.mark(match.localId)) },
+                        listRead = state.matchList == MatchList.READ,
                     )
                 }
             }

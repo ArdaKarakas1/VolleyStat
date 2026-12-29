@@ -239,7 +239,7 @@ private fun roleName(role: TeamRole) = stringResource(if (role == TeamRole.CAPTA
 
 /** A line that says the app is waiting for the server. */
 @Composable
-private fun Waiting(text: String) {
+internal fun Waiting(text: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 24.dp).announced(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
         Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -49,6 +49,7 @@ import com.voleybolveveleybol.volleystat.RemovalFailure
 import com.voleybolveveleybol.volleystat.AppUiState
 import com.voleybolveveleybol.volleystat.CardReads
 import com.voleybolveveleybol.volleystat.JobLoad
+import com.voleybolveveleybol.volleystat.MatchList
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RecordingFile
 import com.voleybolveveleybol.volleystat.ReportLoad
@@ -1284,6 +1285,146 @@ class ScreenStatesTest {
         assertEquals("the row opens the Teams tab", 1, opened)
     }
 
+    // ----- The matches of the account (ADR-0126) -----
+
+    /** Only the server knows what other phones of the account sent, so the app claims an empty account only after its answer. */
+    @Test fun homeAndTheMatchesTabCallTheAccountEmptyOnlyAfterTheAnswer() {
+        var state by mutableStateOf(AppUiState())
+        var home by mutableStateOf(true)
+        var retries = 0
+        show { if (home) HomeScreen(state, {}, {}, {}, {}, {}) else MatchesScreen(state, {}, {}, onRetry = { retries++ }) }
+        val claims = listOf(R.string.home_no_matches, R.string.home_no_reports, R.string.home_guide_title, R.string.matches_empty_body)
+        fun claimed() = claims.filter { shown(text(it)) }
+        for (unknown in listOf(MatchList.UNREAD, MatchList.FAILED)) {
+            home = true
+            state = AppUiState(matchList = unknown)
+            compose.onNodeWithText(text(R.string.home_matches)).performScrollTo().assertIsDisplayed()
+            assertEquals("Home, $unknown", emptyList<Int>(), claimed())
+            assertFalse("Home names no failure", shown(text(R.string.matches_load_failed)))
+            home = false
+            compose.waitForIdle()
+            assertEquals("the list, $unknown", emptyList<Int>(), claimed())
+            assertEquals(unknown == MatchList.UNREAD, shown(text(R.string.matches_loading)))
+            assertEquals(unknown == MatchList.FAILED, shown(text(R.string.matches_load_failed)))
+            assertEquals(unknown == MatchList.FAILED, shown(text(R.string.action_retry)))
+        }
+        compose.onNodeWithText(text(R.string.action_retry)).performClick()
+        assertEquals(1, retries)
+
+        state = AppUiState(matchList = MatchList.READ)
+        compose.onNodeWithText(text(R.string.matches_empty_body)).assertIsDisplayed()
+        home = true
+        compose.waitForIdle()
+        assertEquals(claims - R.string.matches_empty_body, claimed())
+
+        // A match without a report: whether another phone made one is as unknown as the matches are.
+        state = AppUiState(matches = listOf(match), matchList = MatchList.FAILED)
+        compose.waitForIdle()
+        assertEquals(emptyList<Int>(), claimed())
+        state = state.copy(matchList = MatchList.READ)
+        compose.waitForIdle()
+        assertEquals(listOf(R.string.home_no_reports), claimed())
+        // The last known matches stand there without a word about the read that failed.
+        home = false
+        state = state.copy(matchList = MatchList.FAILED)
+        compose.onNodeWithText(match.title).assertIsDisplayed()
+        assertFalse(shown(text(R.string.matches_load_failed)))
+    }
+
+    private val copy = match.copy(localId = "srv", video = null, session = UploadSession("sha", "srv", null, 0, matchConfirmed = true))
+
+    /** Nothing goes on with these matches from this phone. Each screen says why, names no bytes and offers the deletion alone. */
+    @Test fun aMatchWithNothingToGoOnWithSaysWhyAndOffersTheDeletionAlone() {
+        val unfinishedCopy = copy.copy(check = null, session = copy.session.copy(uploadId = "up", sentBytes = 400_000_000))
+        val emptyCopy = copy.copy(check = null)
+        val cases = listOf(
+            Triple(unfinishedCopy, R.string.upload_unfinished_title to R.string.no_phone_video_body, R.string.delete_body_server_rest),
+            Triple(emptyCopy, R.string.server_video_absent_title to R.string.no_phone_video_body, R.string.delete_body_server_rest),
+            Triple(copy.lost(), R.string.match_gone_title to R.string.match_gone_body, R.string.delete_body_record),
+            Triple(match.lost(), R.string.match_gone_title to R.string.match_gone_body, R.string.delete_body_local),
+        )
+        var shownMatch by mutableStateOf(unfinishedCopy)
+        var removals = 0
+        show { StatusScreen(shownMatch, UploadProgress("other", running = true), AnalysisUi(), null, {}, {}, { removals++ }, {}, {}, {}, {}, onMark = {}) }
+        cases.forEachIndexed { number, (of, words, question) ->
+            shownMatch = of
+            compose.onNodeWithText(text(words.first)).assertIsDisplayed()
+            compose.onNodeWithText(text(words.second)).assertIsDisplayed()
+            listOf(
+                R.string.action_retry, R.string.action_resume, R.string.action_cancel_upload, R.string.action_start_analysis, R.string.mark_open,
+                R.string.upload_busy, R.string.stage_upload, R.string.upload_gone,
+            ).forEach { assertFalse("case $number: ${text(it)}", shown(text(it))) }
+            assertFalse("no part of a video", shown("400"))
+            compose.onNode(hasClickAction() and hasText(text(R.string.action_delete_match))).performClick()
+            compose.onNodeWithText(text(R.string.delete_title)).assertIsDisplayed()
+            compose.onNodeWithText(text(question)).assertIsDisplayed()
+            compose.onNode(hasClickAction() and hasText(text(R.string.action_delete)) and hasAnyAncestor(isDialog())).performClick()
+            assertEquals(number + 1, removals)
+        }
+    }
+
+    /** The account can lose its access to such a match too. Only the lists ask about it, so their mark stands for the answer. */
+    @Test fun theDialogsPromiseNoVideoFileOnAPhoneThatHasNone() {
+        var shownMatch by mutableStateOf(copy)
+        show { StatusScreen(shownMatch, null, AnalysisUi(shownMatch.localId, JobLoad.READY, job(AnalysisSummary.COMPLETE)), null, {}, {}, {}, {}, {}, {}, {}) }
+        compose.onNodeWithContentDescription(text(R.string.action_delete_match)).performClick()
+        compose.onNodeWithText(text(R.string.delete_body_no_phone_video)).assertIsDisplayed()
+        compose.onNode(hasClickAction() and hasText(text(R.string.action_give_up)) and hasAnyAncestor(isDialog())).performClick()
+        shownMatch = copy.copy(check = null, noAccess = true)
+        compose.onNodeWithText(text(R.string.match_no_access_title)).assertIsDisplayed()
+        compose.onNode(hasClickAction() and hasText(text(R.string.action_remove_from_phone))).performClick()
+        compose.onNodeWithText(text(R.string.remove_from_phone_body_no_video)).assertIsDisplayed()
+        assertFalse(shown("video dosyası kalır"))
+    }
+
+    /** Marks that wait for a match the server no longer has can go nowhere. The deletion takes them along, and the screen says so. */
+    @Test fun aMatchThatIsGoneSaysWhatHappensToTheMarksOnThePhone() {
+        val marking = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME")))
+        show { StatusScreen(copy.copy(marking = marking).lost(), null, AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.mark_only_here, 1)).performScrollTo().assertIsDisplayed()
+        assertFalse(shown(text(R.string.mark_resume)))
+    }
+
+    /** The fact lives in the match, so the screen says it with the refusal and after the next start of the app, once each time. */
+    @Test fun anUploadTheServerNoLongerHasSaysSoAndStartsOverOnlyByATap() {
+        val lost = unfinished.lost()
+        var upload by mutableStateOf<UploadProgress?>(refused(UploadRefusal.UploadGone, "UPLOAD_NOT_FOUND"))
+        var starts = 0
+        show { StatusScreen(lost, upload, AnalysisUi(), null, {}, { starts++ }, {}, {}, {}, {}, {}) }
+        for (progress in listOf(upload, null, UploadProgress(lost.localId, failure = UploadFailure.SERVER_UNREACHABLE))) {
+            upload = progress
+            compose.waitForIdle()
+            compose.onAllNodesWithText(text(R.string.upload_gone)).assertCountEquals(1)
+            assertFalse("the server holds no part of the video", shown("400"))
+            compose.onNodeWithText(text(R.string.action_retry)).performClick()
+        }
+        assertEquals(3, starts)
+        upload = UploadProgress(lost.localId, UploadPhase.CONNECTING, running = true)
+        compose.waitForIdle()
+        assertFalse("the person has decided", shown(text(R.string.upload_gone)))
+    }
+
+    @Test fun aRefusedUploadIsForgottenOnceTheServerHasTheVideo() {
+        var shownMatch by mutableStateOf(unfinished)
+        show { StatusScreen(shownMatch, refused(null, "INTERNAL"), AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}) }
+        assertTrue(shown(text(R.string.upload_error_refused)))
+        shownMatch = match
+        compose.waitForIdle()
+        assertFalse(shown(text(R.string.upload_error_refused)))
+    }
+
+    @Test fun theListsNameAMatchThatCanNotGoOnAndPutItLast() {
+        val gone = match.copy(localId = "gone").lost()
+        val started = copy.copy(localId = "started", check = null, session = copy.session.copy(uploadId = "up"))
+        val empty = copy.copy(localId = "empty", check = null)
+        val lostUpload = unfinished.copy(localId = "lost").lost()
+        val waits = unfinished.copy(localId = "waits")
+        assertEquals(listOf("waits", "gone", "started", "empty", "lost"), unfinished(listOf(gone, started, empty, lostUpload, waits)).map { it.localId })
+        show { MatchesScreen(AppUiState(matches = listOf(gone, started, empty)), {}, {}) }
+        listOf(R.string.status_gone, R.string.status_upload_unfinished, R.string.status_no_server_video).forEach { compose.onNodeWithText(text(it)).assertIsDisplayed() }
+        assertFalse("no bar over a file this phone does not have", shown("%"))
+    }
+
     @Test fun homeNamesNoRuleForASetupWithTheStandardRule() {
         show { HomeScreen(AppUiState(draft = Draft(name = "Hazırlık Maçı")), {}, {}, {}, {}, {}) }
         compose.onNodeWithText(text(R.string.home_draft_title)).performScrollTo().assertIsDisplayed()
@@ -1995,7 +2136,7 @@ class ScreenStatesTest {
         val reported = match.copy(analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 3), noAccess = true)
         val analyzing = match.copy(localId = "m2", homeTeam = "C Takımı", awayTeam = "D Takımı", noAccess = true,
             analysis = AnalysisSummary("j2", AnalysisSummary.PROCESSING, mock = false, reviewOpen = 0, reviewTotal = 0))
-        val state = signedIn.copy(matches = listOf(reported, analyzing))
+        val state = signedIn.copy(matches = listOf(reported, analyzing), matchList = MatchList.READ)
         show { HomeScreen(state, {}, {}, {}, {}, {}) }
         assertEquals(2, compose.onAllNodesWithText(text(R.string.status_no_access)).fetchSemanticsNodes().size)
         assertFalse(shown(text(R.string.status_report_ready)))
@@ -2531,9 +2672,13 @@ class ScreenStatesTest {
      */
     @Test fun anUnfinishedUploadRefusalHasItsOwnTextOnTheStatusScreen() {
         val fresh = unfinished.copy(session = UploadSession("sha", "srv", null, 0))
-        show { StatusScreen(fresh, refused(UploadRefusal.OneUnfinished, "QUOTA_EXCEEDED"), AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}) }
+        var listed by mutableStateOf(false)
+        show { StatusScreen(fresh, refused(UploadRefusal.OneUnfinished, "QUOTA_EXCEEDED"), AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}, listRead = listed) }
         compose.onNodeWithText(text(R.string.upload_one_unfinished)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(text(R.string.action_retry)).assertIsDisplayed()
+        // Only a list the server gave has the other match, so only then the text points there.
+        listed = true
+        compose.onNodeWithText(text(R.string.upload_one_unfinished_listed)).performScrollTo().assertIsDisplayed()
         assertFalse(shown(text(R.string.upload_error_refused)))
         assertFalse(shown("GB"))
     }

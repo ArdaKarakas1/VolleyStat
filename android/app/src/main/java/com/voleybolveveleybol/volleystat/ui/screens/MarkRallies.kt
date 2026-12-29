@@ -701,16 +701,18 @@ private fun MarkBar(marking: Marking, position: Long) {
  * What another screen of the match says while rallies are not on the server: they wait on the phone, the server refused them, or
  * their serve has no end. The count of the list and of the report lacks them. [analysis] is what the app knows about the job:
  * nobody is asked to wait for a request that the app does not send, or to go to a screen that is not open to them. With [noAccess]
- * the server does not show the match to this account, and the one button left for it takes the marks along.
+ * the server does not show the match to this account, and the one button left for it takes the marks along. With [gone] the server no
+ * longer has the match, and no request can bring the marks there.
  */
 @Composable
-fun MarksNotice(marking: Marking?, analysis: AnalysisUi?, onReport: Boolean = false, noAccess: Boolean = false) {
+fun MarksNotice(marking: Marking?, analysis: AnalysisUi?, onReport: Boolean = false, noAccess: Boolean = false, gone: Boolean = false) {
     if (marking == null) return
-    val shut = noAccess || analysis?.markingShut == true
+    val shut = noAccess || gone || analysis?.markingShut == true
     if (marking.waiting > 0) {
         val barred = analysis?.marksBarred
         val waits = when {
             noAccess -> R.string.mark_only_here_no_access
+            gone -> R.string.mark_only_here
             onReport -> R.string.mark_waiting_report
             barred == MarkTrouble.VIDEO_GONE -> R.string.mark_only_here
             barred == MarkTrouble.NOT_TAKEN -> R.string.mark_not_taken_list
