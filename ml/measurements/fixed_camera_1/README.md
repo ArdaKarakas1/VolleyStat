@@ -1,17 +1,17 @@
 # Sabit kameralı bir maçta ilk ölçüm
 
-Bu klasör, arka çizginin arkasında sabit duran bir kamerayla çekilmiş bir maçın ralli etiketlerini ve set skorlarını tutar. Geliştirici bu maçta iki ralli bulucuyu ölçtü. Birincisi paketin varsayılan bulucusudur (`motion-baseline` 0.2, `segment` komutu). İkincisi bu kamera türü için yazdığı deneysel bulucudur (`ball-in-the-air`, `segment-fixed-camera` komutu). Geliştirici deneysel bulucunun 0.1 sürümünü 23 ve 24 Aralık 2026'da, 0.2 sürümünü 28 Aralık 2026'da ölçtü. Paket bugün sürüm 0.2'yi taşır.
+Bu klasör, arka çizginin arkasında sabit duran bir kamerayla çekilmiş bir maçın ralli etiketlerini ve set skorlarını tutar. Geliştirici bu maçta iki ralli bulucuyu ölçtü. Birincisi paketin varsayılan bulucusudur (`motion-baseline` 0.2, `segment` komutu). İkincisi bu kamera türü için yazdığı deneysel bulucudur (`ball-in-the-air`, `segment-fixed-camera` komutu). Geliştirici deneysel bulucunun 0.1 sürümünü 23 ve 24 Aralık 2026'da, 0.2 sürümünü 28 Aralık 2026'da, 0.3 sürümünü 29 Aralık 2026'da ölçtü. Paket bugün sürüm 0.3'ü taşır.
 
 Varsayılan bulucu bu maçta hiçbir ralli önermedi. Deneysel bulucunun 0.1 sürümü görüntü ve sesle iki kapalı setteki 87 rallinin 76'sını buldu ve 88 öneri verdi. Geliştirici o sürümün ayarlarını seçerken iki kapalı seti kullanmadı. Bu klasördeki tek temiz sonuç budur.
 
-Sürüm 0.1 aynı maçın bozulmuş kopyalarında çok ralli kaçırdı ve bunu kullanıcıya bildirmedi. Geliştirici sürüm 0.2'yi bu yüzden yazdı. Sürüm 0.2 aynı iki setin değişmeyen kopyasında 77, sallanan kopyasında 79 ralli buldu. Sürüm 0.1 bu kopyalarda 76 ve 43 ralli bulmuştu. Sürüm 0.2'nin temiz sayısı yoktur, çünkü geliştirici onu yazmadan önce sürüm 0.1'in o setlerdeki yanlışlarını okudu.
+Sürüm 0.1 aynı maçın bozulmuş kopyalarında çok ralli kaçırdı ve bunu kullanıcıya bildirmedi. Geliştirici sürüm 0.2'yi bu yüzden yazdı. İki inceleme o sürümde yeni kusurlar buldu: Kameranın önünden geçen bir kişi ya da yeri değişen bir ayak sürüm 0.2'yi bozuyordu. Geliştirici bu kusurlar için sürüm 0.3'ü yazdı. Sürüm 0.3 aynı iki setin değişmeyen kopyasında 77, sallanan kopyasında 79, ayağın yeri değişen kopyasında 79 ralli buldu. Sürüm 0.1 bu kopyalarda 76, 43 ve 59 ralli bulmuştu. Sürüm 0.2'nin ve 0.3'ün temiz sayısı yoktur, çünkü geliştirici onları yazmadan önce sürüm 0.1'in o setlerdeki yanlışlarını okudu.
 
 Buradaki her sayının beş sınırı vardır:
 
 - Sayılar tek bir maçtan gelir. Salon, kamera, hakem ve takımlar dört sette de aynıdır. Sayılar başka bir salondaki maç hakkında bilgi vermez.
 - Kamera yüksekte ve uzakta durur ve neredeyse hiç kıpırdamaz. Oyuncuların üstünde karenin yarısından çoğu boş kalır. Alçak bir ayaktaki telefon başka bir görüntü verir ve kimse bulucuyu öyle bir videoda ölçmedi.
 - Etiketleri, ikinci okumayı ve sonucun denetimini yapay zekâ yaptı. Hiçbir insan bu etiketleri doğrulamadı.
-- 3. ve 4. set yalnız bir kez, sürüm 0.1 için temiz test oldu. O testten sonra seçilen ya da değişen hiçbir şeyin temiz sayısı yoktur ve sürüm 0.2 bütünüyle o testten sonra oluştu. Yeni bir temiz sayı ikinci bir maç ister.
+- 3. ve 4. set yalnız bir kez, sürüm 0.1 için temiz test oldu. O testten sonra seçilen ya da değişen hiçbir şeyin temiz sayısı yoktur ve sürüm 0.2 ile sürüm 0.3 bütünüyle o testten sonra oluştu. Yeni bir temiz sayı ikinci bir maç ister.
 - G0–G8 kapıları `NOT_MEASURED` kalır, çünkü plan kilitli bir test kümesi, iki anotatör ve birden çok maç ister (`docs/AI_PLAN.md`).
 
 ## Dosyalar
@@ -53,7 +53,7 @@ Bu depo bu etiketlere **referans etiket** der ve "gold" sözcüğünü insanlar�
 
 ### Belirsiz sınırlar
 
-175 başlangıcın hepsi `SURE` durumundadır. 96 bitiş de `SURE` taşır. Kalan 79 bitişte bir oyuncu, file ya da kadraj topun yere değdiği anı gizler. Dosya bu bitişlere `ESTIMATE` ve bir `endIntervalMs` aralığı yazar. Aralıkların medyan genişliği 0,5 saniye, en genişi 2,4 saniyedir. Tahmin sayısı setlere göre sırayla 22, 31, 16 ve 10'dur. `measurements/tv_2009_2010/README.md` bu alanların anlamını tablo olarak verir.
+175 başlangıcın hepsi `SURE` durumundadır. 96 bitiş de `SURE` taşır. Kalan 79 bitişte bir oyuncu, file ya da kadraj topun yere değdiği anı gizler. Dosya bu bitişlere `ESTIMATE` ve bir `endIntervalMs` aralığı yazar. Aralıkların medyan genişliği 0,5 saniye, en genişi 2,4 saniyedir. En az sekiz `SURE` bitişte de bir oyuncu teması kısmen gizler (`S1-P08`, `S1-P18`, `S4-P02`, `S4-P12`, `S4-P23`, `S4-P31`, `S4-P36`, `S4-P37`). Okuma o bitişi topun yolundan ya da sesten çıkardı ve etiketin notuna bunu yazdı. Tahmin sayısı setlere göre sırayla 22, 31, 16 ve 10'dur. `measurements/tv_2009_2010/README.md` bu alanların anlamını tablo olarak verir.
 
 ## Set skorları
 
@@ -71,7 +71,18 @@ Geliştirici sürüm 0.2'yi de yalnız ilk iki setle ve o bölümün bozulmuş k
 - **Görüntü eşikleri:** Geliştirici 48 birleşimi değişmeyen, sallanan ve grenli kopyalarda karşılaştırdı. Yakın birleşimlerin puanı bir iki ralli kadar oynadı. Geliştirici bu yüzden kopyaların hepsinde dengeli duran bir birleşim seçti.
 - **Dondurma:** Geliştirici kodu ve ayarları 28 Aralık 2026'da dondurdu (commit `77c7c00`) ve 3. ve 4. seti ancak sonra çalıştırdı. O sonuçlara bakarak sürüm 0.2'de hiçbir şeyi değiştirmedi.
 
-Geliştirici sürüm 0.2'nin neyi düzelteceğine sürüm 0.1'in 3. ve 4. setteki bozulmuş kopyalarına bakarak karar verdi. Sürüm 0.2'nin o setlerdeki sayıları bu yüzden temiz bir test sonucu olmaz.
+Sürüm 0.3 yukarıdaki ayarları korur ve şu kuralları değiştirir:
+
+- **Kameranın önündeki kişi:** Biri karenin olağandan çok daha büyük bir bölümünü kaplarsa bulucu o kareleri oyuncuların yerini ararken saymaz.
+- **Sert çarpma:** Bulucu birbirine hiç uymayan iki kare arasında top aramaz.
+- **Yeri değişen ayak:** Bulucu her dakika için bir salon görünümü saklar. Kamera başka bir yere geçince bulucu oyuncuların yerini her kamera yeri için ayrı arar.
+- **Gren:** Bulucu yalnız grenden doğan uyumsuzluğu kesme saymaz.
+- **Kare hızı:** Her n'inci kareyi almak saniyede 10,6 kareden az bırakacaksa bulucu 12,5 kare alır. Kare hızı kayıt sırasında değişen bir videoda sürüm 0.2 saniyede 9,4 kare alıyordu.
+- **Eksik ölçüm:** Bulucu kısa bir videoda ölçemediği değeri `null` yazar. Ses payını görüntünün uzunluğuna göre hesaplar.
+
+Geliştirici bu kuralları da yalnız ilk iki setin kopyalarında seçti, kodu 29 Aralık 2026'da dondurdu (commit `90118cb`) ve 3. ve 4. setteki sonuçlara ancak sonra baktı. O sonuçlardan sonra sürüm 0.3'te hiçbir şeyi değiştirmedi.
+
+Geliştirici sürüm 0.2'nin ve sürüm 0.3'ün neyi düzelteceğine önceki sürümün 3. ve 4. setteki bozulmuş kopyalarına bakarak karar verdi. İki sürümün o setlerdeki sayıları bu yüzden temiz bir test sonucu olmaz.
 
 Bulucu kapalı setlerde de bütün dosyanın düzeylerini okur: salonun ses düzeyini ve oyuncuların karede durduğu yeri. Bu bilgi etiket içermez. Canlı bir yayında o bilgi yoktur.
 
@@ -81,9 +92,9 @@ Sürüm 0.1'in paketteki kodu (commit `0e8682b`) dondurulmuş kodun yeniden yaz�
 
 Önce depo kökünde `pip install -e ml` komutunu çalıştırın. Öbür komutlar `ml/` klasöründen çalışır ve `ffmpeg` ister. Geliştirici ölçümü ffmpeg 6.1.1 ile yaptı. Başka bir sürüm kareleri farklı çözebilir ve birkaç öneriyi değiştirebilir.
 
-Komutlar paketin bugünkü sürümünü, yani sürüm 0.2'yi çalıştırır. Sürüm 0.1'in sayılarını isteyen kişi `git worktree add ../volleystat-0.1 0e8682b` komutuyla o commit'i ayrı bir klasöre açar ve komutları o klasörün `ml/` dizininde çalıştırır.
+Komutlar paketin bugünkü sürümünü, yani sürüm 0.3'ü çalıştırır. Sürüm 0.1'in sayılarını isteyen kişi `git worktree add ../volleystat-0.1 0e8682b` komutuyla o commit'i ayrı bir klasöre açar ve komutları o klasörün `ml/` dizininde çalıştırır.
 
-`D` videonun ve tahminlerin duracağı klasördür ve deponun dışında kalır. `md5sum` çıktısı yukarıdaki özetle aynı olmalıdır. Görüntüyü okuyan her koşu dört çekirdekli ortak bir makinede yaklaşık 10 dakika, yalnız ses koşusu 1 dakika sürdü.
+`D` videonun ve tahminlerin duracağı klasördür ve deponun dışında kalır. `md5sum` çıktısı yukarıdaki özetle aynı olmalıdır. Görüntüyü okuyan her koşu dört çekirdekli ortak bir makinede 10 ile 12 dakika, yalnız ses koşusu 1 dakika sürdü.
 
 ```bash
 D=/tmp/fixed; mkdir -p "$D"
@@ -105,7 +116,7 @@ for run in today both picture sound; do
 done
 ```
 
-`evaluate` komutu bütün dosyayı karşılaştırır ve geliştirme setlerini de sayar. Bu yüzden onun toplamı bir test sonucu değildir (görüntü ve sesle sürüm 0.1'de 175 rallinin 162'si, sürüm 0.2'de 163'ü). Set başına sayıları aşağıdaki kod verir. Kod bir öneriyi, orta noktası setin ilk servisi ile son topu arasındaysa o sete sayar:
+`evaluate` komutu bütün dosyayı karşılaştırır ve geliştirme setlerini de sayar. Bu yüzden onun toplamı bir test sonucu değildir (görüntü ve sesle sürüm 0.1'de 175 rallinin 162'si, sürüm 0.3'te 163'ü). Set başına sayıları aşağıdaki kod verir. Kod bir öneriyi, orta noktası setin ilk servisi ile son topu arasındaysa o sete sayar:
 
 ```bash
 python - "$D" <<'EOF'
@@ -141,17 +152,19 @@ EOF
 
 Ölçüm bir öneriyi, başlangıcı ve bitişi rallinin sınırlarından ayrı ayrı en çok 1000 ms uzaktaysa bulunan ralli sayar.
 
-| Bulucu | Girdi | Kapalı setler (87 ralli): bulunan | Setlerin içindeki öneri | F1 | Geliştirme setleri (88 ralli): bulunan / öneri |
-|---|---|---|---|---|---|
-| `ball-in-the-air` 0.1 | görüntü ve ses | 76 | 88 | 0,869 | 86 / 88 |
-| `ball-in-the-air` 0.1 | yalnız görüntü | 60 | 83 | 0,706 | 67 / 85 |
-| `ball-in-the-air` 0.1 | yalnız ses | 48 | 88 | 0,549 | 63 / 91 |
-| `ball-in-the-air` 0.2 | görüntü ve ses | 76 | 87 | 0,874 | 87 / 88 |
-| `ball-in-the-air` 0.2 | yalnız görüntü | 66 | 89 | 0,750 | 68 / 87 |
-| `ball-in-the-air` 0.2 | yalnız ses | 44 | 86 | 0,509 | 64 / 87 |
-| `motion-baseline` 0.2 | görüntü | 0 | 0 | yok, bulucu öneri vermedi | 0 / 0 |
+| Bulucu | Girdi | Kapalı setler (87 ralli): bulunan | Setlerin içindeki öneri | F1 (setlerin içi) | F1 (aralar dahil) | Geliştirme setleri (88 ralli): bulunan / öneri |
+|---|---|---|---|---|---|---|
+| `ball-in-the-air` 0.1 | görüntü ve ses | 76 | 88 | 0,869 | 0,869 | 86 / 88 |
+| `ball-in-the-air` 0.1 | yalnız görüntü | 60 | 83 | 0,706 | 0,674 | 67 / 85 |
+| `ball-in-the-air` 0.1 | yalnız ses | 48 | 88 | 0,549 | 0,549 | 63 / 91 |
+| `ball-in-the-air` 0.3 | görüntü ve ses | 76 | 87 | 0,874 | 0,854 | 87 / 88 |
+| `ball-in-the-air` 0.3 | yalnız görüntü | 66 | 89 | 0,750 | 0,729 | 68 / 87 |
+| `ball-in-the-air` 0.3 | yalnız ses | 44 | 86 | 0,509 | 0,509 | 64 / 87 |
+| `motion-baseline` 0.2 | görüntü | 0 | 0 | yok, bulucu öneri vermedi | yok | 0 / 0 |
 
-Yalnız sürüm 0.1'in kapalı setlerdeki satırları temiz bir testin sonucudur. Geliştirme setlerinin sayısı bir test sonucu değildir, çünkü geliştirici ayarları o setlere bakarak seçti. Sürüm 0.2 satırlarının hiçbiri test sonucu değildir.
+"Setlerin içindeki öneri" ve ilk F1 yalnız setlerin ilk servisi ile son topu arasındaki önerileri sayar. İkinci F1 2. setten sonraki bütün önerileri sayar, yani iki set arasındaki öneriyi de yanlış sayar. Kullanıcı bütün videoda ikinci sayının anlattığı durumu görür.
+
+Yalnız sürüm 0.1'in kapalı setlerdeki satırları temiz bir testin sonucudur. Geliştirme setlerinin sayısı bir test sonucu değildir, çünkü geliştirici ayarları o setlere bakarak seçti. Sürüm 0.3 satırlarının hiçbiri test sonucu değildir. Sürüm 0.2 değişmeyen videoda sürüm 0.3 ile üç girdide de milisaniyesine kadar aynı önerileri verdi (180, 183 ve 173 öneri).
 
 `motion-baseline` `NO_SEPARATION` durumuyla bitti: Hareketli düzeyin durgun düzeye oranı 1,66 çıktı ve bulucu en az 3,0 ister. Geliştirici bu sınırı kaldırınca (`--min-contrast-ratio 1.01`) bulucu kapalı setlerde 101 öneri verdi ve hiçbir ralliyi bulmadı. Geliştirici bulucunun bütün parametrelerini 1. ve 2. sete ayarlayınca bulucu kapalı setlerde 104 öneriyle 12 ralli buldu. O ayar şudur: `--smooth-window-ms 2000 --min-contrast-ratio 1.01 --enter-level 1.0 --exit-level 0.9 --merge-gap-ms 3000 --min-rally-ms 4000`.
 
@@ -170,7 +183,7 @@ Sürüm 0.1'in kapalı setlerdeki ayrıntıları:
 
 Görüntü ve ses birlikte 87 rallinin 11'inde yanıldı: Bulucu bir ralliye hiç dokunmadı, bir ralliyi ikiye böldü ve dokuz rallide bir sınırı 1 saniyeden çok kaydırdı.
 
-Sürüm 0.2'nin aynı setlerdeki ayrıntıları (temiz test sonucu değildir):
+Sürüm 0.3'ün aynı setlerdeki ayrıntıları (temiz test sonucu değildir):
 
 | | Görüntü ve ses | Yalnız görüntü | Yalnız ses |
 |---|---|---|---|
@@ -192,19 +205,19 @@ Sürüm 0.2'nin aynı setlerdeki ayrıntıları (temiz test sonucu değildir):
 | 3 | 40 | 41 | 38 | 41 |
 | 4 | 47 | 47 | 45 | 47 |
 
-Sürüm 0.2 görüntü ve sesle setlerde sırayla 44, 44, 40 ve 47 öneri verdi.
+Sürüm 0.3 görüntü ve sesle setlerde sırayla 44, 44, 40 ve 47 öneri verdi.
 
 Sürüm 0.1 yalnız sesle 4. sette 47 sayıya karşı 47 öneri verdi ve 47 rallinin yalnız 24'ünü buldu. Eşit bir adet sınırların doğru olduğunu göstermez.
 
 ## Aynı maçın bozulmuş kopyaları
 
-Geliştirici videonun iki yarısını ayrı ayrı bozdu ve iki sürümü aynı kopyalarda çalıştırdı. İlk yarı 1. ve 2. seti, ikinci yarı 3. ve 4. seti taşır. Kesim 3290. saniyededir. Bütün kopyalar tek bir kayıttan gelir. Kopyalar bulucuyu neyin bozduğunu gösterir. Bulucunun başka bir videoda kaç ralli bulacağını göstermez.
+Geliştirici videonun iki yarısını ayrı ayrı bozdu ve sürüm 0.1 ile 0.3'ü aynı kopyalarda çalıştırdı. İlk yarı 1. ve 2. seti, ikinci yarı 3. ve 4. seti taşır. Kesim 3290. saniyededir. Bütün kopyalar tek bir kayıttan gelir. Kopyalar bulucuyu neyin bozduğunu gösterir. Bulucunun başka bir videoda kaç ralli bulacağını göstermez.
 
-Her hücre sırayla dört sayı verir: bulunan ralli, setlerin arasındakiler dahil bütün öneriler, parantezde hiçbir ralliye dokunmayan öneriler ve F1. Buradaki F1 aralardaki önerileri de yanlış sayar.
+Her hücre sırayla dört sayı verir: bulunan ralli, setlerin arasındakiler dahil bütün öneriler, parantezde hiçbir ralliye dokunmayan öneriler ve F1. Buradaki F1 aralardaki önerileri de yanlış sayar. Sürüm 0.2 bu bölümün ilk üç tablosundaki kopyalarda sürüm 0.3 ile aynı sayıları verdi.
 
-3. ve 4. set (87 ralli). Sürüm 0.2 sütunları temiz bir test sonucu değildir:
+3. ve 4. set (87 ralli). Sürüm 0.3 sütunları temiz bir test sonucu değildir:
 
-| Kopya | Görüntü ve ses, 0.1 | Görüntü ve ses, 0.2 | Yalnız görüntü, 0.1 | Yalnız görüntü, 0.2 |
+| Kopya | Görüntü ve ses, 0.1 | Görüntü ve ses, 0.3 | Yalnız görüntü, 0.1 | Yalnız görüntü, 0.3 |
 |---|---|---|---|---|
 | Değişmeyen kopya (`same`) | 76 / 88 (1) 0,869 | 77 / 93 (6) 0,856 | 61 / 91 (11) 0,685 | 66 / 94 (9) 0,729 |
 | Kamera 1280 pikselde en çok 2,5 piksel sallanır (`sway`) | 43 / 61 (0) 0,581 | 79 / 94 (7) 0,873 | 6 / 23 (5) 0,109 | 65 / 100 (14) 0,695 |
@@ -228,9 +241,9 @@ Her hücre sırayla dört sayı verir: bulunan ralli, setlerin arasındakiler da
 | Saniyede 30 kare, yinelenen kareler (`30dup`) | 77 / 90 (4) 0,870 | 75 / 95 (8) 0,824 | 59 / 91 (10) 0,663 | 61 / 94 (10) 0,674 |
 | 640x360, saniyede 30 kare, karışan kareler (`30mix`) | 77 / 90 (4) 0,870 | 76 / 96 (9) 0,831 | 61 / 91 (9) 0,685 | 61 / 98 (13) 0,659 |
 
-1. ve 2. set (88 ralli). Geliştirici iki sürümü de bu setlerle kurdu. Sürüm 0.2'yi kurarken bu kopyaların çoğuna da baktı:
+1. ve 2. set (88 ralli). Geliştirici bütün sürümleri bu setlerle kurdu ve 0.1'den sonraki sürümleri kurarken bu kopyalara da baktı:
 
-| Kopya | Görüntü ve ses, 0.1 | Görüntü ve ses, 0.2 | Yalnız görüntü, 0.1 | Yalnız görüntü, 0.2 |
+| Kopya | Görüntü ve ses, 0.1 | Görüntü ve ses, 0.3 | Yalnız görüntü, 0.1 | Yalnız görüntü, 0.3 |
 |---|---|---|---|---|
 | Değişmeyen kopya (`same`) | 87 / 89 (1) 0,983 | 86 / 89 (1) 0,972 | 67 / 86 (1) 0,770 | 69 / 89 (3) 0,780 |
 | Kamera 1280 pikselde en çok 2,5 piksel sallanır (`sway`) | 41 / 62 (0) 0,547 | 84 / 89 (1) 0,949 | 1 / 8 (2) 0,021 | 68 / 91 (4) 0,760 |
@@ -256,7 +269,7 @@ Her hücre sırayla dört sayı verir: bulunan ralli, setlerin arasındakiler da
 
 Sesi değiştirilmiş kopyalar, görüntü ve sesle:
 
-| Ses | 3. ve 4. set, 0.1 | 3. ve 4. set, 0.2 | 1. ve 2. set, 0.1 | 1. ve 2. set, 0.2 |
+| Ses | 3. ve 4. set, 0.1 | 3. ve 4. set, 0.3 | 1. ve 2. set, 0.1 | 1. ve 2. set, 0.3 |
 |---|---|---|---|---|
 | Kayıt 20 dB kısık | 76 / 88 (1) 0,869 | 77 / 93 (6) 0,856 | 87 / 89 (1) 0,983 | 86 / 89 (1) 0,972 |
 | Kayıt 20 dB yüksek ve kırpılmış | 61 / 84 (1) 0,713 | 65 / 92 (7) 0,726 | 73 / 87 (1) 0,834 | 76 / 89 (1) 0,859 |
@@ -274,13 +287,15 @@ Sesi değiştirilmiş kopyalar, görüntü ve sesle:
 
 Tablolar şunları gösterir:
 
-- **Değişmeyen kopya:** İki sürüm görüntü ve sesle neredeyse aynı sayıda ralli bulur. Sürüm 0.2 3. ve 4. setin dışındaki aralarda beş öneri verir, sürüm 0.1 orada hiç öneri vermez. F1 bu yüzden 0,869'dan 0,856'ya iner. Ayna görüntüsü ve başka çözünürlükler aynı kaybı gösterir. Yalnız görüntüyle sürüm 0.2 beş ralli daha bulur.
-- **Büyük kazanç:** Sallanan kamera, gren, titreyen parlaklık ve küçük top sürüm 0.1'i çok bozar. Sürüm 0.2 bu kopyalarda değişmeyen kopyaya yakın kalır. Çok grenli kopyada ve küçük topta yalnız görüntüyle yine belirgin kayıp vardır.
-- **Kayıp:** Yüzde 70'e kırpılmış kopyada sürüm 0.2, sürüm 0.1'den az ralli bulur. Yüzde 80'e kırpılmış kopyada yalnız görüntüyle de az bulur.
-- **Ses:** Kaydın bir yarısında ses yoksa sürüm 0.1 rallilerin yarısına yakınını kaçırır. Sürüm 0.2 o yarıda görüntüyü kullanır ve kaybın çoğunu giderir.
-- **Yalnız ses:** Sürüm 0.2 yalnız sesle 3. ve 4. sette 44 ralli bulur. Sürüm 0.1 48 ralli bulmuştu.
+- **Değişmeyen kopya:** İki sürüm görüntü ve sesle neredeyse aynı sayıda ralli bulur. Sürüm 0.3 3. ve 4. setin dışındaki aralarda beş öneri verir, sürüm 0.1 orada hiç öneri vermez. F1 bu yüzden 0,869'dan 0,856'ya iner. Ayna görüntüsü ve başka çözünürlükler aynı kaybı gösterir. Yalnız görüntüyle sürüm 0.3 beş ralli daha bulur.
+- **Büyük kazanç:** Sallanan kamera, gren, titreyen parlaklık ve küçük top sürüm 0.1'i çok bozar. Sürüm 0.3 bu kopyalarda değişmeyen kopyaya yakın kalır. Çok grenli kopyada ve küçük topta yalnız görüntüyle yine belirgin kayıp vardır.
+- **Kayıp:** Yüzde 70'e kırpılmış kopyada sürüm 0.3, sürüm 0.1'den az ralli bulur. Yüzde 80'e kırpılmış kopyada yalnız görüntüyle de az bulur.
+- **Ses:** Kaydın bir yarısında ses yoksa sürüm 0.1 rallilerin yarısına yakınını kaçırır. Sürüm 0.3 o yarıda görüntüyü kullanır ve kaybın çoğunu giderir.
+- **Yalnız ses:** Sürüm 0.3 yalnız sesle 3. ve 4. sette 44 ralli bulur. Sürüm 0.1 48 ralli bulmuştu. Salon kadar yüksek bir gürültü yalnız sesi işe yaramaz hâle getirir: Sürüm 0.3 o kopyada 87 rallinin hiçbirini, sürüm 0.1 yalnız birini buldu. Gürültü salondan 10 dB yüksekken iki sürüm de hiç ralli bulmadı. Sesin 3,4 kHz üstü yoksa sürüm 0.3 21, sürüm 0.1 36 ralli buldu (1. ve 2. sette 39 ve 44).
 
-Sürüm 0.1 bu durumların hiçbirini fark etmez ve hepsinde `OK` durumuyla biter. Sürüm 0.2 `sway` kopyasında `CAMERA_SWAYS`, `more_grain` kopyasında `GRAINY_PICTURE`, sessiz kopyada `NO_SOUND` kodunu yazar. Parlaklığın titremesi, küçük top ve ayağa çarpma için bir kod yazmaz.
+Sürüm 0.1 bu durumların hiçbirini fark etmez ve hepsinde `OK` durumuyla biter. Sürüm 0.3 `sway` kopyasında `CAMERA_SWAYS`, `more_grain` kopyasında `GRAINY_PICTURE`, sessiz kopyada `NO_SOUND` kodunu yazar. Parlaklığın titremesi, küçük top ve ayağa çarpma için bir kod yazmaz.
+
+Sürüm 0.3 kırpılmış yüksek ses ve yan sahadan gelen sık düdük için de kod yazmaz. 3. ve 4. sette bu kopyalarda 65 ve 66 ralli buldu (92 ve 101 öneri). Sessiz kopyada da 66 ralli buldu (94 öneri), yani bozuk ses orada hiçbir şey kazandırmadı ve çıktı bunu söylemedi. Salondan 10 dB yüksek gürültüde sürüm 0.3 3. ve 4. sette `NO_WHISTLE` yazdı, 1. ve 2. sette hiçbir kod yazmadı (88 rallinin 69'u, sessiz kopyadaki kadar).
 
 Kopyaları ve sayıları aşağıdaki komutlar üretir. Beş kayıpsız dosya yaklaşık 7 GB yer tutar ve `ffmpeg` onları ortak bir makinede yaklaşık 16 dakikada yazdı.
 
@@ -322,7 +337,7 @@ for copy in ("same", "sway", "grain", "more_grain", "flicker"):
 EOF
 ```
 
-`setsar=1` kırpılan kopyadan piksel oranı etiketini siler. Sürüm 0.2 bu etiketi okur ve kareyi oynatıcının gösterdiği genişliğe getirir. Etiketi silinmeyen bir `sway` dosyasında bulucu kareyi 320 yerine 324 piksel genişlikte okudu ve 79 ve 65 yerine 78 ve 67 ralli buldu (görüntü ve ses, yalnız görüntü). Bu kadar küçük bir değişiklik sonucu bir iki ralli oynatır. Tablolardaki bir iki rallilik fark bu yüzden bir sürümün daha iyi olduğunu göstermez.
+`setsar=1` kırpılan kopyadan piksel oranı etiketini siler. Sürüm 0.3 bu etiketi okur ve kareyi oynatıcının gösterdiği genişliğe getirir. Etiketi silinmeyen bir `sway` dosyasında sürüm 0.2 kareyi 320 yerine 324 piksel genişlikte okudu ve 79 ve 65 yerine 78 ve 67 ralli buldu (görüntü ve ses, yalnız görüntü). Bu kadar küçük bir değişiklik sonucu bir iki ralli oynatır. Tablolardaki bir iki rallilik fark bu yüzden bir sürümün daha iyi olduğunu göstermez.
 
 Sessiz kopya dosyanın tamamını kapsar. Onun sayılarını "Ölçümü yeniden yapma" bölümündeki kod verir (`FIXED1.silent.json`). Yukarıdaki ses tablosu yarım dosyaları karşılaştırır ve bu yüzden bir iki ralli farklıdır.
 
@@ -346,22 +361,101 @@ Sessiz kopya dosyanın tamamını kapsar. Onun sayılarını "Ölçümü yeniden
 
 Bu belge saniyede 30 karelik üç kopyanın ve ses kopyalarının komutlarını vermez.
 
+### Kameranın önünden geçen kişi ve yeri değişen ayak
+
+Geliştirici 29 Aralık 2026'da aynı iki yarıdan başka kopyalar da üretti. Bu kopyalarda bir kişi kameranın önünden geçer, biri ayağa sertçe çarpar ya da ayağın yerini değiştirir. Sürüm 0.2 bu kopyaların bir bölümünde rallilerin çoğunu kaçırdı ya da videoyu yanlış bir nedenle reddetti. Sürüm 0.3 bu yüzden oluştu. Hücreler yukarıdaki tablolarla aynı dört sayıyı verir.
+
+3. ve 4. set (87 ralli). Sürüm 0.3 sütunları temiz bir test sonucu değildir:
+
+| Kopya | Görüntü ve ses, 0.1 | Görüntü ve ses, 0.3 | Yalnız görüntü, 0.1 | Yalnız görüntü, 0.3 |
+|---|---|---|---|---|
+| Değişmeyen görüntü, 640x360 (`same`) | 77 / 88 (1) 0,880 | 78 / 92 (5) 0,872 | 61 / 89 (9) 0,693 | 66 / 95 (10) 0,725 |
+| Bir kişi 12 saniye boyunca kameranın hemen önünde gidip gelir (`front12`) | 77 / 88 (1) 0,880 | 78 / 91 (4) 0,876 | 61 / 89 (9) 0,693 | 66 / 95 (10) 0,725 |
+| Biri 300 saniyede bir kameranın önünden geçer (2 saniye) (`pass300`) | 75 / 86 (1) 0,867 | 74 / 90 (6) 0,836 | 58 / 83 (8) 0,682 | 61 / 90 (9) 0,689 |
+| Biri 150 saniyede bir geçer (`pass150`) | 72 / 83 (0) 0,847 | 70 / 91 (7) 0,787 | 54 / 75 (6) 0,667 | 59 / 86 (9) 0,682 |
+| Biri 60 saniyede bir geçer (`pass60`) | 61 / 87 (4) 0,701 | 60 / 89 (10) 0,682 | 36 / 75 (11) 0,444 | 46 / 84 (15) 0,538 |
+| Bir dakika boyunca üç saniyede bir biri geçer (`teams`) | 78 / 88 (1) 0,891 | 78 / 92 (5) 0,872 | 61 / 89 (9) 0,693 | 66 / 95 (10) 0,725 |
+| Biri ayağa dakikada bir sertçe çarpar (0,3 saniye, 1280 pikselde 22 piksel) (`knock60`) | 73 / 91 (4) 0,820 | 77 / 92 (5) 0,860 | 59 / 90 (10) 0,667 | 65 / 94 (8) 0,718 |
+| Biri ayağa 20 saniyede bir sertçe çarpar (`knock20`) | 34 / 56 (1) 0,476 | 77 / 91 (4) 0,865 | 0 / 0 (0) 0,000 | 65 / 94 (8) 0,718 |
+| Biri ayağı bir kez çevirir, salon yana kısa kenarın yüzde 44'ü kadar kayar (`tripod`) | 59 / 93 (12) 0,656 | 79 / 95 (9) 0,868 | 36 / 79 (21) 0,434 | 67 / 98 (13) 0,724 |
+| Salon yana kısa kenarın yüzde 14'ü kadar kayar (`tripod_mid`) | 81 / 90 (5) 0,915 | 79 / 94 (8) 0,873 | 59 / 89 (9) 0,670 | 64 / 95 (10) 0,703 |
+| Salon yana kısa kenarın yüzde 5'i kadar kayar (`tripod_small`) | 79 / 89 (4) 0,898 | 77 / 93 (6) 0,856 | 65 / 96 (13) 0,710 | 63 / 97 (10) 0,685 |
+| Kamera bir kez yüzde 10 yakınlaşır ve öyle kalır (`zoomin10`) | 78 / 90 (3) 0,881 | 76 / 93 (6) 0,844 | 59 / 90 (9) 0,667 | 66 / 97 (11) 0,717 |
+| Saniyede 25 ve 12,5 kare birer dakika nöbetleşir (`vfr_half`) | 69 / 93 (4) 0,767 | 77 / 93 (6) 0,856 | 48 / 92 (15) 0,536 | 66 / 94 (9) 0,729 |
+
+1. ve 2. set (88 ralli). Geliştirici sürüm 0.3'ün kurallarını bu setlerin benzer kopyalarıyla seçti:
+
+| Kopya | Görüntü ve ses, 0.1 | Görüntü ve ses, 0.3 | Yalnız görüntü, 0.1 | Yalnız görüntü, 0.3 |
+|---|---|---|---|---|
+| Değişmeyen görüntü, 640x360 (`same`) | 85 / 89 (1) 0,960 | 86 / 89 (1) 0,972 | 66 / 88 (3) 0,750 | 70 / 89 (3) 0,791 |
+| Bir kişi 12 saniye boyunca kameranın hemen önünde gidip gelir (`front12`) | 85 / 89 (1) 0,960 | 86 / 89 (1) 0,972 | 66 / 88 (3) 0,750 | 70 / 89 (3) 0,791 |
+| Biri 300 saniyede bir kameranın önünden geçer (2 saniye) (`pass300`) | 82 / 89 (4) 0,927 | 84 / 87 (1) 0,960 | 64 / 85 (4) 0,740 | 65 / 90 (6) 0,730 |
+| Biri 150 saniyede bir geçer (`pass150`) | 82 / 91 (6) 0,916 | 84 / 87 (1) 0,960 | 64 / 90 (9) 0,719 | 62 / 88 (7) 0,705 |
+| Biri 60 saniyede bir geçer (`pass60`) | 74 / 86 (5) 0,851 | 74 / 81 (2) 0,876 | 46 / 69 (8) 0,586 | 50 / 78 (10) 0,602 |
+| Bir dakika boyunca üç saniyede bir biri geçer (`teams`) | 86 / 89 (1) 0,972 | 86 / 89 (1) 0,972 | 67 / 86 (1) 0,770 | 70 / 87 (1) 0,800 |
+| Biri ayağa dakikada bir sertçe çarpar (0,3 saniye, 1280 pikselde 22 piksel) (`knock60`) | 82 / 91 (3) 0,916 | 85 / 89 (1) 0,960 | 69 / 90 (6) 0,775 | 74 / 93 (5) 0,818 |
+| Biri ayağa 20 saniyede bir sertçe çarpar (`knock20`) | 31 / 45 (0) 0,466 | 83 / 88 (1) 0,943 | 0 / 0 (0) 0,000 | 73 / 92 (4) 0,811 |
+| Biri ayağı bir kez çevirir, salon yana kısa kenarın yüzde 44'ü kadar kayar (`tripod`) | 73 / 89 (2) 0,825 | 87 / 89 (1) 0,983 | 34 / 67 (3) 0,439 | 65 / 91 (5) 0,726 |
+| Salon yana kısa kenarın yüzde 14'ü kadar kayar (`tripod_mid`) | 84 / 86 (0) 0,966 | 86 / 90 (2) 0,966 | 68 / 88 (5) 0,773 | 72 / 93 (5) 0,796 |
+| Salon yana kısa kenarın yüzde 5'i kadar kayar (`tripod_small`) | 86 / 89 (1) 0,972 | 85 / 88 (2) 0,966 | 69 / 88 (3) 0,784 | 72 / 89 (3) 0,814 |
+| Kamera bir kez yüzde 10 yakınlaşır ve öyle kalır (`zoomin10`) | 86 / 88 (0) 0,977 | 85 / 89 (3) 0,960 | 68 / 87 (3) 0,777 | 71 / 88 (3) 0,807 |
+| Saniyede 25 ve 12,5 kare birer dakika nöbetleşir (`vfr_half`) | 77 / 90 (1) 0,865 | 86 / 89 (1) 0,972 | 52 / 88 (7) 0,591 | 69 / 89 (3) 0,780 |
+
+Tablolar şunları gösterir:
+
+- **Kameranın önündeki kişi:** Biri bir kez kameranın önünde oyalanırsa ya da bir takım bir dakika boyunca önünden geçerse sürüm 0.3 değişmeyen görüntüdeki kadar ralli bulur. Sürüm 0.1 de bu iki kopyada ralli kaybetmedi. O kusur sürüm 0.2'ye aitti.
+- **Sık geçiş:** Biri dakikada bir geçerse sürüm 0.3 çok ralli kaçırır. 3. ve 4. sette görüntü ve sesle 78 yerine 60, yalnız görüntüyle 66 yerine 46 ralli buldu. Geçiş 150 saniyede bir olunca görüntü ve sesle 70 ralli buldu, sürüm 0.1 aynı kopyada 72 ralli bulmuştu. Bulucu sık geçiş için bir kod yazmaz.
+- **Çarpma:** Ayağa 20 saniyede bir sertçe çarpan biri sürüm 0.1'i bozar (34 ralli, yalnız görüntüyle 0). Sürüm 0.3 bu kopyada 77 ve 65 ralli buldu.
+- **Yeri değişen ayak:** Salon karede yana ya da aşağı kısa kenarın yüzde 5,6'sından çok kayarsa sürüm 0.3 `CAMERA_WAS_MOVED` kodunu yazar ve iki yeri ayrı işler. Daha küçük bir kaymayı fark etmez ve kod yazmaz. Yüzde 5 kayan kopyada 77 ralli buldu.
+- **Yakınlaşma:** Kamera bir kez yüzde 10 yakınlaşıp öyle kalırsa bulucu bunu fark etmez ve kod yazmaz. Bu kopyada 76 ralli buldu.
+- **Değişen kare hızı:** Sürüm 0.1 bu videodan saniyede 9,4 kare, sürüm 0.3 12,5 kare alır. Geliştirici paketin komutunu 3. ve 4. setin böyle yazılmış bir dosyasında da çalıştırdı. Komut görüntü ve sesle 78, yalnız görüntüyle 70 ralli buldu ve `FEW_PICTURES` kodunu yazdı. Dosya yeniden sıkıştırıldığı için bu sayılar tablodan biraz ayrılır.
+
+Geliştirici kareyi önce `fps=12.5:round=up,scale=640:360:flags=area` ile küçülttü ve sonra tablodaki süzgeci uyguladı. Takımın geçişi, ayağın hareketi ve yakınlaşma 3. ve 4. setin kopyasında 1500., 1. ve 2. setin kopyasında 1700. saniyede başlar. Tablo 3. ve 4. setin değerlerini taşır:
+
+| Kopya | Süzgeç |
+|---|---|
+| `front12` | `split[m][c];[c]crop=36:84:113:246,scale=210:490,crop=210:360:0:0[d];[m][d]overlay=eval=frame:y=0:x='if(between(t,10,22),200+110*sin(2*PI*0.4*t),-1000)'` |
+| `pass150` | aynı, `x='if(lt(mod(t,150),2),-210+425*mod(t,150),-1000)'`. `pass300` ve `pass60` 150 yerine 300 ve 60 yazar. |
+| `teams` | aynı, `x='if(between(t,1500,1560),-210+300*mod(t,3),-1000)'` |
+| `knock60` | `perspective=x0='16+S':y0=9:x1='W-16+S':y1=9:x2='16+S':y2='H-9':x3='W-16+S':y3='H-9':sense=source:eval=frame:interpolation=cubic`, burada `S` yerine `if(lt(mod(on/12.5+5,60),0.32),11*sin(2*PI*4.2*on/12.5),0)` gelir. `knock20` 60 yerine 20 yazar. |
+| `tripod` | `crop=512:288:x='if(lt(t,1500),0,128)':y='if(lt(t,1500),72,15)'` |
+| `tripod_mid` | `crop=580:326:x='if(lt(t,1500),4,52)':y='if(lt(t,1500),30,4)'` |
+| `tripod_small` | `crop=580:326:x='if(lt(t,1500),20,36)':y='if(lt(t,1500),24,12)'` |
+| `zoomin10` | `perspective=x0='Z*W':y0='Z*H':x1='W-Z*W':y1='Z*H':x2='Z*W':y2='H-Z*H':x3='W-Z*W':y3='H-Z*H':sense=source:eval=frame`, burada `Z` yerine `if(gt(on,18750),0.05,0)` gelir. |
+| `vfr_half` | `select='if(lt(mod(t,120),60),1,not(mod(n,2)))'`, kare küçültülmeden önce, `-fps_mode vfr` ile |
+
+### Şebeke ışığının şeritleri
+
+Şebekeyle yanıp sönen bir lamba saniyede 30 kare çeken telefonda karenin üstünden kayan yatay şeritler bırakabilir. `flicker` kopyası bütün karenin parlaklığını birlikte değiştirir ve bu şeritleri göstermez. Geliştirici 3. ve 4. setin saniyede 30 karelik kopyasına şerit ekledi ve saniyede 15 kareyi ölçtü. Süzgeç 320x180 piksellik karede `geq=lum='p(X,Y)*(1+0.01*sin(2*PI*(2.5*Y/H+100*T)))'` biçimindedir ve bu satır yüzde 1 gücünü verir. Hücreler aynı dört sayıyı taşır ve temiz bir test sonucu olmaz. Kimse şeritleri 1. ve 2. sette ölçmedi:
+
+| Şeridin gücü | Sürüm 0.3 görüntü ve ses | Sürüm 0.3 yalnız görüntü | Sonuç |
+|---|---|---|---|
+| şerit yok | 76 / 95 (8) 0,835 | 60 / 92 (9) 0,670 | `OK` |
+| yüzde 0,5 | 74 / 96 (9) 0,809 | 54 / 99 (14) 0,581 | `OK`, `GRAINY_PICTURE` |
+| yüzde 1 | 70 / 105 (18) 0,729 | 51 / 112 (28) 0,513 | `OK`, `GRAINY_PICTURE` |
+| yüzde 2 | ret olmasa 69 / 96 (7) 0,754 | ret olmasa 38 / 105 (16) 0,396 | `PICTURE_TOO_GRAINY` |
+| yüzde 3 | ret olmasa 50 / 102 (15) 0,529 | ret olmasa 26 / 105 (30) 0,271 | `PICTURE_TOO_GRAINY` |
+
+Bulucu şeritleri gren sanır. Yüzde 1 gücünde bile yalnız görüntüyle 28 öneri hiçbir ralliye dokunmadı. Hiçbir sürüm şeritleri görüntüden çıkarmaz. Kimse bulucuyu gerçekten şeritli bir kayıtta denemedi.
+
 ## Uygun olmayan video
 
-Sürüm 0.2 üç durumda hiçbir ralli önermez ve kendi durum kodunu yazar. Geliştirici sınırları aşağıdaki dosyalara bakarak seçti. Bu yüzden tablo bulucunun başka videolarda doğru karar verdiğini göstermez.
+Sürüm 0.3 üç durumda hiçbir ralli önermez ve kendi durum kodunu yazar. Geliştirici sınırları aşağıdaki dosyalara bakarak seçti. Bu yüzden tablo bulucunun başka videolarda doğru karar verdiğini göstermez.
 
 | Durum | Ret sınırı | Sınır nasıl seçildi |
 |---|---|---|
-| `CAMERA_MOVES` | Kamera videonun yüzde 25'inden uzun bir sürede döner, yakınlaşır ya da sahne kesilir | İki televizyon maçında bu pay yüzde 80 ve yüzde 74 çıktı. Sabit kameralı maçın bütün kopyalarında 0 çıktı. |
-| `PICTURE_TOO_GRAINY` | Gren 2 gri düzeyi aşar | Geliştirici ilk iki setin görüntüsüne artan miktarda gren ekledi. Yalnız görüntüyle bulunan ralli sayısı gren 1,23 iken 60, 1,75 iken 42, 2,44 iken 23 oldu (88 ralli). Görüntü ve ses aynı kopyalarda 80, 70 ve 49 ralli buldu. |
+| `CAMERA_MOVES` | Kamera videonun yüzde 25'inden uzun bir sürede döner, yakınlaşır ya da sahne kesilir | İki televizyon maçında bu pay yüzde 80 ve yüzde 74 çıktı. Sabit kameralı maçın kopyalarında en çok yüzde 12 çıktı (`knock20`). |
+| `PICTURE_TOO_GRAINY` | Gren ya da kayan ışık şeritleri 2 gri düzeyi aşar | Geliştirici ilk iki setin görüntüsüne artan miktarda gren ekledi. Yalnız görüntüyle bulunan ralli sayısı gren 1,23 iken 60, 1,75 iken 42, 2,44 iken 23 oldu (88 ralli). Görüntü ve ses aynı kopyalarda 80, 70 ve 49 ralli buldu. Sesli bir videoda bu sınır da gereğinden sıkı olabilir. |
 | `NO_ROOM_ABOVE_PLAYERS` | Oyuncuların üstündeki boş pay yüzde 25'in altında kalır | Geliştirici ilk iki setin karesini üstten kırptı. Boş pay yüzde 30 iken yalnız görüntü 67, yüzde 21 iken 37 ralli buldu. Görüntü ve ses ikinci kopyada 74 ralli bulurdu, yani bu sınır sesli bir videoda gereğinden sıkı olabilir. |
 
-Bulucu iki saniyede kısa kenarın yüzde 4'ünden uzun bir kaymayı ve iki kare arasında 8 gri düzeyi aşan bir uyumsuzluğu kamera hareketi sayar. Raporladığı nedenlerin sınırları da aynı dosyalardan gelir:
+Bulucu iki saniyede kısa kenarın yüzde 4'ünden uzun bir kaymayı ve iki kare arasında hem 8 gri düzeyi hem grenin iki katını aşan bir uyumsuzluğu kamera hareketi sayar. Raporladığı nedenlerin sınırları da aynı dosyalardan gelir:
 
 | Kod | Sınır | Dosyalardaki değer |
 |---|---|---|
 | `CAMERA_SWAYS` | İki saniyedeki olağan kayma kısa kenarın yüzde 0,3'ünü aşar | değişmeyen kopya 0,02, `roll` 0,15, `sway1px` 0,17, `sway` 0,42 |
-| `GRAINY_PICTURE` | Gren 0,8 gri düzeyi aşar | değişmeyen kopya 0,34, `grain` 0,46, `more_grain` 1,23 |
+| `CAMERA_WAS_MOVED` | Salon karede yana ya da aşağı kısa kenarın yüzde 5,6'sından çok kayar ve orada kalır | `tripod` 44, `tripod_mid` 14, `tripod_small` 5, öbür kopyalarda en çok 2 (yüzde) |
+| `GRAINY_PICTURE` | Gren 0,8 gri düzeyi aşar | değişmeyen kopya 0,34, `grain` 0,46, `more_grain` 1,23, yüzde 1 şerit 1,60 |
+| `FEW_PICTURES` | Her n'inci kare saniyede 10,6 kareden az bırakır | `vfr_half` 9,4, değişmeyen kopya 12,5 |
 | `PART_WITHOUT_SOUND` | Kaydın yüzde 5'inden çoğunda ses yok | geliştirici bu sınırı bir ölçüme dayanmadan seçti |
 | `NO_WHISTLE` | Sesli bölümün yarısından çoğunda düdük duyulmaz | geliştirici bu sınırı bir ölçüme dayanmadan seçti |
 
@@ -369,7 +463,7 @@ Bulucu iki saniyede kısa kenarın yüzde 4'ünden uzun bir kaymayı ve iki kare
 
 Geliştirici deneysel bulucuyu `measurements/tv_2009_2010/` klasöründeki iki maçta da çalıştırdı. Bulucu o çekim biçimi için yazılmadı.
 
-Sürüm 0.2 iki videoyu da `CAMERA_MOVES` durumuyla reddetti ve hiçbir ralli önermedi. Sürüm 0.1 aynı videolarda görüntü ve sesle `OK` durumuyla bitmişti. Tablo sürüm 0.1'in bulduğu ralliyi ve parantez içinde bütün dosyadaki önerisini verir:
+Sürüm 0.3 iki videoyu da `CAMERA_MOVES` durumuyla reddetti ve hiçbir ralli önermedi. Sürüm 0.1 aynı videolarda görüntü ve sesle `OK` durumuyla bitmişti. Tablo sürüm 0.1'in bulduğu ralliyi ve parantez içinde bütün dosyadaki önerisini verir:
 
 | Girdi | 2009 (101 referans ralli) | 2010, 3. set (40 referans ralli) |
 |---|---|---|
@@ -377,27 +471,27 @@ Sürüm 0.2 iki videoyu da `CAMERA_MOVES` durumuyla reddetti ve hiçbir ralli ö
 | Yalnız görüntü | 0 (0) | 0 (0) |
 | Yalnız ses | 1 (35) | 2 (72) |
 
-Kullanıcı sürüm 0.2'den yalnız sesi isterse bulucu görüntüye bakmaz ve bu videoları reddetmez.
+Kullanıcı sürüm 0.3'ten yalnız sesi isterse bulucu görüntüye bakmaz ve bu videoları reddetmez.
 
 ## Çalışma süresi
 
-İki sürüm ortak bir makinede aynı sürede çalışır. Tablo iki dakikalık parçalarda iki koşunun ortalamasını verir:
+İki sürüm ortak bir makinede aynı sürede çalışır. Tablo iki dakikalık parçalarda üç koşunun ortalamasını verir. Ölçüm sırasında makinede başka işler de çalıştı:
 
-| Dosya | 0.1 | 0.2 |
+| Dosya | 0.1 | 0.3 |
 |---|---|---|
-| 1280x720, saniyede 25 kare, 2,3 Mbit/sn | 9 sn | 9 sn |
-| 1920x1080, saniyede 30 kare, 5 Mbit/sn | 21 sn | 22 sn |
-| 1920x1080, saniyede 30 kare, 17 Mbit/sn | 48 sn | 48 sn |
+| 1280x720, saniyede 25 kare, 2,3 Mbit/sn | 12 sn | 12 sn |
+| 1920x1080, saniyede 30 kare, 5 Mbit/sn | 27 sn | 27 sn |
+| 1920x1080, saniyede 30 kare, 17 Mbit/sn | 56 sn | 56 sn |
 
-İki sürüm de 720p maçın tamamını (115 dakika) başka işler çalışırken yaklaşık 10 dakikada bitirdi (587 ve 600 saniye) ve en çok 225 MB bellek kullandı. Kamera sallandığında bulucu her kareyi yeniden hizalar: Sallanan 720p parça aynı makinede 12,4 saniye, sallanmayan 10,5 saniye sürdü (üçer koşunun ortalaması). Kimse 4K bir dosyada süreyi ölçmedi.
+Sürüm 0.3 720p maçın tamamını (115 dakika) başka ağır işler çalışırken yaklaşık 12 dakikada bitirdi (görüntü ve sesle 716, yalnız görüntüyle 737 saniye) ve en çok 237 MB bellek kullandı. Sürüm 0.1 aynı maçı makine daha boşken 587 saniyede bitirmişti. Kamera sallandığında bulucu her kareyi yeniden hizalar: Sallanan 720p parça 13,8 saniye, sallanmayan 11,4 saniye sürdü (üçer koşunun ortalaması). Kimse 4K bir dosyada süreyi ölçmedi.
 
 ## Bu sayıların göstermediği
 
-- **Başka bir salon:** Sürüm 0.1 geliştirme setlerinde 88 rallinin 86'sını, kapalı setlerde 87 rallinin 76'sını buldu. Bu düşüş tek bir maçın içinde oldu. Başka bir salonda, kamerada ya da düdükte düşüş daha büyük olabilir.
-- **Ürünün kendi videosu:** Uygulamanın kamerası bugün ses kaydetmez (ADR-0108). O videolar için yalnız görüntü satırları geçerlidir (sürüm 0.1'de 87 rallinin 60'ı, sürüm 0.2'de 66'sı) ve kimse bulucuyu ürünün kendi çektiği bir videoda denemedi.
+- **Başka bir salon:** Sürüm 0.1 görüntü ve sesle geliştirme setlerinde 88 rallinin 86'sını, kapalı setlerde 87 rallinin 76'sını buldu. Bu düşüş tek bir maçın içinde oldu. Başka bir salonda, kamerada ya da düdükte düşüş daha büyük olabilir.
+- **Ürünün kendi videosu:** Uygulamanın kamerası bugün ses kaydetmez (ADR-0108). O videolar için yalnız görüntü satırları geçerlidir (sürüm 0.1'de 87 rallinin 60'ı, sürüm 0.3'te 66'sı) ve kimse bulucuyu ürünün kendi çektiği bir videoda denemedi.
 - **Etiketin doğruluğu:** Kapalı setlerdeki 87 bitişin 26'sı tahmindir. Hiçbir insan etiketlere bakmadı.
 - **Kazanan:** Bulucu yalnız ralli aralığı önerir. Kazanan önermez ve güven değeri üretmez.
-- **Gerçek bir kötü çekim:** Bozulmuş kopyalar bir bilgisayarın ürettiği sallanma, gren ve titremedir. Elde tutulan ya da karanlık salonda çalışan gerçek bir telefon başka bozulmalar da getirir (bulanıklık, sıkıştırma, odak kaybı). Kimse bulucuyu öyle bir kayıtta denemedi.
+- **Gerçek bir kötü çekim:** Bozulmuş kopyalar bir bilgisayarın ürettiği sallanma, gren, titreme, geçen kişi ve şerittir. Elde tutulan ya da karanlık salonda çalışan gerçek bir telefon başka bozulmalar da getirir (bulanıklık, sıkıştırma, odak kaybı). Kimse bulucuyu öyle bir kayıtta denemedi.
 - **Kapı:** Sürüm 0.1'in 0,869 sayısı G2 kapısının 0,90 hedefinin altındadır. Bu ölçüm zaten kapı ölçümü sayılmaz.
 
-Sıradaki anlamlı ölçüm başka bir salonda çekilmiş ikinci bir maçtır. Geliştirici o maçta sürüm 0.2'yi hiçbir ayarı değiştirmeden bir kez çalıştırır ve sonucu sürüm 0.1'in sonucuyla karşılaştırır.
+Sıradaki anlamlı ölçüm başka bir salonda çekilmiş ikinci bir maçtır. Geliştirici o maçta sürüm 0.3'ü hiçbir ayarı değiştirmeden bir kez çalıştırır ve sonucu sürüm 0.1'in sonucuyla karşılaştırır.

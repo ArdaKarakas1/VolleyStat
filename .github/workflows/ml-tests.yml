@@ -25,7 +25,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The suite takes about two minutes; a pairing loop that never ends must not hold a runner for six hours.
+    # The suite takes about four minutes; a pairing loop that never ends must not hold a runner for six hours.
     timeout-minutes: 15
     defaults:
       run:
