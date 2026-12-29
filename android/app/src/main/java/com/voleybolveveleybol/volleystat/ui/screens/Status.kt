@@ -378,6 +378,7 @@ fun StatusScreen(
                     is UploadRefusal.StorageFull -> stringResource(R.string.upload_storage_full, formatBytesInText(refusal.floorBytes))
                     // The rule's own text: the answer's numbers name the space the account holds, so the text names none.
                     UploadRefusal.OneUnfinished -> stringResource(R.string.upload_one_unfinished)
+                    UploadRefusal.UploadGone -> stringResource(R.string.upload_gone)
                     UploadRefusal.NoAccess, null -> stringResource(R.string.upload_error_refused)
                 }
                 UploadFailure.CHECKSUM_KEEPS_FAILING -> stringResource(R.string.upload_error_checksum)

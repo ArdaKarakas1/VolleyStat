@@ -161,6 +161,11 @@ sealed interface UploadRefusal {
      * the answer's numbers name the space the account holds, not what this video would need.
      */
     data object OneUnfinished : UploadRefusal
+    /**
+     * 404 UPLOAD_NOT_FOUND or MATCH_NOT_FOUND: the server had this match and no longer has it. The app opens it again only when the
+     * person starts the upload once more.
+     */
+    data object UploadGone : UploadRefusal
 
     companion object {
         /**
@@ -179,6 +184,7 @@ sealed interface UploadRefusal {
             }?.takeIf { it > 0 }
             return when (answer.code) {
                 "NOT_A_MEMBER" -> NoAccess
+                "UPLOAD_NOT_FOUND", "MATCH_NOT_FOUND" -> UploadGone
                 "STORAGE_FULL" -> bytes("floorBytes")?.let(::StorageFull)
                 "QUOTA_EXCEEDED" -> when {
                     details.optString("scope") == "PERSONAL" && details.optString("reason") == "UNFINISHED_UPLOAD" -> OneUnfinished
@@ -966,7 +972,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         match = MatchInfo(match.homeTeam, match.awayTeam, match.name, match.playedOn, match.venue, match.kind.name, match.rules),
                         fileName = "video.${format.extension}", mimeType = format.mimeType,
                         bytes = VideoBytes(total) { inspector.open(video) },
-                        onSession = { session -> change { state -> state.copy(matches = state.matches.map { m -> if (m.localId == matchId) m.copy(session = session) else m }) } },
+                        // A match that was gone from the server is there again once the server confirmed it.
+                        onSession = { session ->
+                            change { state ->
+                                state.copy(matches = state.matches.map { m -> if (m.localId == matchId) m.copy(session = session, gone = m.gone && !session.matchConfirmed) else m })
+                            }
+                        },
                         onProgress = { phase, done, all ->
                             // The engine sends or verifies only once the server opened or resumed this match's upload
                             // for this account: the server shows the match to it again.
@@ -994,7 +1005,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { error ->
-                if (UploadRefusal.of(error) == UploadRefusal.NoAccess) markAccess(matchId, noAccess = true)
+                when (UploadRefusal.of(error)) {
+                    UploadRefusal.NoAccess -> markAccess(matchId, noAccess = true)
+                    UploadRefusal.UploadGone -> change { state -> state.copy(matches = state.matches.map { if (it.localId == matchId) it.lost() else it }) }
+                    else -> {}
+                }
                 val sent = _state.value.matches.firstOrNull { it.localId == matchId }?.session?.sentBytes ?: 0
                 _state.update { state ->
                     val current = (state.upload ?: UploadProgress(matchId)).copy(connectionLost = false, waitingLong = false)

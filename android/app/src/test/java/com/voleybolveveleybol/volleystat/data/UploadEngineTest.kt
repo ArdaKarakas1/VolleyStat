@@ -254,6 +254,66 @@ class UploadEngineTest {
         assertEquals("upload-2", sessions.last().uploadId)
     }
 
+    // ----- A match that another phone of the account deleted -----
+
+    /** The refusal ends the run at whatever step it meets the deletion, and nothing opens the match again by itself. */
+    private fun assertEndsWithout(code: String, uploads: Int, run: () -> Unit) {
+        val failure = assertThrows(UploadException::class.java) { run() }
+        assertEquals(UploadFailure.SERVER_REFUSED to code, failure.failure to failure.serverCode)
+        assertEquals("no match was created again", emptyList<String>(), server.matchIds)
+        assertEquals("and no upload", uploads, server.uploadsCreated)
+    }
+
+    @Test fun anUploadThatIsGoneEndsTheRunAtTheQuestionTheChunkAndTheEnd() {
+        val saved = stoppedAfterOneChunk()
+        server.deleteElsewhere()
+        assertEndsWithout("UPLOAD_NOT_FOUND", 1) { run(saved) }
+
+        var chunks = 0
+        server.before = { if ("/chunks" in it && ++chunks == 2) server.deleteElsewhere() }
+        assertEndsWithout("UPLOAD_NOT_FOUND", 2) { run() }
+
+        server.before = { if (it.endsWith("/complete")) server.deleteElsewhere() }
+        assertEndsWithout("UPLOAD_NOT_FOUND", 3) { run() }
+    }
+
+    /** A quota refusal leaves the match on the server without an upload. Its deletion is a fact the next run has to ask for. */
+    @Test fun aMatchTheServerOnceHeldIsAskedForBeforeTheRunOpensItAgain() {
+        server.refuseUpload = Triple(409, "QUOTA_EXCEEDED", JSONObject())
+        assertThrows(UploadException::class.java) { run() }
+        val refused = sessions.last()
+        assertEquals("the server has the match and no upload", true to null, refused.matchConfirmed to refused.uploadId)
+        server.deleteElsewhere()
+        server.requests.clear()
+        assertEndsWithout("MATCH_NOT_FOUND", 0) { run(refused) }
+        assertEquals("GET /matches/${refused.serverMatchId}", server.requests.last())
+
+        // The person taps after they read it: the phone no longer counts on the match, and the run opens it.
+        server.refuseUpload = null
+        assertEquals(VideoCheck.READY, run(refused.copy(matchConfirmed = false)).status)
+        assertEquals(listOf(refused.serverMatchId), server.matchIds)
+
+        // A match that is still there gets its upload, and a page in the server's place says nothing about it.
+        val other = FakeServer()
+        other.use {
+            it.refuseUpload = Triple(409, "QUOTA_EXCEEDED", JSONObject())
+            assertThrows(UploadException::class.java) { run(api = ApiClient(it.baseUrl)) }
+            it.refuseUpload = null
+            var pages = 2
+            it.foreignAnswer = { request -> if (request.startsWith("GET /matches/") && pages-- > 0) MockResponse().setResponseCode(404).setBody("<html>no page</html>") else null }
+            assertEquals(VideoCheck.READY, run(sessions.last(), api = ApiClient(it.baseUrl)).status)
+            assertEquals(1 to 1, it.matchesCreated to it.uploadsCreated)
+        }
+    }
+
+    @Test fun anUploadTheSweepClosedNeedsNoQuestionAboutItsMatch() {
+        val saved = stoppedAfterOneChunk()
+        server.status = "ABORTED"
+        server.requests.clear()
+        run(saved)
+        assertTrue(server.requests.none { it.startsWith("GET /matches/") })
+    }
+
     @Test fun aSecondClosedUploadInOneRunIsARefusal() {
         server.closeAtChunks = setOf(1, 2)
         val failure = assertThrows(UploadException::class.java) { run() }

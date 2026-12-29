@@ -234,7 +234,13 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
         checkCancelled()
     }
 
-    /** Creates the upload on the server or adopts the saved one. Returns the video if it already exists. */
+    /**
+     * Creates the upload on the server or adopts the saved one. Returns the video if it already exists.
+     *
+     * An upload or a match the server had and no longer has was deleted with its match, most likely by the same person on another
+     * phone. The API's own 404 then ends the run (UPLOAD_NOT_FOUND here, at a chunk and at the end, MATCH_NOT_FOUND for the match):
+     * a run that opened both again would undo the deletion without a word.
+     */
     private fun openOrResume(
         session: UploadSession,
         match: MatchInfo,
@@ -245,14 +251,8 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
     ): Finished? {
         val saved = session.uploadId
         if (saved != null) {
-            val status = try {
-                api.uploadStatus(saved)
-            } catch (error: ApiException) {
-                // Only the server's own 404 says that the upload is gone.
-                if (error.status != 404 || error.withoutEnvelope) throw error
-                null
-            }
-            when (status?.status) {
+            val status = api.uploadStatus(saved)
+            when (status.status) {
                 "COMPLETED" -> return Finished(api.video(status.videoId!!))
                 "UPLOADING", "FINALIZING" -> {
                     save(session.copy(sentBytes = status.nextOffset))
@@ -260,14 +260,18 @@ class UploadEngine(private val api: ApiClient, private val clock: WaitClock = Wa
                 }
             }
         }
-        // No usable upload on the server (first run, aborted, or the server was reset). A saved upload
-        // that is gone takes its offset with it: the server deleted those bytes, so the phone forgets them
+        // No usable upload on the server (first run, a refused one, or one the sweep closed). A closed upload
+        // takes its offset with it: the server deleted those bytes, so the phone forgets them
         // before it asks for a new upload, and a refusal of that request names no bytes the server holds.
         if (saved != null) save(session.copy(uploadId = null, sentBytes = 0))
+        // The server had the match when the last run ended. The next call would create it again if it is gone.
+        else if (session.matchConfirmed) api.findMatch(session.serverMatchId!!)
         // The match comes first; the call changes nothing when the server already has it.
         api.putMatch(session.serverMatchId!!, match)
-        val ticket = api.createUpload(session.serverMatchId!!, fileName, sizeBytes, mimeType, session.sha256!!)
-        save(session.copy(uploadId = ticket.uploadId, sentBytes = ticket.nextOffset))
+        val opened = session.copy(uploadId = null, sentBytes = 0, matchConfirmed = true)
+        save(opened)
+        val ticket = api.createUpload(opened.serverMatchId!!, fileName, sizeBytes, mimeType, opened.sha256!!)
+        save(opened.copy(uploadId = ticket.uploadId, sentBytes = ticket.nextOffset))
         return null
     }
 

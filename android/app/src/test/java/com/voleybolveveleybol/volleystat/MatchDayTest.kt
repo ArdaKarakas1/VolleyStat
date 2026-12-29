@@ -7,6 +7,7 @@ import com.voleybolveveleybol.volleystat.data.CopyEnd
 import com.voleybolveveleybol.volleystat.data.CopyResult
 import com.voleybolveveleybol.volleystat.data.FakeServer
 import com.voleybolveveleybol.volleystat.data.StoredState
+import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.WaitClock
 import com.voleybolveveleybol.volleystat.model.LocalVideo
@@ -345,5 +346,100 @@ class MatchDayTest {
         await("the check") { next.match!!.check != null }
         assertEquals(MatchStatus.ANALYZING, next.match!!.status)
         assertEquals("no byte went twice, and there is one job", 2 to 1, server.chunksReceived to server.jobKeys.size)
+    }
+
+    // ----- Another phone of the same account -----
+
+    private fun kept() = TestAccounts.space(context).store.load().matches.single()
+    private fun restarted() = AppViewModel(context).also { it.baseUrlOverride = server.baseUrl; it.uploadClock = clock }
+
+    @Test fun aMatchDeletedOnAnotherPhoneStopsTheUploadAndOnlyTheNextTapOpensItAgain() {
+        val vm = waiting()
+        server.deleteElsewhere()
+        server.offline = { false }
+        await("the end of the upload") { vm.upload?.running == false }
+        assertEquals(UploadFailure.SERVER_REFUSED to UploadRefusal.UploadGone, vm.upload!!.failure to vm.upload!!.refusal)
+        assertEquals("the app names no part of the video that the server does not have", 0L to 0L, vm.upload!!.doneBytes to vm.match!!.session.sentBytes)
+        assertNull(vm.match!!.session.uploadId)
+        assertEquals("nothing was opened again", 0 to 1, server.matchesCreated to server.uploadsCreated)
+
+        // The app starts again, and the match still says it.
+        val next = restarted()
+        assertTrue(next.match!!.gone)
+        assertEquals("the video can go out from this phone", MatchStatus.UPLOAD_PENDING, next.match!!.status)
+        next.refreshMatches()
+        await("the list") { next.state.value.matchList == MatchList.READ }
+        settle()
+        assertTrue("the list changes nothing about it", next.match!!.gone)
+        assertTrue("and nobody asks by name about a match that is known to be gone", server.requests.none { it.startsWith("GET /matches/") })
+
+        next.resumeUpload("U")
+        await("the check") { next.match!!.check != null }
+        assertFalse(next.match!!.gone)
+        assertArrayEquals(film, server.stored.toByteArray())
+        assertEquals(1 to 2, server.matchesCreated to server.uploadsCreated)
+    }
+
+    /** The upload never opened, because the account was full. The person then deletes the match on the other phone. */
+    @Test fun aMatchDeletedOnAnotherPhoneAfterAQuotaRefusalIsNotOpenedAgainByTheNextTap() {
+        server.refuseUpload = Triple(409, "QUOTA_EXCEEDED", org.json.JSONObject())
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("the refusal") { vm.upload?.running == false }
+        server.refuseUpload = null
+        server.deleteElsewhere()
+        vm.resumeUpload("U")
+        await("the end of the second try") { vm.upload?.running == false }
+        assertEquals(UploadRefusal.UploadGone, vm.upload!!.refusal)
+        assertTrue(kept().gone)
+        assertEquals(0 to 0, server.matchesCreated to server.uploadsCreated)
+
+        // Without the connection the next tap changes nothing the server has: the match stays gone.
+        server.offline = { true }
+        vm.resumeUpload("U")
+        await("the loss of the connection") { vm.upload?.connectionLost == true }
+        vm.pauseUpload()
+        await("the stop") { vm.upload?.running == false }
+        assertTrue(kept().gone)
+        server.offline = { false }
+        vm.resumeUpload("U")
+        await("the check") { vm.match!!.check != null }
+        assertEquals(1 to false, server.matchesCreated to kept().gone)
+    }
+
+    /** The answer to the last step was lost for good, and the server finished the file on its own. */
+    @Test fun aListThatHasTheVideoTakesTheFailureOfTheUploadAway() {
+        server.loseAnswer = { it.endsWith("/complete") }
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("the lost answer") { vm.upload?.connectionLost == true }
+        vm.pauseUpload()
+        await("the stop") { vm.upload?.running == false }
+        assertNull(vm.match!!.check)
+        vm.refreshMatches()
+        await("the check from the list") { vm.match!!.check != null }
+        assertNull("nothing is left to say about the upload", vm.upload)
+        assertEquals("the video stays on the phone", film.size.toLong(), vm.match!!.video!!.sizeBytes)
+        await("the first job") { vm.match!!.analysis != null }
+        assertEquals(1, server.jobKeys.size)
+    }
+
+    /** The question left while the upload ran. Its answer shows the match without the video that arrived meanwhile. */
+    @Test fun aListThatWasAskedDuringTheUploadChangesNothingOfItsMatch() {
+        val release = CountDownLatch(1)
+        val old = java.util.concurrent.atomic.AtomicReference<MockResponse>()
+        server.foreignAnswer = { if (it == "GET /matches") old.get() else null }
+        old.set(MockResponse().setHeader("Content-Type", "application/json").setBody("{\"matches\":[]}"))
+        server.before = { if (it == "GET /matches") release.await(15, TimeUnit.SECONDS) }
+        val vm = phone()
+        vm.refreshMatches()
+        vm.resumeUpload("U")
+        await("the end of the upload") { vm.match!!.check != null }
+        val done = vm.match
+        release.countDown()
+        await("the list") { vm.state.value.matchList == MatchList.READ }
+        settle()
+        assertEquals(done, vm.match)
+        assertEquals(done, kept())
     }
 }

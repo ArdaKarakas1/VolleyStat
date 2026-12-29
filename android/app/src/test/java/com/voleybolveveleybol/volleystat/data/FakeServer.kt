@@ -48,6 +48,15 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
     /** The server answers 403 NOT_A_MEMBER on every route of a match, as to an account that does not own it. */
     var notAMember = false
 
+    /** The match went away on the server while this phone looked elsewhere: another phone of the account deleted it. */
+    fun deleteElsewhere() = synchronized(this) { forgetMatch() }
+
+    private fun forgetMatch() {
+        matchIds.clear()
+        status = "NONE"
+        stored.reset()
+    }
+
     /** Every request as "METHOD /path?query", in the order the server read them. A GET stands here twice when its connection breaks: the JVM repeats it once on its own. */
     val requests: MutableList<String> = CopyOnWriteArrayList()
     /** The connection breaks before the server acts on a request, while this says so. */
@@ -112,8 +121,12 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
             method == "POST" && path == "/auth/logout" -> MockResponse().setResponseCode(204)
             notAMember -> reply(403, error("NOT_A_MEMBER", "This account can not see this match"))
             method == "DELETE" && path.startsWith("/matches/") -> {
-                status = "NONE"
+                forgetMatch()
                 MockResponse().setResponseCode(204)
+            }
+            method == "GET" && path == "/matches" -> reply(200, JSONObject().put("matches", org.json.JSONArray(matchIds.map(::listed))))
+            method == "GET" && path.startsWith("/matches/") && path.count { it == '/' } == 2 -> path.removePrefix("/matches/").let { id ->
+                if (id in matchIds) reply(200, JSONObject().put("id", id)) else reply(404, error("MATCH_NOT_FOUND", "no such match"))
             }
             method == "GET" && path == "/videos/video-1/analyses/latest" ->
                 if (jobKeys.isEmpty()) reply(404, error("ANALYSIS_NOT_FOUND", "no job")) else reply(200, job(jobKeys.size))
@@ -149,6 +162,7 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
             method == "GET" && path == "/uploads/upload-$uploadsCreated" && status != "NONE" ->
                 reply(200, JSONObject().put("uploadId", "upload-$uploadsCreated").put("nextOffset", stored.size())
                     .put("status", status).put("videoId", if (status == "COMPLETED") "video-1" else JSONObject.NULL))
+            path.startsWith("/uploads/") && status == "NONE" -> reply(404, error("UPLOAD_NOT_FOUND", "no such upload"))
             method == "PUT" && path.endsWith("/chunks") -> {
                 chunksReceived++
                 val offset = url.queryParameter("offset")!!.toLong()
@@ -192,6 +206,17 @@ class FakeServer(var maxVideoBytes: Long = 4L * 1024 * 1024 * 1024) : AutoClosea
         stored.reset()
         return reply(409, error("UPLOAD_CLOSED", "Upload is not active"))
     }
+
+    /** The match as the list of the account shows it (server 0.14). */
+    private fun listed(id: String) = JSONObject().put("id", id).put("status", "PERSONAL").put("createdAt", "2026-12-29T10:00:00Z")
+        .apply { matchBodies.last().let { body -> listOf("homeTeamName", "awayTeamName", "name", "playedOn", "venue", "kind", "rules").forEach { put(it, body.opt(it) ?: JSONObject.NULL) } } }
+        .put(
+            "upload",
+            if (status !in listOf("UPLOADING", "FINALIZING")) JSONObject.NULL
+            else JSONObject().put("uploadId", "upload-$uploadsCreated").put("nextOffset", stored.size()).put("sizeBytes", stored.size()).put("status", status).put("videoId", JSONObject.NULL),
+        )
+        .put("video", if (status == "COMPLETED") video() else JSONObject.NULL)
+        .put("analysis", if (status == "COMPLETED" && jobKeys.isNotEmpty()) job(jobKeys.size) else JSONObject.NULL)
 
     private fun job(number: Int) = JSONObject().put("id", "job-$number").put("videoId", "video-1").put("state", jobState).put("mock", true)
         .put("analyzer", JSONObject().put("id", "demo").put("kind", "MOCK"))
