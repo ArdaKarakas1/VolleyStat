@@ -109,7 +109,8 @@ data class Marking(
             }
             val finish = step != MarkStep.BEFORE_SERVE && endAt(serve, hereMs) > serve
             return MarkState(
-                step, number = numberAt(if (step == MarkStep.CLASH) ahead!!.startMs else serve), span = ahead.takeIf { step == MarkStep.CLASH },
+                // The open rally counts too: it takes its number, and the one it ran into gets the next.
+                step, number = if (step == MarkStep.CLASH) numberAt(ahead!!.startMs) + 1 else numberAt(serve), span = ahead.takeIf { step == MarkStep.CLASH },
                 serve = step == MarkStep.BEFORE_SERVE && spanAt(hereMs) == null, finish = finish,
                 long = step == MarkStep.OPEN && hereMs - serve > LONG_RALLY_MS, drop = true,
             )

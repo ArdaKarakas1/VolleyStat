@@ -1,0 +1,617 @@
+package com.voleybolveveleybol.volleystat.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.voleybolveveleybol.volleystat.AnalysisUi
+import com.voleybolveveleybol.volleystat.MarkTrouble
+import com.voleybolveveleybol.volleystat.R
+import com.voleybolveveleybol.volleystat.model.MarkState
+import com.voleybolveveleybol.volleystat.model.MarkStep
+import com.voleybolveveleybol.volleystat.model.Marking
+import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.RallyMark
+import com.voleybolveveleybol.volleystat.model.ReviewCard
+import com.voleybolveveleybol.volleystat.model.scoreBefore
+import com.voleybolveveleybol.volleystat.ui.components.Notice
+import com.voleybolveveleybol.volleystat.ui.components.PrimaryButton
+import com.voleybolveveleybol.volleystat.ui.components.SecondaryButton
+import com.voleybolveveleybol.volleystat.ui.components.TeamBadge
+import com.voleybolveveleybol.volleystat.ui.components.Tone
+import com.voleybolveveleybol.volleystat.ui.components.announced
+import com.voleybolveveleybol.volleystat.ui.components.showWhole
+import com.voleybolveveleybol.volleystat.ui.formatBytesInText
+import com.voleybolveveleybol.volleystat.ui.formatClock
+import com.voleybolveveleybol.volleystat.ui.theme.Dimens
+import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
+
+/** Below this height, for each step of the text size, the main buttons are lower, so that the video and its lines keep their room. */
+private const val LOW_WINDOW_DP = 720
+/** The rare buttons change their meaning with the state. A second tap that comes this fast was meant for the first one. */
+private const val DOUBLE_TAP_MS = 600L
+/** A mark on its way for less than this is not worth a line. */
+private const val WAIT_SHOWN_MS = 10_000L
+/** After this much of the video the line about a mark that was taken back has been read. */
+private const val NEWS_MS = 5_000L
+/** The place in the video goes to the disk this often while the video plays. */
+private const val PLACE_MS = 10_000L
+
+/** How the two team names stand. Both always get the same form, and no name is cut. */
+private enum class NameFit { USUAL, TIGHT, STACKED }
+
+/** What a rare tap did. The first line says it, until the next tap or [NEWS_MS] of the video. */
+private enum class News { DROPPED, UNDONE }
+
+/**
+ * A person marks the rallies of a match while watching it: "Servis" when a team serves, and the name of the winner when the rally
+ * ends (ADR-0124). Every tap is a moment of the video, taken from the player at the tap. The marks stay on the phone until the
+ * server has them (AppViewModel.sendMarks), so nothing here waits for an answer.
+ */
+@Composable
+fun MarkRalliesScreen(
+    match: MatchRecord,
+    marking: Marking,
+    analysis: AnalysisUi,
+    /** Null until the app knows where to play the match from. */
+    video: EditorVideo?,
+    /** Changes the marks and returns them, or null when the marks refuse the tap. With `{ it }` it only returns them as they are now. */
+    onMark: ((Marking) -> Marking?) -> Marking?,
+    onOpenList: () -> Unit,
+    onBack: () -> Unit,
+    /** The phone compares its copy of the video with the server's. */
+    checkingCopy: Boolean = false,
+    /** The player reads the match from the server. */
+    fromServer: Boolean = false,
+    saveFailed: Boolean = false,
+) {
+    val control = video?.control
+    val position = (control?.positionMs ?: marking.atMs).coerceAtLeast(0)
+    val ended = control?.ended == true
+    val state = marking.stateAt(position, ended)
+    val usable = control != null && control.ready && !control.failed
+    val ask by rememberUpdatedState(onMark)
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val form = rememberScrollState()
+
+    var news by rememberSaveable { mutableStateOf<News?>(null) }
+    var newsAtMs by rememberSaveable { mutableLongStateOf(0) }
+    // The person has started this visit: they have read where the video comes from.
+    var begun by rememberSaveable { mutableStateOf(false) }
+    // The screen stopped the picture at a rally of the list. The tap that solves it lets the match go on.
+    var stopped by rememberSaveable { mutableStateOf(false) }
+    var rareTaps by remember { mutableIntStateOf(0) }
+    var resting by remember { mutableStateOf(false) }
+    var refusedToDelete by remember { mutableStateOf<RallyMark?>(null) }
+
+    // ----- What a tap does. It asks the marks again with the picture of this instant: the button was offered by the last look. -----
+
+    fun here() = (control?.positionNow() ?: marking.atMs).coerceAtLeast(0)
+    fun place(atMs: Long) = onMark { it.copy(atMs = atMs) }
+    fun move(toMs: Long) {
+        control?.seekTo(toMs)
+        place(toMs)
+    }
+    fun goOn() {
+        if (stopped) control?.play()
+        stopped = false
+    }
+    fun tapped() {
+        news = null
+        begun = true
+    }
+    fun serve() {
+        val at = here()
+        onMark { it.serve(at, control?.ended == true) } ?: return
+        tapped()
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    fun finish(winner: String?) {
+        val at = here()
+        onMark { it.finish(at, winner, control?.ended == true) } ?: return
+        tapped()
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        goOn()
+    }
+    /** One of the two buttons under the lines. The next tap on them counts after a moment, and the form goes back to the video. */
+    fun rare(act: () -> Unit) {
+        if (resting) return
+        resting = true
+        rareTaps++
+        tapped()
+        act()
+        scope.launch { form.animateScrollTo(0) }
+    }
+    fun say(what: News, atMs: Long) {
+        news = what
+        newsAtMs = atMs
+    }
+
+    LaunchedEffect(rareTaps) {
+        if (resting) {
+            delay(DOUBLE_TAP_MS)
+            resting = false
+        }
+    }
+
+    // ----- Playback -----
+
+    if (control != null) {
+        // The marks change the speed: a rally plays in its own time, the pause between two may go faster.
+        LaunchedEffect(control, marking.fast) { control.speed(marking.fast) }
+        // An open rally never runs into the next one of the list, and the video ends a little before the length the server reports.
+        LaunchedEffect(control) {
+            snapshotFlow { Triple(control.positionMs, control.ended, control.playing) }.collect { (at, over, playing) ->
+                if (!playing) return@collect
+                begun = true
+                // Asked where the marks live: the tap that lets a stopped match go on has changed them, and this screen shows that a frame later.
+                val now = ask { it }?.stateAt(at, over) ?: return@collect
+                when (now.step) {
+                    MarkStep.CLASH -> {
+                        control.pause()
+                        stopped = true
+                        now.span?.let { if (at > it.startMs) control.seekTo(it.startMs) }
+                    }
+                    MarkStep.ENDED, MarkStep.ENDED_OPEN -> control.pause()
+                    else -> Unit
+                }
+            }
+        }
+        // Where the picture stands goes to the disk when it stops, and every now and then while it plays.
+        LaunchedEffect(control, control.playing) {
+            while (control.playing) {
+                delay(PLACE_MS)
+                place(control.positionMs)
+            }
+            if (begun) place(control.positionMs)
+        }
+        // Nothing is drawn any more when the app has left the screen, so these two do not wait for the effect above.
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (begun) place(control.positionMs) }
+        DisposableEffect(control) { onDispose { if (begun) place(control.positionMs) } }
+    }
+
+    // ----- The two lines -----
+
+    var waitedLong by remember { mutableStateOf(false) }
+    LaunchedEffect(marking.next?.startMs) {
+        waitedLong = false
+        if (marking.next != null) {
+            delay(WAIT_SHOWN_MS)
+            waitedLong = true
+        }
+    }
+    val said = news?.takeIf { position - newsAtMs in 0 until NEWS_MS && state.step in setOf(MarkStep.FIRST, MarkStep.BETWEEN, MarkStep.INSIDE, MarkStep.OPEN) }
+    val source = fromServer && !begun
+    val line = when {
+        checkingCopy -> stringResource(R.string.mark_checking_copy)
+        source -> stringResource(R.string.mark_no_copy)
+        said == News.DROPPED -> stringResource(R.string.mark_dropped)
+        said == News.UNDONE && state.number != null -> stringResource(R.string.mark_undone, state.number)
+        else -> firstLine(state, marking, match)
+    }
+    val more = when {
+        saveFailed -> stringResource(R.string.store_save_failed)
+        checkingCopy -> null
+        source -> stringResource(R.string.mark_no_copy_size, formatBytesInText(match.video.sizeBytes))
+        // Nothing is marked any more, so the next step is the first one again.
+        said == News.DROPPED && state.step == MarkStep.FIRST -> stringResource(R.string.mark_first, stringResource(R.string.mark_serve))
+        else -> secondLine(state, marking, analysis, position, waits = marking.waiting > 0 && !match.noAccess, waitedLong)
+    }
+    val lines: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.announced(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (checkingCopy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text(line, style = MaterialTheme.typography.titleMedium)
+            }
+            if (more != null) Text(more, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    // ----- The parts -----
+
+    val picture: @Composable (Modifier) -> Unit = { modifier ->
+        Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            // While a rally is open the picture says it too, for eyes that stay on the match.
+            val border = if (marking.openServeMs != null) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null
+            if (video != null) VideoBox(video, border = border)
+            else Surface(Modifier.aspectRatio(16f / 9f), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.scrim) {}
+        }
+    }
+    val steps: @Composable (Dp) -> Unit = { room ->
+        val labels = listOf(stringResource(R.string.mark_back_10), stringResource(R.string.mark_forward_10))
+        // A step of two digits must not break inside its number on a narrow phone with large text.
+        val style = MaterialTheme.typography.labelMedium
+        val wide = showWhole(labels, style, (room - 32.dp) / 5 - 8.dp)
+        val oneRow = wide || showWhole(labels, style, (room - 8.dp) / 5 - 8.dp)
+        val on = control != null && !control.failed
+        val over = state.step == MarkStep.CLASH || state.step == MarkStep.ENDED || state.step == MarkStep.ENDED_OPEN
+        // A step does not stop a picture that plays.
+        fun by(ms: Long) {
+            tapped()
+            move(marking.step(here(), ms))
+        }
+        val back: @Composable RowScope.() -> Unit = {
+            StepButton(labels[0], on && position > 0, stringResource(R.string.mark_back_10_description)) { by(-10_000) }
+            StepButton(stringResource(R.string.mark_back_3), on && position > 0, stringResource(R.string.mark_back_3_description)) { by(-3_000) }
+            PlayButton(control?.playing == true, enabled = on && (control?.playing == true || !over)) {
+                stopped = false
+                if (control?.playing == true) control.pause() else {
+                    tapped()
+                    control?.play()
+                }
+            }
+        }
+        val ahead: @Composable RowScope.() -> Unit = {
+            StepButton(labels[1], on && !over, stringResource(R.string.mark_forward_10_description)) { by(10_000) }
+            StepButton(stringResource(R.string.mark_forward_60), on && !over, stringResource(R.string.mark_forward_60_description)) { by(60_000) }
+        }
+        val gap = Arrangement.spacedBy(if (wide || !oneRow) 8.dp else 2.dp)
+        if (oneRow) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) {
+                back()
+                ahead()
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(back, ahead).forEach { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap, content = it) }
+            }
+        }
+    }
+    val low = LocalConfiguration.current.screenHeightDp < LOW_WINDOW_DP * LocalDensity.current.fontScale
+    val high = if (low) 56.dp else 72.dp
+    val teams: @Composable (NameFit) -> Unit = { fit ->
+        val on = usable && state.finish
+        val home: @Composable (Modifier) -> Unit = { TeamWon(match.homeTeam, home = true, on, if (fit == NameFit.STACKED) 56.dp else high, fit, it) { finish(ReviewCard.HOME) } }
+        val away: @Composable (Modifier) -> Unit = { TeamWon(match.awayTeam, home = false, on, if (fit == NameFit.STACKED) 56.dp else high, fit, it) { finish(ReviewCard.AWAY) } }
+        if (fit == NameFit.STACKED) {
+            home(Modifier.fillMaxWidth())
+            away(Modifier.fillMaxWidth())
+        } else {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                home(Modifier.weight(1f).fillMaxHeight())
+                away(Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+    }
+    val serveButton: @Composable () -> Unit = { ServeButton(usable && state.serve, high, onClick = ::serve) }
+    val rareLeft: @Composable RowScope.() -> Unit = {
+        if (state.drop) {
+            StepButton(stringResource(R.string.mark_drop_serve), usable) {
+                rare {
+                    onMark { it.dropServe() }?.let { say(News.DROPPED, position) }
+                    goOn()
+                }
+            }
+        } else {
+            val number = marking.last?.let { marking.numberAt(it.startMs) }
+            StepButton(stringResource(R.string.mark_undo), usable && state.undo, number?.let { stringResource(R.string.mark_undo_description, it) }) {
+                rare {
+                    onMark { it.undo() }?.let {
+                        control?.seekTo(it.atMs)
+                        say(News.UNDONE, it.atMs)
+                    }
+                }
+            }
+        }
+    }
+    val rareRight: @Composable RowScope.() -> Unit = {
+        when {
+            state.drop -> StepButton(stringResource(R.string.mark_winner_later), usable && state.finish) { rare { finish(null) } }
+            state.step == MarkStep.INSIDE -> StepButton(stringResource(R.string.mark_to_end), usable) { rare { state.span?.let { move(it.endMs) } } }
+            else -> StepButton(stringResource(R.string.mark_change_winner), usable && state.change) { rare { onMark { it.changeWinner() } } }
+        }
+    }
+    val rareRow: @Composable (Dp) -> Unit = { room ->
+        // Measured with the words of every state, so that the buttons do not move from one state to the next.
+        val words = listOf(R.string.mark_drop_serve, R.string.mark_undo, R.string.mark_winner_later, R.string.mark_to_end, R.string.mark_change_winner).map { stringResource(it) }
+        if (showWhole(words, MaterialTheme.typography.labelMedium, (room - 8.dp) / 2 - 8.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rareLeft()
+                rareRight()
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(rareLeft, rareRight).forEach { Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), content = it) }
+            }
+        }
+    }
+    val listButton = remember { BringIntoViewRequester() }
+    val rest: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val at = formatClock(position)
+                val length = formatClock(marking.durationMs)
+                val spoken = stringResource(R.string.mark_position_description, at, length)
+                Text(
+                    stringResource(R.string.mark_position, at, length), style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = spoken },
+                )
+                FilterChip(selected = marking.fast, onClick = { onMark { it.withSpeed(!it.fast) } }, label = { Text(stringResource(R.string.editor_fast)) })
+            }
+            MarkBar(marking, position)
+        }
+        val openList = stringResource(R.string.report_open_rallies)
+        Box(Modifier.bringIntoViewRequester(listButton)) {
+            if (state.step == MarkStep.ENDED) PrimaryButton(openList, onOpenList) else SecondaryButton(openList, onOpenList)
+        }
+        // The marks wait until the server shows the match again. The words are those of every other screen of the match.
+        if (match.noAccess) Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+        marking.refused.forEach { mark ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Notice(refusedText(marking, mark), Tone.CAUTION)
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StepButton(stringResource(R.string.mark_refused_go), control != null && !control.failed) {
+                        tapped()
+                        move(mark.startMs)
+                        scope.launch { form.animateScrollTo(0) }
+                    }
+                    StepButton(stringResource(R.string.mark_refused_delete), true) { refusedToDelete = mark }
+                }
+            }
+        }
+        Text(
+            stringResource(R.string.mark_help, stringResource(R.string.mark_back_10), stringResource(R.string.mark_drop_serve), stringResource(R.string.mark_serve)),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    // At the end of the video the list is the way on, wherever the form stands.
+    LaunchedEffect(state.step == MarkStep.ENDED) {
+        if (state.step == MarkStep.ENDED) {
+            withFrameNanos { }
+            listButton.bringIntoView()
+        }
+    }
+
+    val window = LocalConfiguration.current
+    if (window.screenWidthDp > window.screenHeightDp) {
+        // Three rows of buttons in the bar at the bottom would leave the video no height, so they stand beside it.
+        FlowScaffold(
+            title = stringResource(R.string.mark_title), onBack = onBack, formScroll = form,
+            pinned = {
+                picture(Modifier.weight(1f, fill = false))
+                Column(Modifier.heightIn(max = (window.screenHeightDp * 0.3f).dp).verticalScroll(rememberScrollState())) { lines() }
+            },
+        ) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val room = maxWidth
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    teams(nameFit(match, room))
+                    serveButton()
+                    steps(room)
+                    rareRow(room)
+                }
+            }
+            rest()
+        }
+    } else {
+        val room = window.screenWidthDp.dp - Dimens.screenPadding * 2
+        val fit = nameFit(match, room)
+        // Two long names below each other and the steps would leave a small phone no room for the video.
+        val stepsInForm = low && fit == NameFit.STACKED
+        FlowScaffold(
+            title = stringResource(R.string.mark_title), onBack = onBack, formScroll = form,
+            // The two taps of every rally are the lowest buttons, where the thumb is.
+            actions = {
+                if (!stepsInForm) steps(room)
+                teams(fit)
+                serveButton()
+            },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                picture(Modifier)
+                lines()
+                if (stepsInForm) steps(room)
+                rareRow(room)
+            }
+            rest()
+        }
+    }
+
+    refusedToDelete?.let { mark ->
+        ConfirmDialog(
+            title = stringResource(R.string.mark_delete_title), body = stringResource(R.string.mark_delete_body), confirm = stringResource(R.string.mark_refused_delete),
+            onConfirm = { refusedToDelete = null; onMark { it.deleteRefused(mark) } }, onDismiss = { refusedToDelete = null },
+        )
+    }
+}
+
+/** What stands under the video for each state. A screen reader reads it after a tap, so it is one short sentence. */
+@Composable
+private fun firstLine(state: MarkState, marking: Marking, match: MatchRecord): String {
+    val number = state.number ?: 0
+    return when (state.step) {
+        MarkStep.FIRST -> stringResource(R.string.mark_first, stringResource(R.string.mark_serve))
+        MarkStep.BETWEEN -> when (marking.last?.winner) {
+            ReviewCard.HOME -> stringResource(R.string.mark_won, number, match.homeTeam)
+            ReviewCard.AWAY -> stringResource(R.string.mark_won, number, match.awayTeam)
+            else -> stringResource(R.string.mark_later, number)
+        }
+        MarkStep.NEAR -> stringResource(R.string.mark_near, number, formatClock(state.span?.startMs ?: 0))
+        MarkStep.INSIDE -> if (state.span?.rejected == true) stringResource(R.string.mark_inside_rejected) else stringResource(R.string.mark_inside, number)
+        MarkStep.OPEN -> stringResource(R.string.mark_open_rally, number)
+        MarkStep.BEFORE_SERVE -> stringResource(R.string.mark_before_serve)
+        MarkStep.CLASH -> if (state.span?.rejected == true) stringResource(R.string.mark_clash_rejected) else stringResource(R.string.mark_clash, number)
+        MarkStep.ENDED_OPEN, MarkStep.ENDED -> stringResource(R.string.mark_ended)
+    }
+}
+
+/** The help for the next tap, or how the marks and the score stand on the server. */
+@Composable
+private fun secondLine(state: MarkState, marking: Marking, analysis: AnalysisUi, position: Long, waits: Boolean, waitedLong: Boolean): String? = when (state.step) {
+    MarkStep.FIRST -> stringResource(R.string.mark_first_next)
+    MarkStep.BETWEEN -> when {
+        waits && analysis.markTrouble == MarkTrouble.NOT_TAKEN -> stringResource(R.string.mark_not_taken)
+        waits && (waitedLong || analysis.markTrouble == MarkTrouble.RETRYING) -> stringResource(R.string.mark_waiting, marking.waiting)
+        else -> analysis.rallies?.scoreBefore(position)?.let { rally ->
+            rally.scoreAfter?.let { stringResource(R.string.mark_server_score, rally.sequence, it.set, it.home, it.away) }
+        }
+    }
+    MarkStep.NEAR -> stringResource(R.string.mark_near_help)
+    MarkStep.INSIDE -> stringResource(R.string.mark_inside_help, stringResource(R.string.mark_to_end))
+    MarkStep.OPEN -> if (state.long) stringResource(R.string.mark_long, stringResource(R.string.mark_back_10)) else stringResource(R.string.mark_pick_winner)
+    // In a rally of the list the serve can not move to this moment.
+    MarkStep.BEFORE_SERVE -> if (state.serve) stringResource(R.string.mark_before_serve_help, stringResource(R.string.mark_serve)) else null
+    MarkStep.CLASH -> stringResource(R.string.mark_clash_help, stringResource(R.string.mark_drop_serve))
+    MarkStep.ENDED_OPEN -> stringResource(R.string.mark_ended_open)
+    MarkStep.ENDED -> stringResource(R.string.mark_ended_next)
+}
+
+@Composable
+private fun refusedText(marking: Marking, mark: RallyMark): String {
+    val from = formatClock(mark.startMs)
+    val to = formatClock(mark.endMs)
+    val blocker = marking.blockerOf(mark)
+    return when {
+        mark.refused != "RALLY_OVERLAP" -> stringResource(R.string.mark_refused, from, to)
+        blocker != null -> stringResource(R.string.mark_refused_overlap, from, to, blocker)
+        else -> stringResource(R.string.mark_refused_overlap_unknown, from, to)
+    }
+}
+
+/** The first form in which both names show whole. */
+@Composable
+private fun nameFit(match: MatchRecord, room: Dp): NameFit {
+    val names = listOf(match.homeTeam, match.awayTeam)
+    val half = (room - 8.dp) / 2
+    // The badge, its gap and the padding of the usual form take 66 dp, the padding of the tight one 16 dp.
+    val usual = showWhole(names, MaterialTheme.typography.titleMedium, half - 66.dp)
+    val tight = showWhole(names, MaterialTheme.typography.titleSmall, half - 16.dp)
+    return if (usual) NameFit.USUAL else if (tight) NameFit.TIGHT else NameFit.STACKED
+}
+
+/** One tap on the team that won ends the rally. The home team is always the left or the upper one. */
+@Composable
+private fun TeamWon(name: String, home: Boolean, on: Boolean, high: Dp, fit: NameFit, modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val tight = fit == NameFit.TIGHT
+    val shape = MaterialTheme.shapes.medium
+    val action = stringResource(R.string.mark_winner_action)
+    Surface(
+        modifier.clip(shape).clickable(enabled = on, onClickLabel = action, role = Role.Button, onClick = onClick), shape = shape,
+        color = if (on) scheme.primaryContainer else scheme.surface,
+        contentColor = if (on) scheme.onPrimaryContainer else scheme.onSurface.copy(alpha = 0.38f),
+        border = BorderStroke(if (on) 2.dp else 1.dp, if (on) scheme.primary else LocalVsColors.current.divider),
+    ) {
+        Row(
+            Modifier.heightIn(min = high).padding(horizontal = if (tight) 8.dp else 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!tight) TeamBadge(home, Modifier.alpha(if (on) 1f else 0.38f), size = 32.dp)
+            Text(
+                name, style = if (tight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                textAlign = if (tight) TextAlign.Center else null, modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/** "Servis". It is one button whether it is on or off, so that the focus of a screen reader stays on it through a whole rally. */
+@Composable
+private fun ServeButton(on: Boolean, high: Dp, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val action = stringResource(R.string.mark_serve_action)
+    Button(
+        onClick, Modifier.fillMaxWidth().heightIn(min = high).semantics { onClick(label = action, action = null) }, enabled = on, shape = MaterialTheme.shapes.medium,
+        colors = ButtonDefaults.buttonColors(disabledContainerColor = scheme.surface, disabledContentColor = scheme.onSurface.copy(alpha = 0.38f)),
+        border = if (on) null else BorderStroke(1.dp, LocalVsColors.current.divider),
+    ) { Text(stringResource(R.string.mark_serve), style = MaterialTheme.typography.titleMedium) }
+}
+
+/**
+ * The whole video with every rally of it. It can not be dragged: a finger that touches it by accident would lose the place in a
+ * long match. A screen reader gets the same from the line above it.
+ */
+@Composable
+private fun MarkBar(marking: Marking, position: Long) {
+    if (marking.durationMs <= 0) return
+    val track = MaterialTheme.colorScheme.outlineVariant
+    val here = MaterialTheme.colorScheme.primary
+    val band = here.copy(alpha = 0.45f)
+    val spans = marking.spans
+    Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+        val scale = size.width / marking.durationMs
+        val top = 2.dp.toPx()
+        val thick = size.height - 2 * top
+        drawRoundRect(track, Offset(0f, top), Size(size.width, thick), CornerRadius(thick / 2))
+        spans.forEach { drawRect(band, Offset(it.startMs * scale, top), Size(((it.endMs - it.startMs) * scale).coerceAtLeast(1.dp.toPx()), thick)) }
+        val line = 3.dp.toPx()
+        drawRect(here, Offset((position * scale - line / 2).coerceIn(0f, size.width - line), 0f), Size(line, size.height))
+    }
+}
+
+/**
+ * What another screen of the match says while marks are not on the server: they wait on the phone, or the server refused them.
+ * The count of the list and of the report lacks them.
+ */
+@Composable
+fun MarksNotice(marking: Marking?, onReport: Boolean = false) {
+    if (marking == null) return
+    if (marking.waiting > 0) Notice(stringResource(if (onReport) R.string.mark_waiting_report else R.string.mark_waiting_list, marking.waiting), Tone.CAUTION)
+    if (marking.refused.isNotEmpty()) Notice(stringResource(R.string.mark_refused_list, marking.refused.size), Tone.CAUTION)
+}
+
+/** The words of the way to the marking screen: a person who has begun goes on where they stopped. */
+@Composable
+fun markLabel(match: MatchRecord): String = stringResource(if (match.marking?.started == true) R.string.mark_resume else R.string.mark_open)

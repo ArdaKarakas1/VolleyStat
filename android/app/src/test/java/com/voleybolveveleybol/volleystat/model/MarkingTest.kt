@@ -60,7 +60,7 @@ class MarkingTest {
     @Test fun anOpenRallyStopsAtTheNextListedOne() {
         val open = listed.serve(17_000)!!
         assertEquals(MarkStep.OPEN, open.step(19_999))
-        assertEquals(MarkState(MarkStep.CLASH, number = 1, span = Span(20_000, 30_000), finish = true, drop = true), open.stateAt(20_000))
+        assertEquals(MarkState(MarkStep.CLASH, number = 2, span = Span(20_000, 30_000), finish = true, drop = true), open.stateAt(20_000))
         assertEquals("the picture ran on a little", RallyMark(17_000, 20_000, away, held = true), open.finish(20_180, away)!!.last)
         assertEquals("a step does not jump over it", 20_000L, open.step(17_500, 10_000))
         assertEquals("without an open rally it does", 27_500L, listed.step(17_500, 10_000))

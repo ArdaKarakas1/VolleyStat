@@ -154,7 +154,7 @@ private fun CorrectionProblemNotice(analysis: AnalysisUi, confirmation: Boolean)
  */
 @Composable
 fun CorrectionStatus(analysis: AnalysisUi, @StringRes sending: Int, confirmation: Boolean = false) {
-    if (analysis.correcting) ProgressLine(sending)
+    if (analysis.ownCorrection) ProgressLine(sending)
     CorrectionProblemNotice(analysis, confirmation)
 }
 
@@ -209,6 +209,8 @@ fun RalliesScreen(
     onBack: () -> Unit,
     /** Opens screen 13 on the rule the server counted this list with. */
     onChangeRules: () -> Unit = {},
+    /** Opens the screen on which the user marks rallies while watching. */
+    onMark: (() -> Unit)? = null,
 ) {
     val list = analysis.rallies
     var checking by rememberSaveable { mutableStateOf(false) }
@@ -217,7 +219,7 @@ fun RalliesScreen(
     var noAt by rememberSaveable { mutableStateOf<Int?>(null) }
     val scoresDiffer = list != null && noAt == list.version
     // The confirmation is sent from here. Until its answer is there the user stays, so a refusal is not lost.
-    BackHandler(enabled = analysis.correcting) {}
+    BackHandler(enabled = analysis.ownCorrection) {}
     // What becomes of the confirmation opens above the button that sent it. On a small screen with large text
     // that button stands at the bottom edge, and the line would push the button, and most of itself, under
     // that edge. So the list brings both onto the screen when the line appears or changes. A line the screen
@@ -225,7 +227,7 @@ fun RalliesScreen(
     val statusPlace = remember { BringIntoViewRequester() }
     val shown by rememberUpdatedState(analysis)
     LaunchedEffect(Unit) {
-        snapshotFlow { shown.correcting to shown.correctionProblem }.drop(1).collect { (correcting, problem) ->
+        snapshotFlow { shown.ownCorrection to shown.correctionProblem }.drop(1).collect { (correcting, problem) ->
             if (correcting || problem != null) {
                 // The line is measured in the frame after the one that composed it.
                 withFrameNanos { }
@@ -240,7 +242,7 @@ fun RalliesScreen(
             CenterAlignedTopAppBar(
                 title = { Text(stringResource(R.string.rallies_title), style = MaterialTheme.typography.titleLarge) },
                 navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !analysis.correcting) { Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back)) }
+                    IconButton(onClick = onBack, enabled = !analysis.ownCorrection) { Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back)) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -282,7 +284,7 @@ fun RalliesScreen(
                     }
                 }
             } else {
-                item(key = "state") { ListState(list, analysis, scoresDiffer, statusPlace, onCheck = { checking = true }, onOpenReview = onOpenReview, onChangeRules = onChangeRules) }
+                item(key = "state") { ListState(list, analysis, scoresDiffer, statusPlace, onCheck = { checking = true }, onOpenReview = onOpenReview, onChangeRules = onChangeRules, match = match, onMark = onMark?.takeIf { analysis.job?.offersMarking == true }) }
                 items(lines(list), key = { line ->
                     when (line) {
                         is Line.PartStart -> "part-${line.opener}"
@@ -296,8 +298,8 @@ fun RalliesScreen(
                         is Line.PartStart -> PartLine(partLabel(line.part))
                         is Line.SetStart -> SectionLine(stringResource(R.string.rallies_set_header, line.number))
                         Line.NotCounted -> SectionLine(stringResource(R.string.rallies_no_set))
-                        is Line.OfRally -> RallyRow(line.rally, match, enabled = !analysis.correcting) { onOpenRally(line.rally) }
-                        is Line.Gap -> GapRow(line, enabled = !analysis.correcting) { onOpenGap(line.startMs) }
+                        is Line.OfRally -> RallyRow(line.rally, match, enabled = !analysis.ownCorrection) { onOpenRally(line.rally) }
+                        is Line.Gap -> GapRow(line, enabled = !analysis.ownCorrection) { onOpenGap(line.startMs) }
                     }
                 }
             }
@@ -334,7 +336,11 @@ private fun ListState(
     onCheck: () -> Unit,
     onOpenReview: (Rally) -> Unit,
     onChangeRules: () -> Unit,
+    match: MatchRecord,
+    onMark: (() -> Unit)?,
 ) {
+    // Marks on the phone, or marks the server refused: the list lacks a rally the user has seen, so nobody can call it complete.
+    val marksMissing = match.marking?.marks?.isNotEmpty() == true
     val waiting = list.rallies.filter { it.waits }
     // An interval the user called "not a rally" stays on the list, and it is not counted as a rally anywhere.
     val rejected = list.rallies.count { it.status == Rally.REJECTED }
@@ -344,7 +350,14 @@ private fun ListState(
             else stringResource(R.string.rallies_count_rejected, list.rallies.size - rejected, rejected),
             style = MaterialTheme.typography.titleSmall,
         )
+        MarksNotice(match.marking)
+        if (list.rallies.isEmpty()) {
+            // There is nothing to correct, to count or to confirm yet.
+            if (onMark != null) PrimaryButton(markLabel(match), onMark, enabled = !analysis.ownCorrection, icon = R.drawable.ic_sports_volleyball)
+            return@Column
+        }
         Text(stringResource(R.string.rallies_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (onMark != null) SecondaryButton(markLabel(match), onMark, enabled = !analysis.ownCorrection, icon = R.drawable.ic_sports_volleyball)
         // The scores next to the rallies are counts of this list. Until the user has confirmed the list they
         // are lower bounds like every number of the report, and the list says so where it shows them. The
         // list of a demo is never confirmed, so it gets no promise about a confirmation: its notice speaks for it.
@@ -352,7 +365,7 @@ private fun ListState(
             Text(stringResource(R.string.rallies_scores_lower), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         // The rule the server counted these scores with: the list's own, not the one the match was created with.
-        MatchRulesCard(list.rules, onChangeRules, enabled = !analysis.correcting)
+        MatchRulesCard(list.rules, onChangeRules, enabled = !analysis.ownCorrection)
         // What became of the confirmation stands next to the button that sent it.
         Column(Modifier.bringIntoViewRequester(statusPlace), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CorrectionStatus(analysis, R.string.rallies_confirm_sending, confirmation = true)
@@ -364,6 +377,8 @@ private fun ListState(
                     Notice(stringResource(R.string.rallies_not_ready, waiting.size), Tone.CAUTION)
                     SecondaryButton(stringResource(R.string.action_go_review), onClick = { onOpenReview(waiting.first()) }, icon = R.drawable.ic_fact_check)
                 }
+                // The notice at the top says what has to happen first.
+                marksMissing -> Unit
                 else -> {
                     // The hint sends the user to the rule, to a button and to an answer. It quotes each by its own label.
                     if (scoresDiffer) {

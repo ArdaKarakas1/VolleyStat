@@ -131,7 +131,9 @@ fun StatusScreen(
     var confirmPhoneRemoval by rememberSaveable { mutableStateOf(false) }
     // The way out of an analysis that found nothing: the user makes the list. Where the server takes no rally there is none.
     val markInstead = onMark?.takeIf { check != null && !noAccess && job?.state == AnalysisSummary.FAILED && job.offersMarking }
-    val markLabel = stringResource(R.string.mark_open)
+    val markLabel = markLabel(match)
+    // A list that a person makes is often not complete when they leave. They go on from here.
+    val markOn = onMark?.takeIf { !noAccess && job?.byHand == true && job.offersMarking }
     // The analysis found nothing in this file. It runs in the same way again, so trying again is not the main button then.
     val markFirst = job?.failureCode == "NO_RALLIES_FOUND"
 
@@ -285,8 +287,12 @@ fun StatusScreen(
                 job?.state == AnalysisSummary.NEEDS_REVIEW -> {
                     PrimaryButton(stringResource(R.string.action_start_review), onOpenReview, icon = R.drawable.ic_fact_check)
                     SecondaryButton(stringResource(R.string.action_open_report), onOpenReport)
+                    if (markOn != null) SecondaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
                 }
-                job?.state == AnalysisSummary.COMPLETE -> PrimaryButton(stringResource(R.string.action_open_report), onOpenReport, icon = R.drawable.ic_bar_chart)
+                job?.state == AnalysisSummary.COMPLETE -> {
+                    PrimaryButton(stringResource(R.string.action_open_report), onOpenReport, icon = R.drawable.ic_bar_chart)
+                    if (markOn != null) SecondaryButton(markLabel, markOn, icon = R.drawable.ic_sports_volleyball)
+                }
                 markInstead != null && markFirst -> {
                     PrimaryButton(markLabel, markInstead, icon = R.drawable.ic_sports_volleyball)
                     SecondaryButton(stringResource(R.string.action_retry), onRestartAnalysis)
@@ -321,6 +327,7 @@ fun StatusScreen(
             Text(match.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
+        if (!noAccess) MarksNotice(match.marking)
         // Two buttons, and each does something else with the same video. The main one is named first.
         if (markInstead != null) {
             val mark = stringResource(R.string.analysis_failed_mark_help, markLabel)

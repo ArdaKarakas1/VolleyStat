@@ -159,6 +159,11 @@ val MatchRecord.status: MatchStatus
         else -> MatchStatus.FILE_UNVERIFIED
     }
 
+/** Rallies on this phone that the server does not have. Neither a stopped analysis nor a finished report describes the match then. */
+val MatchRecord.marksOpen: Boolean
+    get() = marking != null && (marking.marks.isNotEmpty() || marking.openServeMs != null) &&
+        (status == MatchStatus.ANALYSIS_FAILED || status == MatchStatus.NEEDS_REVIEW || status == MatchStatus.REPORT_READY)
+
 /** The match being set up in the new-match flow. Only the two team names are required. */
 data class Draft(
     val name: String = "",

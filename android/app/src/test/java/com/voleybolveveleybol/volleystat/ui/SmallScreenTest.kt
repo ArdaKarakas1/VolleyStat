@@ -58,6 +58,13 @@ import com.voleybolveveleybol.volleystat.AccountUi
 import com.voleybolveveleybol.volleystat.AnalysisUi
 import com.voleybolveveleybol.volleystat.CorrectionProblem
 import com.voleybolveveleybol.volleystat.JobLoad
+import com.voleybolveveleybol.volleystat.ui.screens.RalliesScreen
+import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
+import com.voleybolveveleybol.volleystat.ui.screens.MarkRalliesScreen
+import com.voleybolveveleybol.volleystat.model.Span
+import com.voleybolveveleybol.volleystat.model.VideoCheck
+import com.voleybolveveleybol.volleystat.model.RallyMark
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.LegacyQuestion
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RalliesLoad
@@ -872,6 +879,84 @@ class SmallScreenTest {
             }
             // A phone with room for both keeps both, so nothing moves while the user types.
             on(usual, keyboard = true, content = screen) { listOf(first, second).forEach { reach("${text(it)} on $usual", button(text(it))) } }
+        }
+    }
+
+    // ----- 14: marking rallies while watching -----
+
+    private val listed = Marking(jobId = "j1", listVersion = 4, durationMs = 5_400_000, listed = listOf(Span(20_000, 32_000), Span(50_000, 62_000)))
+    private fun marking(match: MatchRecord, marking: Marking, atMs: Long): @Composable () -> Unit = {
+        MarkRalliesScreen(match, marking, quiet, FakeControl(atMs) { Box(Modifier.fillMaxSize().testTag("picture")) }.video, onMark = { it(marking) }, onOpenList = {}, onBack = {})
+    }
+    /** What of a node shows without scrolling, in dp. */
+    private fun shows(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot.height / density
+    private fun tall(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().size.height / density
+
+    /** A person watches the picture and taps two buttons per rally. Both, the picture and the line that says what a tap did stand there at once. */
+    @Test fun theMarkingScreenShowsThePictureAndTheTapsOfARallyTogether() {
+        val club = match("Karşıyaka Belediyesi Voleybol", "Karşıyaka Belediyesi Gençlik")
+        val open = listed.copy(openServeMs = 80_000)
+        listOf(
+            Triple(usual, match(), Bar.BELOW), Triple(usual.copy(scale = 1.5f), match(), Bar.BELOW), Triple(Phone(360, 640, 1f), match(), Bar.BELOW),
+            Triple(smallest, match(), Bar.BELOW), Triple(large, match(), Bar.BELOW), Triple(large, club, Bar.BELOW),
+            Triple(Phone(891, 411, 1f), match(), Bar.SIDE), Triple(Phone(568, 320, 1f), match(), Bar.SIDE), Triple(Phone(568, 320, 1.5f), match(), Bar.SIDE),
+        ).forEach { (phone, match, bar) ->
+            listOf(false, true).forEach { dark ->
+                on(phone, bar = bar, dark = dark, content = marking(match, open, 88_000)) {
+                    val picture = compose.onNodeWithTag("picture")
+                    assertEquals("the whole picture on $phone", tall(picture), shows(picture), 1f)
+                    assertTrue("the picture on $phone is ${tall(picture)} dp high", tall(picture) >= 130)
+                    val both = listOf(match.homeTeam, match.awayTeam)
+                    (both + text(R.string.mark_serve)).forEach { label ->
+                        val button = button(label)
+                        assertReadable("'$label' on $phone", word(label))
+                        assertEquals("the whole button '$label' on $phone", tall(button), shows(button), 1f)
+                        assertTrue("'$label' on $phone is ${tall(button)} dp high", tall(button) >= 56)
+                    }
+                    val (home, away) = both.map { button(it).fetchSemanticsNode().positionInRoot }
+                    assertTrue("home is on the left or on top on $phone", home.y < away.y || (home.y == away.y && home.x < away.x))
+                    val line = word(text(R.string.mark_open_rally, 3))
+                    // Two long names one below the other take the room of the lines on the smallest phone. The border of the picture says it there.
+                    if (match != club) assertEquals("the line about the tap on $phone", tall(line), shows(line), 1f)
+                }
+            }
+        }
+    }
+
+    /** Every button and every word of every state can be reached, also with the largest text the phone offers. */
+    @Test fun everythingOfTheMarkingScreenCanBeReached() {
+        val refused = listed.copy(marks = listOf(RallyMark(55_000, 70_000, ReviewCard.HOME, asked = true, refused = "RALLY_OVERLAP"), RallyMark(100_000, 109_000, ReviewCard.AWAY, held = true)))
+        val clash = listed.copy(openServeMs = 40_000)
+        val rare = mapOf(refused to listOf(R.string.mark_undo, R.string.mark_change_winner), clash to listOf(R.string.mark_drop_serve, R.string.mark_winner_later))
+        listOf(smallest, large, largest, narrowLargest, usual, usual.copy(scale = 2f), Phone(568, 320, 1f), Phone(568, 320, 1.5f), Phone(568, 320, 2f)).forEach { phone ->
+            listOf(refused to 110_000L, clash to 50_000L).forEach { (state, atMs) ->
+                on(phone, bar = if (phone.width > phone.height) Bar.SIDE else Bar.BELOW, content = marking(match(), state, atMs)) {
+                    (rare.getValue(state) + listOf(R.string.mark_back_10, R.string.mark_back_3, R.string.mark_forward_10, R.string.mark_forward_60, R.string.editor_fast, R.string.report_open_rallies)).forEach { id ->
+                        reach("'${text(id)}' on $phone", button(text(id)))
+                        assertReadable("'${text(id)}' on $phone", word(text(id)))
+                    }
+                    if (state == refused) {
+                        listOf(R.string.mark_refused_go, R.string.mark_refused_delete).forEach { reach("'${text(it)}' on $phone", button(text(it))) }
+                        assertReadable("why the server refused, on $phone", word(text(R.string.mark_refused_overlap, "00:55", "01:10", 2)))
+                    } else {
+                        assertReadable("the help on $phone", word(text(R.string.mark_clash_help, text(R.string.mark_drop_serve))))
+                    }
+                }
+            }
+        }
+    }
+
+    /** What a person hears about says it stands: the way in, and the list a person starts from nothing, on the smallest phone. */
+    @Test fun theWaysToTheMarkingScreenCanBeReadWithLargeText() {
+        val failed = AnalysisJob("j1", "v1", AnalysisSummary.FAILED, null, null, null, "motion-baseline", "REAL", false, "NO_RALLIES_FOUND", 0, 0, 0, proposed = null, canAddRallies = true)
+        val waits = match().copy(check = VideoCheck("v1", VideoCheck.READY, null, 1920, 1080, 30.0, 60_000, "h264", emptyList()), marking = listed.copy(marks = listOf(RallyMark(100_000, 109_000, ReviewCard.AWAY))))
+        val empty = AnalysisUi("m1", JobLoad.READY, failed, rallies = rallies.copy(rallies = emptyList(), version = 0), ralliesLoad = RalliesLoad.READY)
+        listOf(smallest, large, largest).forEach { phone ->
+            on(phone, content = { StatusScreen(waits, null, AnalysisUi("m1", JobLoad.READY, failed), null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }) {
+                listOf(R.string.mark_resume, R.string.action_retry).forEach { reach("'${text(it)}' on $phone", button(text(it))) }
+                assertReadable("what waits, on $phone", word(text(R.string.mark_waiting_list, 1)))
+            }
+            on(phone, content = { RalliesScreen(match(), empty, {}, {}, {}, {}, {}, {}, onMark = {}) }) { reach("the way out of an empty list on $phone", button(text(R.string.mark_open))) }
         }
     }
 }

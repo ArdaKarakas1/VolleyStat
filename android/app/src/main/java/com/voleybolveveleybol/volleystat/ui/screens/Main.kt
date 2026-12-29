@@ -70,6 +70,7 @@ import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.ServerTarget
 import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.model.marksOpen
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.ui.components.EmptyState
 import com.voleybolveveleybol.volleystat.ui.components.ListRow
@@ -107,7 +108,7 @@ internal fun TabScaffold(content: @Composable ColumnScope.() -> Unit) {
 fun matchChips(match: MatchRecord, upload: UploadProgress?): List<Pair<String, Tone>> {
     val own = upload?.takeIf { it.matchId == match.localId }
     val chips = mutableListOf<Pair<String, Tone>>()
-    chips += when (match.status) {
+    chips += if (match.marksOpen) stringResource(R.string.status_marking) to Tone.CAUTION else when (match.status) {
         MatchStatus.NO_ACCESS -> stringResource(R.string.status_no_access) to Tone.CAUTION
         MatchStatus.UPLOAD_PENDING -> when {
             own?.running == true && own.connectionLost -> stringResource(R.string.status_no_connection) to Tone.CAUTION
@@ -196,11 +197,11 @@ private fun NewMatchCard(onClick: () -> Unit) {
 }
 
 /**
- * What is not finished: unfinished uploads, rejected files, analysis in progress, stopped analyses, open reviews and files without an
- * analysis. The last ones stand at the end: nothing runs there and the person has nothing to do, and Home shows only the first few.
+ * What is not finished: unfinished uploads, rejected files, analysis in progress, stopped analyses, open reviews, marks that are
+ * still on the phone and files without an analysis. The last ones stand at the end: nothing runs there and the person has nothing to do, and Home shows only the first few.
  */
 internal fun unfinished(matches: List<MatchRecord>): List<MatchRecord> =
-    matches.filter { it.status != MatchStatus.REPORT_READY }.sortedBy { it.status == MatchStatus.FILE_ACCEPTED }
+    matches.filter { it.status != MatchStatus.REPORT_READY || it.marksOpen }.sortedBy { it.status == MatchStatus.FILE_ACCEPTED }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

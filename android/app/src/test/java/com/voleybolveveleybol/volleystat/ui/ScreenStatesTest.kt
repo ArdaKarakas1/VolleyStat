@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -55,6 +56,8 @@ import com.voleybolveveleybol.volleystat.model.Coverage
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
+import com.voleybolveveleybol.volleystat.model.RallyMark
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.MatchReport
@@ -2049,6 +2052,45 @@ class ScreenStatesTest {
         assertEquals(listOf("u", "r", "c", "w1", "w2", "w3"), unfinished(waiting + done + upload + review + cancelled).map { it.localId })
         show { HomeScreen(AppUiState(matches = waiting + done + upload + review), {}, {}, {}, {}, {}) }
         listOf("Yarım yükleme", "Sorular", "Bekleyen 1").forEach { assertTrue(it, shown(it)) }
+    }
+
+    /** Rallies on the phone that the server lacks: the match is neither broken nor finished, whatever its job says. */
+    @Test fun aMatchAPersonIsMarkingStandsUnderTheOngoingOnesAndIsNoFailure() {
+        fun analysis(state: String) = AnalysisSummary("j", state, mock = false, reviewOpen = 0, reviewTotal = 0, failureCode = "NO_RALLIES_FOUND")
+        val marks = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME")))
+        val said = text(R.string.status_marking)
+        var shown by mutableStateOf(match)
+        show { Text(matchChips(shown, upload = null).joinToString { it.first }) }
+        fun chip(of: MatchRecord): String {
+            shown = of
+            compose.waitForIdle()
+            return compose.onNode(hasText("", substring = true)).fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        }
+        listOf(AnalysisSummary.FAILED, AnalysisSummary.NEEDS_REVIEW, AnalysisSummary.COMPLETE).forEach { state ->
+            val with = match.copy(analysis = analysis(state), marking = marks)
+            assertEquals(state, said, chip(with))
+            assertEquals("an open serve in $state", said, chip(with.copy(marking = Marking(openServeMs = 4_000))))
+            assertEquals("a refused mark waits for the person in $state", said, chip(with.copy(marking = Marking(marks = listOf(RallyMark(1_000, 9_000, null, refused = "RALLY_OVERLAP"))))))
+            assertFalse("the server has everything in $state", chip(with.copy(marking = Marking(atMs = 9_000))) == said)
+            assertEquals("a match with marks is not finished in $state", listOf(with), unfinished(listOf(with)))
+        }
+        // While another analysis of the same video runs, that is what the match does.
+        assertFalse(chip(match.copy(analysis = analysis(AnalysisSummary.PROCESSING), marking = marks)) == said)
+        assertTrue("without marks a report is finished", unfinished(listOf(match.copy(analysis = analysis(AnalysisSummary.COMPLETE), marking = Marking(atMs = 9_000)))).isEmpty())
+    }
+
+    /** The three screens that show a number of the list say that marks are missing from it, and which way they go. */
+    @Test fun everyScreenOfTheMatchSaysWhatTheServerDoesNotHave() {
+        var marks by mutableStateOf(listOf(RallyMark(1_000, 9_000, "HOME"), RallyMark(11_000, 19_000, "AWAY")))
+        val failed = failed("NO_RALLIES_FOUND")
+        show { StatusScreen(match.copy(marking = Marking(marks = marks)), null, failed, null, {}, {}, {}, {}, {}, {}, {}, onMark = {}) }
+        compose.onNodeWithText(text(R.string.mark_waiting_list, 2)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.mark_resume)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.mark_refused_list, 1)))
+        marks = listOf(RallyMark(1_000, 9_000, "HOME", refused = "RALLY_OVERLAP"))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.mark_refused_list, 1)).assertIsDisplayed()
+        assertFalse("a refused mark waits for nobody but the person", shown(text(R.string.mark_waiting_list, 1)))
     }
 
     /** A job that was cancelled did start, so its match says neither that nothing began nor that something broke. */

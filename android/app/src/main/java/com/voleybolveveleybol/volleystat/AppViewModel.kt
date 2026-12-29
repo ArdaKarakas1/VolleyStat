@@ -1777,7 +1777,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun marksRest(matchId: String, marking: Boolean = false) {
         val left = (markScreens[matchId] ?: 0) - 1
         if (left > 0) markScreens[matchId] = left else markScreens -= matchId
-        if (marking) markingOpen = maxOf(0, markingOpen - 1)
+        if (!marking) return
+        markingOpen = maxOf(0, markingOpen - 1)
+        // Marks went through while the person was marking, and the screen below shows the numbers from before them.
+        if (markingOpen == 0 && marksWentThrough && matchId in markScreens) sendMarks(matchId)
     }
 
     /** Sends the marks that may go, one after the other. A call while the queue runs only ends a wait of it. */
@@ -2009,8 +2012,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val jobId = _analysis.value.job?.id ?: return
         if (_analysis.value.currentRallies == null) readList(matchId, jobId)
         if (_analysis.value.deck != null) readCards()
-        if (_analysis.value.reportLoad == ReportLoad.READY) loadReport(matchId)
+        if (reportJob?.isActive == true || _analysis.value.report != null) loadReport(matchId)
     }
+
+    private var reportJob: Job? = null
 
     fun loadReport(matchId: String) {
         val serverMatchId = _state.value.matches.firstOrNull { it.localId == matchId }?.session?.serverMatchId
@@ -2019,7 +2024,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _analysis.update { it.copy(reportLoad = ReportLoad.NONE, report = null) }
             return
         }
-        viewModelScope.launch {
+        // The newest read is the one that counts: an older one can hold the report from before the last correction.
+        reportJob?.cancel()
+        reportJob = viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) { runCatching { api().report(serverMatchId) } }
             // No answer and a refusal are failures of the connection or of the request. An answer that came and
             // can not be read as a report is the answer of another server version: asking again will not change it.

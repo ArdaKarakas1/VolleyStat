@@ -317,6 +317,8 @@ fun ReportScreen(
     /** Whether the review also asks for the type of a point and its player, and what the switch for it does. */
     detail: Boolean? = null,
     onDetail: (Boolean) -> Unit = {},
+    /** Opens the marking screen. A match whose list a person makes opens on its report, so the way back to the marks is here too. */
+    onMark: (() -> Unit)? = null,
 ) {
     var pointTypesOpen by rememberSaveable { mutableStateOf(false) }
     // 0 is the whole video; i is part i of the report. A report that lost parts falls back to the video.
@@ -356,6 +358,8 @@ fun ReportScreen(
                     }
                     if (report.scoreStatus == "PARTIAL") StatusChip(stringResource(R.string.report_score_partial), Tone.CAUTION)
                 }
+                // The numbers below lack what the server does not have yet.
+                MarksNotice(match.marking, onReport = true)
                 // One rally without a winner makes every later set boundary a guess, so the server
                 // stops the set scores there. The screen says so instead of showing a short score silently.
                 if (report.scoreStoppedAtRally != null) {
@@ -408,6 +412,10 @@ fun ReportScreen(
                     RowDivider()
                     ListRow(R.drawable.ic_sports_volleyball, stringResource(R.string.rallies_title), null, onOpenRallies)
                     RowDivider()
+                    if (onMark != null && (report.byHand || match.marking?.marks?.isNotEmpty() == true)) {
+                        ListRow(R.drawable.ic_add, markLabel(match), null, onMark)
+                        RowDivider()
+                    }
                     ListRow(R.drawable.ic_info, stringResource(R.string.definitions_title), null, { pointTypesOpen = true })
                 }
 
