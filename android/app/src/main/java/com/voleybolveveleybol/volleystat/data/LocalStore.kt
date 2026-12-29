@@ -29,10 +29,12 @@ data class StoredState(
      */
     val earlyEnds: Map<String, EarlyEnd> = emptyMap(),
 ) {
-    /** The marks, with those that a version without the list kept on the videos alone. */
-    fun knownEarlyEnds(): Map<String, EarlyEnd> =
-        (matches.map { it.video } + listOfNotNull(draft.video)).filter { it.source == VideoSource.CAMERA }
-            .mapNotNull { video -> video.earlyEnd?.let { video.fileName to it } }.toMap() + earlyEnds
+    /** The marks, with those that a version without the list kept on the videos, and on the recording the setup still waits for. */
+    fun knownEarlyEnds(): Map<String, EarlyEnd> {
+        val videos = (matches.map { it.video } + listOfNotNull(draft.video)).filter { it.source == VideoSource.CAMERA }.mapNotNull { video -> video.earlyEnd?.let { video.fileName to it } }
+        val pending = draft.pendingCapturePath?.let { path -> draft.pendingEarlyEnd?.let { File(path).name to it } }
+        return (videos + listOfNotNull(pending)).toMap() + earlyEnds
+    }
 }
 
 /**

@@ -19,6 +19,8 @@ class StandInStorage : DocumentsProvider() {
     /** Holds the phone up when the app opens a document to write to it. */
     @Volatile var gate: CountDownLatch? = null
     @Volatile var writes = 0
+    /** Holds the phone up when the app looks at a document it has written: the copy is whole, and the app does not know it yet. */
+    @Volatile var lookGate: CountDownLatch? = null
 
     override fun onCreate() = true
     override fun queryRoots(projection: Array<out String>?) = null
@@ -31,7 +33,7 @@ class StandInStorage : DocumentsProvider() {
         if ('w' in mode) {
             writes++
             gate?.await(20, TimeUnit.SECONDS)
-        }
+        } else if (writes > 0) lookGate?.await(20, TimeUnit.SECONDS)
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
     }
 

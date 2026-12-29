@@ -404,6 +404,8 @@ data class AppUiState(
     val earlyEnds: Map<String, EarlyEnd> = emptyMap(),
     val recordingCopy: RecordingCopy? = null,
     val readingVideo: Boolean = false,
+    /** The recording the phone reads for the setup right now. The setup does not name it before the end of that read. */
+    val readingRecording: String? = null,
     /**
      * The recorder ended, and [videoRead]: the phone read the video the user picked or recorded. Both are marks for the
      * navigation, which clears them and closes the recorder or opens the check screen: they reach the navigation of the
@@ -449,7 +451,7 @@ data class AppUiState(
 
     /** Whether the file has to stay: the setup, an upload that has not finished or a copy still reads from it, or the setup is about to. */
     fun recordingInUse(recording: RecordingFile) = recordingUse(recording.path).let { it == RecordingUse.SETUP || it == RecordingUse.UPLOAD } ||
-        draft.pendingCapturePath == recording.path ||
+        draft.pendingCapturePath == recording.path || readingRecording == recording.path ||
         (recordingCopy?.running == true && recordingCopy.name == recording.name)
 }
 
@@ -624,8 +626,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val phoneCopy = PhoneCopy(application.contentResolver)
     /** The comparison of a gallery video with the digest the server confirmed, and the match it is for. */
     @Volatile private var copyCheck: Pair<String, Job>? = null
-    /** The matches whose gallery video has passed that comparison since the app started. */
-    private val provenCopies: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** The matches whose copy failed the comparison or a player. Their players ask the server until the app starts again. */
     private val refusedCopies: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -713,10 +713,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.phoneCopies[matchId] == null) setPhoneCopy(matchId, null)
         copyCheck?.let { (id, job) -> if (id == matchId && job.isActive) return else job.cancel() }
         copyCheck = matchId to viewModelScope.launch {
-            val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256, proven = matchId in provenCopies) { !isActive } }
+            val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256) { !isActive } }
             // A player may have failed on the copy meanwhile.
             if (matchId in refusedCopies) return@launch
-            if (found != null) provenCopies += matchId else refusedCopies += matchId
+            if (found == null) refusedCopies += matchId
             setPhoneCopy(matchId, found?.toString())
         }
     }
@@ -774,7 +774,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         draft.video?.thumbnailPath?.let { File(it).delete() }
         // The empty file of a recording that never began (prepareCapture).
         draft.pendingCapturePath?.let(::File)?.takeIf { it.length() == 0L }?.delete()
-        change { it.copy(draft = Draft(), readingVideo = false, videoRead = false, sourceProblem = null, recordings = listRecordings()) }
+        change { it.copy(draft = Draft(), readingVideo = false, readingRecording = null, videoRead = false, sourceProblem = null, recordings = listRecordings()) }
     }
 
     /** Creates the private file the in-app recorder writes to. The stored draft names it, so that a next start can take it over ([claimRecording]). */
@@ -821,7 +821,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val file = File(path)
         if (file.parentFile != recordingsFolder || _state.value.readingVideo || _state.value.recordingUse(path) != RecordingUse.FREE) return
         val earlyEnd = _state.value.earlyEnds[file.name]
-        readVideo { inspector.describeRecording(file)?.takeIf { it.durationMs != null }?.copy(earlyEnd = earlyEnd) }
+        readVideo(recording = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null }?.copy(earlyEnd = earlyEnd) }
     }
 
     fun clearCaptureEnded() = _state.update { it.copy(captureEnded = false) }
@@ -843,22 +843,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Reads a video into the draft. The user just picked or recorded it, so the end of the read opens the check screen or says
      * what went wrong. Nobody waits for a [claimed] recording. It goes into the draft only while the draft still waits for that
-     * file: the user may have started the next recording meanwhile, and the draft then waits for the new one.
+     * file: the user may have started the next recording meanwhile, and the draft then waits for the new one. [recording] is a file
+     * of Profil the draft does not name yet, so that it stays on the phone until the end of the read.
      */
-    private fun readVideo(claimed: String? = null, describe: () -> LocalVideo?) {
+    private fun readVideo(claimed: String? = null, recording: String? = null, describe: () -> LocalVideo?) {
         val userWaits = claimed == null
-        _state.update { it.copy(readingVideo = true, videoRead = false, sourceProblem = null) }
+        _state.update { it.copy(readingVideo = true, readingRecording = recording, videoRead = false, sourceProblem = null) }
         readJob = viewModelScope.launch {
-            val video = withContext(Dispatchers.IO) { runCatching(describe).getOrNull() }
+            val video = withContext(Dispatchers.IO) {
+                // The setup this read was for can be gone by now, and nobody else knows the picture.
+                runCatching(describe).getOrNull().also { read -> if (!isActive) read?.thumbnailPath?.let { File(it).delete() } }
+            }
+            val before = _state.value.draft.video?.thumbnailPath
             change {
-                if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false)
+                if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false, readingRecording = null)
                 it.copy(
-                    readingVideo = false, videoRead = userWaits && video != null,
+                    readingVideo = false, readingRecording = null, videoRead = userWaits && video != null,
                     draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null, pendingEarlyEnd = null),
                     sourceProblem = if (userWaits && video == null) SourceProblem.UNREADABLE else null,
                     recordings = listRecordings(),
                 )
             }
+            // Every read takes a picture of its own. Only the one of the video in the setup stays.
+            val kept = _state.value.draft.video?.thumbnailPath
+            listOfNotNull(before, video?.thumbnailPath).filter { it != kept }.forEach { File(it).delete() }
         }
     }
 
@@ -1767,9 +1775,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun saveCopy(path: String, target: Uri) {
         val file = File(path)
-        val account = space ?: return
-        if (file.parentFile != account.recordings || file.length() <= 0 || copyJob?.isActive == true) {
-            // The dialog has made an empty file by now, and nothing will come into it.
+        val account = space
+        if (account == null || file.parentFile != account.recordings || file.length() <= 0 || copyJob?.isActive == true) {
+            // The dialog has made an empty file by now, and nothing will come into it. The session can have ended while the dialog was open.
             viewModelScope.launch(Dispatchers.IO) { DocumentTarget(resolver, target).discard() }
             return
         }
@@ -1779,10 +1787,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val mark = CopyMark(account.copyMark)
         copyJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val document = DocumentTarget(resolver, target) {
-                    resolver.keepAccess(target)
-                    mark.set(CopyMark.Running(target, file.name))
-                }
+                val document = DocumentTarget(
+                    resolver, target,
+                    beforeOpening = {
+                        resolver.keepAccess(target)
+                        mark.set(CopyMark.Running(target, file.name))
+                    },
+                    afterOpening = mark::setOpened,
+                )
                 var shown = 0L
                 copyRecording(file, document, stopped = { stopCopy || !isActive }) { copied ->
                     // One change per percent is enough for the bar.
@@ -1805,19 +1817,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stopCopy = true
     }
 
-    /** The system ended the app in the middle of a copy. The half file has the name of a whole one, so the app takes it away and says so. */
+    /**
+     * The system ended the app in the middle of a copy. The half file has the name of a whole one, so the app takes it away and says so.
+     * The last thing a copy does is to wait until the storage has every byte, so the file of an app that ended there can be whole.
+     */
     private fun endInterruptedCopy() {
         val account = space ?: return
         val mark = CopyMark(account.copyMark)
-        val running = mark.read() ?: return
+        if (mark.read() == null) return
+        val before = copyJob
         copyJob = viewModelScope.launch {
-            val half = withContext(Dispatchers.IO) {
-                DocumentTarget(resolver, running.target, touched = true).discard().also {
-                    mark.clear()
-                    resolver.dropAccess(running.target)
-                }
+            // The same account can sign in again while the copy its last session ended still takes its file away. That copy
+            // clears the mark itself, and then no app was closed and there is nothing to say.
+            before?.join()
+            val ended = withContext(Dispatchers.IO) {
+                val running = mark.read() ?: return@withContext null
+                val document = DocumentTarget(resolver, running.target, touched = running.opened)
+                val size = File(account.recordings, running.name).length()
+                val whole = running.opened && size > 0 && document.length() == size
+                val result = if (whole) CopyResult(CopyEnd.DONE) else CopyResult(CopyEnd.INTERRUPTED, document.discard())
+                mark.clear()
+                resolver.dropAccess(running.target)
+                RecordingCopy(running.name, size, if (whole) size else 0, result)
             }
-            _state.update { it.copy(recordingCopy = RecordingCopy(running.name, 0, result = CopyResult(CopyEnd.INTERRUPTED, half))) }
+            if (ended != null) _state.update { it.copy(recordingCopy = ended) }
         }
     }
 
@@ -2837,7 +2860,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         readJob?.cancel()
         copyJob?.cancel()
         copyCheck?.second?.cancel()
-        provenCopies.clear()
         refusedCopies.clear()
         watchJob?.cancel()
         refreshJob?.cancel()
@@ -2849,7 +2871,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val stored = nextSpace?.let { runCatching { it.store.load() }.getOrNull() } ?: StoredState()
             _state.update {
                 it.copy(
-                    matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, earlyEnds = stored.knownEarlyEnds(), upload = null, readingVideo = false,
+                    matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, earlyEnds = stored.knownEarlyEnds(), upload = null, readingVideo = false, readingRecording = null,
                     recordingLengths = emptyMap(), recordingCopy = null,
                     captureEnded = false, videoRead = false, sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
                     serverTeams = TeamsUi(), phoneCopies = emptyMap(),

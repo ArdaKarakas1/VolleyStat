@@ -109,11 +109,12 @@ class RecordingCopyTest {
 
     @Test fun theCopyFillsTheFileThePersonNamed() {
         val place = storage.named("mac.mp4")
-        var before = 0
-        val result = copyRecording(recording, DocumentTarget(resolver, place) { before = storage.writes }, { false }, {})
+        val moments = mutableListOf<String>()
+        val target = DocumentTarget(resolver, place, beforeOpening = { moments += "before ${storage.writes}" }, afterOpening = { moments += "after ${storage.writes}" })
+        val result = copyRecording(recording, target, { false }, {})
         assertEquals(CopyResult(CopyEnd.DONE), result)
         assertArrayEquals(bytes, File(storage.folder, "mac.mp4").readBytes())
-        assertEquals("the mark is there before the file changes", 0, before)
+        assertEquals("the mark is there before the file changes, and knows when the file was the app's", listOf("before 0", "after 1"), moments)
         assertEquals(1, storage.writes)
     }
 
@@ -146,7 +147,9 @@ class RecordingCopyTest {
     @Test fun aFileTheCopyCouldNotOpenIsNotCalledAHalfOne() {
         val gone = storage.named("mac.mp4")
         File(storage.folder, "mac.mp4").delete()
-        assertEquals(CopyResult(CopyEnd.FAILED), copyRecording(recording, DocumentTarget(resolver, gone), { false }, {}))
+        var opened = false
+        assertEquals(CopyResult(CopyEnd.FAILED), copyRecording(recording, DocumentTarget(resolver, gone, afterOpening = { opened = true }), { false }, {}))
+        assertFalse("the mark does not claim a file the app never had", opened)
     }
 
     @Test fun theMarkOfARunningCopyIsReadBackAndADamagedOneIsNone() {
@@ -156,6 +159,10 @@ class RecordingCopyTest {
         val running = CopyMark.Running(Uri.parse("content://place/document/primary%3AMovies%2Fmac.mp4"), "kayit-1.mp4")
         mark.set(running)
         assertEquals(running, CopyMark(file).read())
+        mark.setOpened()
+        assertEquals("the place has opened the file", running.copy(opened = true), CopyMark(file).read())
+        mark.set(running)
+        assertEquals("the next copy starts anew", running, CopyMark(file).read())
         file.writeText("kayit-1.mp4")
         assertNull(CopyMark(file).read())
         mark.clear()

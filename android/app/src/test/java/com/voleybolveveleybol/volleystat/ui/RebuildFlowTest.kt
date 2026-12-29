@@ -723,6 +723,22 @@ class RebuildFlowTest {
         assertTrue(shown(R.string.copy_done))
     }
 
+    /** The save dialog is another app. The system can take this one's screen down behind it, and the answer reaches the new one. */
+    @Test fun aSaveDialogThatOutlivesTheScreenStillGetsItsCopy() {
+        val file = leftRecording().apply { playable() }
+        val storage = StandInStorage.open(File(context.cacheDir, "Download-rebuilt"))
+        launch(StoredState())
+        tab(R.string.nav_profile)
+        waitFor(R.string.action_save_copy)
+        button(R.string.action_save_copy).performScrollTo().performClick()
+        var request = 0
+        scenario!!.onActivity { request = shadowOf(it).nextStartedActivityForResult.requestCode }
+        rebuild()
+        scenario!!.onActivity { it.activityResultRegistry.dispatchResult(request, Activity.RESULT_OK, Intent().setData(storage.named("mac.mp4"))) }
+        waitFor(R.string.copy_done)
+        assertTrue(file.readBytes().contentEquals(File(storage.folder, "mac.mp4").readBytes()))
+    }
+
     /** The app's reads wait until the latch opens: all workers they run on are busy. */
     @OptIn(DelicateCoroutinesApi::class)
     private fun holdReads() = CountDownLatch(1).also { latch -> repeat(64) { GlobalScope.launch(Dispatchers.IO) { latch.await(15, TimeUnit.SECONDS) } } }

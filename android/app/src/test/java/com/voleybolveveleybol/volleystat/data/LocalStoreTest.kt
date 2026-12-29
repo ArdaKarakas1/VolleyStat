@@ -115,6 +115,11 @@ class LocalStoreTest {
         assertEquals(mapOf("kayit-3.mp4" to EarlyEnd.SIZE_LIMIT), LocalStore(file).load().knownEarlyEnds())
         LocalStore(file).save(StoredState(draft = Draft(video = recorded.copy(source = VideoSource.GALLERY))))
         assertEquals(emptyMap<String, EarlyEnd>(), LocalStore(file).load().knownEarlyEnds())
+        // The same version ended while its setup still waited for the recording: only the setup knows how that one ended.
+        LocalStore(file).save(StoredState(draft = Draft(video = recorded, pendingCapturePath = "/data/recordings/kayit-4.mp4", pendingEarlyEnd = EarlyEnd.SPACE)))
+        assertEquals(mapOf("kayit-3.mp4" to EarlyEnd.SIZE_LIMIT, "kayit-4.mp4" to EarlyEnd.SPACE), LocalStore(file).load().knownEarlyEnds())
+        LocalStore(file).save(StoredState(draft = Draft(pendingCapturePath = "/data/recordings/kayit-4.mp4")))
+        assertEquals("the person ended this one", emptyMap<String, EarlyEnd>(), LocalStore(file).load().knownEarlyEnds())
     }
 
     @Test fun aFileWrittenByVersion0_5LoadsWithTheFivbRule() {

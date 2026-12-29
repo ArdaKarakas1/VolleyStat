@@ -2,11 +2,16 @@ package com.voleybolveveleybol.volleystat.data
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.system.Os
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.VideoSource
 import java.io.File
+import java.io.FileDescriptor
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+private const val UNKNOWN_TIME = -1L
 
 /**
  * Finds this phone's own copy of a video the server holds, so that the players need no connection for it.
@@ -17,17 +22,26 @@ import java.security.MessageDigest
  * clip bounds from it. Both ways show the same stretch, whatever the video's time base, its first frame or its key frames are.
  * The length and the picture size prove nothing: two recordings of one evening can share both.
  */
-class PhoneCopy(private val resolver: ContentResolver) {
+class PhoneCopy(
+    private val resolver: ContentResolver,
+    /** When an open file changed last, in seconds. Null when the phone does not tell. */
+    private val changedAt: (FileDescriptor) -> Long? = { file -> runCatching { Os.fstat(file).st_mtime }.getOrNull() },
+) {
+    /**
+     * The gallery videos this process has compared, by address and digest, with the time of their last change at that moment. This is
+     * a fact about a file on the phone, so it holds for whichever account is signed in.
+     */
+    private val proven = ConcurrentHashMap<Pair<String, String>, Long>()
 
     /**
      * The address of the copy, or null when the players have to ask the server: the file is gone or another one, the permission
-     * for it is gone, or something else is in doubt. [sha256] is the digest the server confirmed. [proven] says that this process has
-     * compared the digest already. The comparison reads the whole file and ends early, without a result, when [stopped] says so.
+     * for it is gone, or something else is in doubt. [sha256] is the digest the server confirmed. The comparison of a gallery video
+     * reads the whole file, once for as long as the file does not change. It ends early, without a result, when [stopped] says so.
      */
-    fun find(video: LocalVideo, sha256: String?, proven: Boolean = false, stopped: () -> Boolean = { false }): Uri? = try {
+    fun find(video: LocalVideo, sha256: String?, stopped: () -> Boolean = { false }): Uri? = try {
         when (video.source) {
             VideoSource.CAMERA -> recording(video)
-            VideoSource.GALLERY -> galleryVideo(video, sha256, proven, stopped)
+            VideoSource.GALLERY -> galleryVideo(video, sha256, stopped)
         }
     } catch (error: Exception) {
         // A permission that ended with the last start of the phone comes as a SecurityException, a deleted file as an IOException,
@@ -48,16 +62,21 @@ class PhoneCopy(private val resolver: ContentResolver) {
 
     /**
      * A video from the gallery is not the app's: another app can edit it in place, and the phone can give its address to another
-     * file. Only the digest proves it.
+     * file. Only the digest proves it, and the proof ends when the length of the file or the time of its last change is another one.
+     * A phone that tells no such time leaves the length alone to go by.
      */
-    private fun galleryVideo(video: LocalVideo, sha256: String?, proven: Boolean, stopped: () -> Boolean): Uri? {
+    private fun galleryVideo(video: LocalVideo, sha256: String?, stopped: () -> Boolean): Uri? {
         val uri = Uri.parse(video.location)
         if (sha256 == null || !liesOnThePhone(uri)) return null
-        val size = resolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+        // Looked at before the comparison reads: a change in the middle of it then ends the proof at the next question.
+        val (size, changed) = resolver.openFileDescriptor(uri, "r")?.use { it.statSize to (changedAt(it.fileDescriptor) ?: UNKNOWN_TIME) } ?: return null
         if (size != video.sizeBytes) return null
-        if (proven) return uri
+        val file = video.location to sha256
+        if (proven[file] == changed) return uri
         val digest = resolver.openInputStream(uri)?.use { sha256Of(it, stopped) }
-        return uri.takeIf { digest == sha256 }
+        if (digest != sha256) return null
+        proven[file] = changed
+        return uri
     }
 
     private fun sha256Of(input: InputStream, stopped: () -> Boolean): String? {

@@ -23,7 +23,9 @@ import org.robolectric.annotation.Config
 class PhoneCopyTest {
     @get:Rule val folder = TemporaryFolder()
     private lateinit var gallery: StandInGallery
-    private val copies = PhoneCopy(ApplicationProvider.getApplicationContext<Context>().contentResolver)
+    /** What the phone says about the last change of the video. */
+    private var changedAt: Long? = 1_796_000_000
+    private val copies = PhoneCopy(ApplicationProvider.getApplicationContext<Context>().contentResolver) { changedAt }
     private val bytes = ByteArray(3_000_000) { (it % 251).toByte() }
     private val digest = sha256Hex(bytes)
 
@@ -62,22 +64,45 @@ class PhoneCopyTest {
 
         // The same length and another content: another match, or the same one after an edit in place.
         gallery.file = file(bytes.copyOf().also { it[2_999_999] = 7 })
+        changedAt = 1_796_000_100
         assertNull(copies.find(picked(), digest))
     }
 
-    @Test fun aProvenVideoIsNotReadAgainButItsLengthIsLookedAt() {
-        // The digest of this file does not fit, which shows that nobody asks for it.
-        gallery.file = file(ByteArray(bytes.size))
-        assertEquals(Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest, proven = true))
+    @Test fun aProvenVideoIsReadAgainOnlyWhenTheFileHasChanged() {
+        gallery.file = file()
+        assertEquals(Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest))
+        assertEquals("one look and one read", 2, gallery.opened)
+        assertEquals(Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest))
+        assertEquals("the proof stands: one more look", 3, gallery.opened)
+
         gallery.file = file(ByteArray(10))
-        assertNull(copies.find(picked(), digest, proven = true))
+        assertNull("another length", copies.find(picked(), digest))
+        // An app that edits a video in place can keep its length. The time of the change gives it away.
+        gallery.file = file(ByteArray(bytes.size))
+        changedAt = 1_796_000_100
+        assertNull("an edited video", copies.find(picked(), digest))
+        gallery.file = file()
+        assertEquals("the same bytes under another time are proven again", Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest))
+    }
+
+    @Test fun aProofIsForOneDigestAndAPhoneThatTellsNoTimeKeepsIt() {
+        changedAt = null
+        gallery.file = file()
+        assertEquals(Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest))
+        assertNull("another match whose video the server knows under another digest", copies.find(picked(), sha256Hex(ByteArray(3))))
+        val looks = gallery.opened
+        assertEquals(Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest))
+        assertEquals("no player waits for a second read of the whole match", looks + 1, gallery.opened)
     }
 
     @Test fun aGalleryVideoTheAppMayNotOpenAnyMorePlaysFromTheServer() {
         gallery.file = file()
         gallery.permitted = false
         assertNull("the permission ended", copies.find(picked(), digest))
-        assertNull("the permission ended after the proof", copies.find(picked(), digest, proven = true))
+        gallery.permitted = true
+        assertEquals(Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest))
+        gallery.permitted = false
+        assertNull("the permission ended after the proof", copies.find(picked(), digest))
         gallery.permitted = true
         gallery.file = null
         assertNull("the video was deleted", copies.find(picked(), digest))
