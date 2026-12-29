@@ -12,8 +12,8 @@ import pytest
 from app import admin, deletion, sweep
 from app.quotas import GIB
 from tests.helpers import (
-    JOIN_TABLES, OWNER, STRANGER, ScriptedAnalyzer, card_of, create_team, decide, drop_join_tables, execute,
-    forget_sessions, ready_video, request_job, rows, run_pending, seed_link, seed_member, seed_open_match, serve,
+    JOIN_TABLES, OWNER, STRANGER, ScriptedAnalyzer, card_of, create_team, database_bytes, decide, drop_join_tables,
+    execute, forget_sessions, ready_video, request_job, rows, run_pending, seed_link, seed_member, seed_open_match, serve,
     session_for, user_id_of, wait_for,
 )
 from tests.test_api import create_match, create_upload, set_upload
@@ -650,10 +650,6 @@ def test_legacy_assign_refuses_a_match_that_is_not_legacy_and_changes_nothing(cl
 
 
 # --- legacy --delete ----------------------------------------------------------------------------------
-
-def database_bytes(storage):
-    return b"".join(path.read_bytes() for path in sorted(storage.glob("volleystat.sqlite3*")))
-
 
 def test_legacy_delete_removes_rows_and_bytes_and_leaves_no_trace(storage, make_clip, capsys):
     with serve(storage, ScriptedAnalyzer()) as client:
