@@ -479,15 +479,15 @@ CREATE TABLE IF NOT EXISTS backup_copies (
   name TEXT NOT NULL,
   -- The newest mark of this database that the copy holds
   deletion_mark TEXT NOT NULL,
-  -- 1 for a copy that can be newer than this database, because a restore brought back an older one
+  -- 1 for a copy that can be newer than this database because a restore brought back an older one
   later INTEGER NOT NULL DEFAULT 0,
   -- Server clock in seconds since 1970
   copied_at REAL NOT NULL,
   size_bytes INTEGER NOT NULL,
   -- 0 for an unfinished file from before its first byte and for a copy until it has its name for good
   whole INTEGER NOT NULL DEFAULT 0,
-  -- Where the folder lay when the server first saw this disk, and eight random hex digits. Two disks can take turns at
-  -- one path
+  -- Where the folder lay when the server first saw this disk and then eight random hex digits. Two disks can take
+  -- turns at one path
   disk TEXT NOT NULL,
   PRIMARY KEY (folder, name)
 );

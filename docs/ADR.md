@@ -615,6 +615,6 @@ Sonuçlar ve sınırlar:
 - Sunucu aynı diskin iki bölümünü iki disk sanar.
 - Sunucu ayarın göstermediği bir klasörü ancak tablosundaki satırlardan tanır. Operatör böyle bir klasörü `--forget` ile unutturursa oradaki kopyalar operatör onları silene kadar kalır.
 - Sunucu ayardaki klasörün değiştiğini klasörün sistemdeki yerinden ve değişme zamanından anlar. Bu zamanı yazmayan bir dosya sisteminde sunucu yabancı bir kopyayı ancak günlük kopyayı alırken, bir silmeden sonra ya da açılışta görür.
-- Sunucu tablonun tanımadığı bozuk bir kopyayı eski sayar, çünkü o dosya hiçbir şeyi göstermez ve kimse onu geri yükleyemez. Disk böyle bir kopyayı o anda okutmazsa sunucu hiçbir kopyayı silmez, hatayı günlüğe yazar ve 10 dakika sonra yeniden dener.
+- Sunucu tablonun tanımadığı bozuk bir kopyayı eski sayar, çünkü o dosya hiçbir şeyi göstermez ve kimse onu geri yükleyemez. Sunucu tanımadığı bir kopyayı bir disk hatası yüzünden o anda okuyamazsa hiçbir kopyayı silmez, hatayı günlüğe yazar ve 10 dakika sonra yeniden dener.
 - Testler ve elle deneme Linux'ta çalıştı. Kimse kopyayı Windows'ta, macOS'ta ve gerçek bir USB diskle denemedi.
 - Uygulama ve API uçları değişmedi. Sunucunun sürümü 0.13.0'dır.
