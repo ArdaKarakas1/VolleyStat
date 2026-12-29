@@ -1,5 +1,7 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasAnyAncestor
 import android.content.Context
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.BackHandler
@@ -186,13 +188,25 @@ class RallyScreensTest {
         assertEquals("the first rally that waits, in match order", listOf("r2"), taps.reviews)
     }
 
+    /** A row of two numbers under the names of the teams: one stop for a screen reader, which hears the label, then home, then away. */
+    private fun assertTeams(label: String, home: String, away: String) {
+        val row = compose.onNode(hasText(label) and hasContentDescription(home) and hasContentDescription(away)).performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(listOf(home, away), row.config[SemanticsProperties.ContentDescription])
+        assertEquals("the label comes before the numbers", label, row.config[SemanticsProperties.Text].first().text)
+    }
+
     @Test fun onlyTheAnswerYesConfirmsTheList() {
         val taps = list(state(decided))
         val check = text(R.string.action_check_score)
 
         compose.onNodeWithText(check).performClick()
-        compose.onNodeWithText(text(R.string.score_check_set, 1, 25, 21)).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.score_check_set_open, 2, 3, 1)).assertIsDisplayed()
+        // Whose 25 it is stands above the numbers, home on the left, and a screen reader hears it with each number.
+        val names = listOf(match.homeTeam, match.awayTeam).map { compose.onNode(hasText(it) and hasAnyAncestor(isDialog())).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        assertTrue(names[0].right <= names[1].left)
+        assertTeams(text(R.string.score_check_set, 1), "A Takımı: 25", "B Takımı: 21")
+        assertTeams(text(R.string.score_check_set_open, 2), "A Takımı: 3", "B Takımı: 1")
+        val numbers = listOf("25", "21").map { compose.onNode(hasText(it), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }
+        assertTrue("the numbers stand under the names", numbers[0].top >= names[0].bottom && numbers[0].right < numbers[1].left && names[0].left <= numbers[0].left && numbers[1].right <= names[1].right + 1)
         // The decided list was counted with the FIVB rule, and the question names it.
         compose.onNodeWithText(text(R.string.score_check_rule, text(R.string.rule_counting, 25, 5, 15))).assertIsDisplayed()
         // A dialog is its own window, so the screenshot run can not reach it; this run keeps its picture.
@@ -1012,10 +1026,10 @@ class RallyScreensTest {
     @Test fun theScoreCheckShowsTheSetsOfEachPartUnderItsName() {
         list(state(severalParts))
         compose.onNodeWithText(text(R.string.action_check_score)).performScrollTo().performClick()
-        compose.onNodeWithText("${text(R.string.part_match, 1)}: 2 - 0").assertIsDisplayed()
-        compose.onNodeWithText("${text(R.string.part_after_match)}: 0 - 0").assertIsDisplayed()
-        assertEquals(2, compose.onAllNodesWithText(text(R.string.score_check_set, 1, 25, 20)).fetchSemanticsNodes().size +
-            compose.onAllNodesWithText(text(R.string.score_check_set_open, 1, 0, 1)).fetchSemanticsNodes().size)
+        assertTeams(text(R.string.score_check_part, text(R.string.part_match, 1)), "A Takımı: 2", "B Takımı: 0")
+        assertTeams(text(R.string.score_check_part, text(R.string.part_after_match)), "A Takımı: 0", "B Takımı: 0")
+        assertTeams(text(R.string.score_check_set, 1), "A Takımı: 25", "B Takımı: 20")
+        assertTeams(text(R.string.score_check_set_open, 1), "A Takımı: 0", "B Takımı: 1")
     }
 
     @Test fun theScoreCheckNamesTheRuleOfTheListItShows() {

@@ -1,5 +1,10 @@
 package com.voleybolveveleybol.volleystat.ui.screens
 
+import com.voleybolveveleybol.volleystat.ui.components.TeamNames
+import com.voleybolveveleybol.volleystat.ui.components.TeamRow
+import com.voleybolveveleybol.volleystat.ui.components.teamNumber
+import com.voleybolveveleybol.volleystat.ui.components.showWhole
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +51,7 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.ReportLoad
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchReport
+import com.voleybolveveleybol.volleystat.model.MissingDetails
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.StatValue
 import com.voleybolveveleybol.volleystat.ui.components.DemoBanner
@@ -67,6 +73,9 @@ import com.voleybolveveleybol.volleystat.ui.theme.Dimens
 import androidx.compose.material3.FilterChip
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.ReviewCard
+import com.voleybolveveleybol.volleystat.model.SetScore
+import com.voleybolveveleybol.volleystat.model.missingDetails
+import com.voleybolveveleybol.volleystat.ui.components.SecondaryButton
 import androidx.compose.foundation.selection.selectableGroup
 
 /**
@@ -75,16 +84,16 @@ import androidx.compose.foundation.selection.selectableGroup
  * An unknown value is never drawn as 0.
  */
 @Composable
-fun ValueCell(value: StatValue, modifier: Modifier = Modifier) {
-    val missing = stringResource(R.string.value_not_measured)
+fun ValueCell(value: StatValue, team: String, modifier: Modifier = Modifier) {
+    val spoken = teamNumber(team, value.value.takeIf { value.status != StatValue.UNKNOWN }, atLeast = value.status == StatValue.PARTIAL)
     if (value.value == null || value.status == StatValue.UNKNOWN) {
         Box(
-            modifier.size(width = 36.dp, height = 24.dp).dashedOutline(MaterialTheme.colorScheme.outline, 6.dp).clearAndSetSemantics { contentDescription = missing },
+            modifier.size(width = 36.dp, height = 24.dp).dashedOutline(MaterialTheme.colorScheme.outline, 6.dp).clearAndSetSemantics { contentDescription = spoken },
         )
     } else {
         Text(
             if (value.status == StatValue.PARTIAL) "${value.value}+" else value.value.toString(),
-            style = MaterialTheme.typography.titleMedium, modifier = modifier,
+            style = MaterialTheme.typography.titleMedium, modifier = modifier.semantics { contentDescription = spoken },
         )
     }
 }
@@ -92,7 +101,7 @@ fun ValueCell(value: StatValue, modifier: Modifier = Modifier) {
 @Composable
 private fun TeamColumn(name: String, home: Boolean, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(name, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(name, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
         TeamBadge(home)
     }
 }
@@ -107,15 +116,14 @@ fun partLabel(part: MatchPart): String = when (part.kind) {
 }
 
 /** A score of two numbers; under PARTIAL a lower bound, so it carries the plus like every other partial number. */
+private fun scoreText(home: Int, away: Int, atLeast: Boolean) = if (atLeast) "$home+ - $away+" else "$home - $away"
+
+/** A set for a screen reader: its number, whether it is still running, and each team with its points. Two numbers alone do not say whose is whose. */
 @Composable
-private fun BigScore(home: Int, away: Int, atLeast: Boolean, spokenId: Int) {
-    val plus = if (atLeast) "+" else ""
-    val spoken = stringResource(spokenId, home, away)
-    Text(
-        "$home$plus - $away$plus", style = MaterialTheme.typography.displayLarge, maxLines = 1, softWrap = false,
-        modifier = if (atLeast) Modifier.semantics { contentDescription = spoken } else Modifier,
-    )
-}
+private fun spokenSet(match: MatchRecord, set: SetScore): String = stringResource(
+    R.string.report_set_spoken, stringResource(if (set.complete) R.string.rallies_set_header else R.string.report_set_open, set.number),
+    teamNumber(match.homeTeam, set.home), teamNumber(match.awayTeam, set.away),
+)
 
 /**
  * Home on the left, away on the right, the score in the middle. Words stand in the middle when there
@@ -128,24 +136,42 @@ fun ScoreHeader(match: MatchRecord, report: MatchReport?, modifier: Modifier = M
     val known = report != null && report.scoreStatus != StatValue.UNKNOWN
     val parts = report?.matches.orEmpty()
     val single = parts.size <= 1
+    val atLeast = report?.scoreStatus == StatValue.PARTIAL
+    val won = { side: String -> parts.count { it.kind == MatchPart.MATCH && it.winner == side } }
+    val home = if (single) parts.firstOrNull()?.setsWonHome ?: 0 else won(ReviewCard.HOME)
+    val away = if (single) parts.firstOrNull()?.setsWonAway ?: 0 else won(ReviewCard.AWAY)
+    val middle = if (known) scoreText(home, away, atLeast) else stringResource(R.string.report_score_unknown)
+    val middleStyle = if (known) MaterialTheme.typography.displayLarge else MaterialTheme.typography.labelLarge
+    val score: @Composable () -> Unit = {
+        if (known) {
+            val spoken = stringResource(
+                if (single) R.string.report_score_spoken else R.string.report_matches_spoken, teamNumber(match.homeTeam, home, atLeast), teamNumber(match.awayTeam, away, atLeast),
+            )
+            Text(middle, style = middleStyle, maxLines = 1, softWrap = false, modifier = Modifier.semantics { contentDescription = spoken })
+        } else {
+            Text(
+                middle, style = middleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.dashedOutline(MaterialTheme.colorScheme.outline, 8.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+    }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TeamColumn(match.homeTeam, home = true, modifier = Modifier.weight(1f))
-            if (known) {
-                val atLeast = report!!.scoreStatus == StatValue.PARTIAL
-                if (single) {
-                    BigScore(parts.firstOrNull()?.setsWonHome ?: 0, parts.firstOrNull()?.setsWonAway ?: 0, atLeast, R.string.report_score_at_least)
-                } else {
-                    val won = { side: String -> parts.count { it.kind == MatchPart.MATCH && it.winner == side } }
-                    BigScore(won(ReviewCard.HOME), won(ReviewCard.AWAY), atLeast, R.string.report_matches_at_least)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // A long name next to a large score had room for a few letters, and two teams of one club looked the same. Where a
+            // name does not show whole beside the score, both stand above it.
+            val taken = with(LocalDensity.current) { rememberTextMeasurer().measure(middle, middleStyle, softWrap = false).size.width.toDp() } + if (known) 0.dp else 28.dp
+            if (showWhole(listOf(match.homeTeam, match.awayTeam), MaterialTheme.typography.titleSmall, (maxWidth - taken - 16.dp) / 2)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TeamColumn(match.homeTeam, home = true, modifier = Modifier.weight(1f))
+                    score()
+                    TeamColumn(match.awayTeam, home = false, modifier = Modifier.weight(1f))
                 }
             } else {
-                Text(
-                    stringResource(R.string.report_score_unknown), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.dashedOutline(MaterialTheme.colorScheme.outline, 8.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TeamNames(match.homeTeam, match.awayTeam)
+                    score()
+                }
             }
-            TeamColumn(match.awayTeam, home = false, modifier = Modifier.weight(1f))
         }
         if (known && !single) {
             Text(stringResource(R.string.report_matches_won), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -154,13 +180,13 @@ fun ScoreHeader(match: MatchRecord, report: MatchReport?, modifier: Modifier = M
         if (sets.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 sets.forEach { set ->
-                    val open = stringResource(R.string.report_set_open, set.number)
+                    val spoken = spokenSet(match, set)
                     Text(
                         "${set.home}-${set.away}", style = MaterialTheme.typography.titleSmall,
                         // A set that is still open is outlined with dashes so it never reads as a final set score.
                         modifier = (if (set.complete) Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small)
-                        else Modifier.dashedOutline(MaterialTheme.colorScheme.outline, 8.dp).semantics { contentDescription = "$open: ${set.home}-${set.away}" })
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        else Modifier.dashedOutline(MaterialTheme.colorScheme.outline, 8.dp))
+                            .semantics { contentDescription = spoken }.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -174,33 +200,32 @@ fun ScoreHeader(match: MatchRecord, report: MatchReport?, modifier: Modifier = M
  * still close more sets. A match that ended before the stop on a confirmed list is final.
  */
 @Composable
-private fun MatchesCard(parts: List<MatchPart>, mayBeMissing: Boolean) {
+private fun MatchesCard(match: MatchRecord, parts: List<MatchPart>, mayBeMissing: Boolean) {
     VsCard(padding = PaddingValues(0.dp)) {
         SectionHeader(stringResource(R.string.report_matches))
         Column(Modifier.padding(horizontal = Dimens.cardPadding, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // In the order of every score below, home first and with the same line between them.
+            Text("${match.homeTeam} - ${match.awayTeam}", style = MaterialTheme.typography.titleSmall)
             parts.forEach { part ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(partLabel(part), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).semantics { heading() })
                         val atLeast = mayBeMissing || part.kind == MatchPart.STOPPED
                         val plus = if (atLeast) "+" else ""
-                        val spoken = stringResource(R.string.report_score_at_least, part.setsWonHome, part.setsWonAway)
+                        val spoken = stringResource(R.string.report_sets_won, teamNumber(match.homeTeam, part.setsWonHome, atLeast), teamNumber(match.awayTeam, part.setsWonAway, atLeast))
                         Text(
                             "${part.setsWonHome}$plus - ${part.setsWonAway}$plus", style = MaterialTheme.typography.titleSmall,
-                            modifier = if (atLeast) Modifier.semantics { contentDescription = spoken } else Modifier,
+                            modifier = Modifier.semantics { contentDescription = spoken },
                         )
                     }
                     if (part.sets.isNotEmpty()) {
                         // A set that the rule has not closed yet is marked, so it never reads as a final set score,
                         // and a screen reader says in words that it is still running.
                         val sets = part.sets.joinToString(", ") { "${it.home}-${it.away}" + if (it.complete) "" else "…" }
-                        val open = part.sets.associate { it.number to stringResource(R.string.report_set_open, it.number) }
-                        val spokenSets = stringResource(R.string.report_part_sets, part.sets.joinToString(", ") {
-                            if (it.complete) "${it.home}-${it.away}" else "${open.getValue(it.number)}: ${it.home}-${it.away}"
-                        })
+                        val spokenSets = part.sets.map { spokenSet(match, it) }.joinToString(". ")
                         Text(
                             stringResource(R.string.report_part_sets, sets), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = if (part.sets.all { it.complete }) Modifier else Modifier.semantics { contentDescription = spokenSets },
+                            modifier = Modifier.semantics { contentDescription = spokenSets },
                         )
                     }
                     when (part.kind) {
@@ -230,13 +255,8 @@ private fun ScopeChoice(parts: List<MatchPart>, selected: Int, onSelect: (Int) -
 }
 
 @Composable
-private fun CompareRow(label: String, home: StatValue, away: StatValue) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(64.dp), contentAlignment = Alignment.CenterStart) { ValueCell(home) }
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
-        Box(Modifier.width(64.dp), contentAlignment = Alignment.CenterEnd) { ValueCell(away) }
-    }
-}
+private fun CompareRow(label: String, match: MatchRecord, home: StatValue, away: StatValue) =
+    TeamRow(label, Modifier.heightIn(min = 44.dp), home = { ValueCell(home, match.homeTeam) }, away = { ValueCell(away, match.awayTeam) })
 
 /** [demo] puts the DEMO mark on the card itself, so that a picture of this card alone still says what its numbers are. */
 @Composable
@@ -248,6 +268,29 @@ private fun SectionHeader(text: String, demo: Boolean = false) {
     ) {
         Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.weight(1f).semantics { heading() })
         if (demo) DemoTag()
+    }
+}
+
+/**
+ * Under the dashed boxes: how many points have no type or no player, and the switch that makes the review ask for them. With
+ * the switch on, the way to the review stands next to it. A person who answered "not sure" has no open question there, so the
+ * card also says that an answer can be changed.
+ */
+@Composable
+private fun MissingDetailsPart(missing: MissingDetails?, asked: Boolean, onChange: (Boolean) -> Unit, onOpenReview: () -> Unit) {
+    RowDivider()
+    Column(Modifier.padding(horizontal = Dimens.cardPadding, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (missing != null) {
+            Text(
+                if (missing.types > 0) stringResource(R.string.report_details_missing, missing.types, missing.players) else stringResource(R.string.report_players_missing, missing.players),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        DetailQuestionsSwitch(asked, onChange)
+        if (asked && missing != null) {
+            Text(stringResource(R.string.report_details_way), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (asked) SecondaryButton(stringResource(R.string.action_go_review), onOpenReview, icon = R.drawable.ic_fact_check)
     }
 }
 
@@ -269,6 +312,11 @@ fun ReportScreen(
     onRetry: () -> Unit,
     onBack: () -> Unit,
     onOpenRallies: () -> Unit = {},
+    /** Opens the review on the rally the set score stops at. */
+    onOpenStop: () -> Unit = {},
+    /** Whether the review also asks for the type of a point and its player, and what the switch for it does. */
+    detail: Boolean? = null,
+    onDetail: (Boolean) -> Unit = {},
 ) {
     var pointTypesOpen by rememberSaveable { mutableStateOf(false) }
     // 0 is the whole video; i is part i of the report. A report that lost parts falls back to the video.
@@ -312,6 +360,7 @@ fun ReportScreen(
                 // stops the set scores there. The screen says so instead of showing a short score silently.
                 if (report.scoreStoppedAtRally != null) {
                     Notice(stringResource(R.string.report_score_stopped, report.scoreStoppedAtRally), Tone.CAUTION)
+                    SecondaryButton(stringResource(R.string.action_go_to_rally, report.scoreStoppedAtRally), onOpenStop, icon = R.drawable.ic_fact_check)
                 }
                 // Answering every card does not make the score complete: a rally the analyzer never
                 // proposed has no card. The report says so until the user has confirmed the list, and
@@ -320,12 +369,16 @@ fun ReportScreen(
                     report.ralliesMayBeMissing -> Notice(stringResource(if (report.mock) R.string.report_may_miss_demo else R.string.report_may_miss), Tone.NEUTRAL)
                     report.listConfirmed -> Notice(stringResource(R.string.report_list_confirmed), Tone.POSITIVE)
                 }
+                // Every winner is chosen, so the confirmation the paragraph above asks for is the one step left. It is made on the list.
+                if (report.ralliesMayBeMissing && !report.mock && report.ralliesOpen == 0 && report.ralliesUnresolved == 0) {
+                    SecondaryButton(stringResource(R.string.report_open_rallies), onOpenRallies, icon = R.drawable.ic_sports_volleyball)
+                }
                 if (report.ralliesOpen > 0) {
                     PrimaryButton(stringResource(R.string.report_open_review, report.ralliesOpen), onOpenReview, icon = R.drawable.ic_fact_check)
                 }
 
                 val several = report.matches.size > 1
-                if (several) MatchesCard(report.matches, mayBeMissing = report.ralliesMayBeMissing)
+                if (several) MatchesCard(match, report.matches, mayBeMissing = report.ralliesMayBeMissing)
                 val part = report.matches.getOrNull(scope - 1)?.takeIf { several }
                 val home = part?.home ?: report.home
                 val away = part?.away ?: report.away
@@ -333,14 +386,18 @@ fun ReportScreen(
                     SectionHeader(stringResource(R.string.report_team_stats), demo = report.mock)
                     Column(Modifier.padding(horizontal = Dimens.cardPadding, vertical = 8.dp)) {
                         if (several) ScopeChoice(report.matches, if (part == null) 0 else scope, onSelect = { scope = it })
-                        CompareRow(stringResource(R.string.report_points), home.points, away.points)
-                        CompareRow(stringResource(R.string.report_attack_points), home.attackPoints, away.attackPoints)
-                        CompareRow(stringResource(R.string.report_block_points), home.blockPoints, away.blockPoints)
-                        CompareRow(stringResource(R.string.report_aces), home.aces, away.aces)
-                        CompareRow(stringResource(R.string.report_opponent_errors), home.opponentErrors, away.opponentErrors)
+                        // The card names the teams itself: a picture of this card alone still says whose numbers it shows.
+                        TeamNames(match.homeTeam, match.awayTeam, Modifier.padding(vertical = 8.dp))
+                        CompareRow(stringResource(R.string.report_points), match, home.points, away.points)
+                        CompareRow(stringResource(R.string.report_attack_points), match, home.attackPoints, away.attackPoints)
+                        CompareRow(stringResource(R.string.report_block_points), match, home.blockPoints, away.blockPoints)
+                        CompareRow(stringResource(R.string.report_aces), match, home.aces, away.aces)
+                        CompareRow(stringResource(R.string.report_opponent_errors), match, home.opponentErrors, away.opponentErrors)
                         Text(stringResource(R.string.value_partial_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(stringResource(R.string.value_missing_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    // The counts are those of the whole video, so they do not stand under the numbers of one match.
+                    report.missingDetails()?.let { missing -> MissingDetailsPart(missing.takeIf { part == null }, detail == true, onDetail, onOpenReview) }
                 }
 
                 VsCard(padding = PaddingValues(0.dp)) {

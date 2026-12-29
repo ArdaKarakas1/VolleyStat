@@ -56,7 +56,12 @@
     <string name="home_no_reports">Henüz rapor yok</string>
     <string name="home_section_now">Devam edenler</string>
     <string name="home_draft_title">Yarım kalan maç kurulumu</string>
-    <string name="home_draft_action">Kuruluma dön</string>
+    <string name="home_draft_action">Kuruluma Dön</string>
+    <string name="action_discard_draft">Kurulumu Sil</string>
+    <string name="home_draft_delete_title">Bu kurulumu sileyim mi?</string>
+    <string name="home_draft_delete_body">Uygulama bu kuruluma girdiğin bilgileri siler.</string>
+    <string name="home_draft_delete_recording">Uygulama çektiğin kaydı silmez. Kayıt Profil sekmesinde durur.</string>
+    <string name="home_draft_delete_gallery">Galeriden seçtiğin video galeride kalır.</string>
     <string name="home_guide_title">İlk maçın için çekim rehberi</string>
     <string name="home_guide_body">Beş kural, analizin göreceği görüntüyü belirler.</string>
 
@@ -290,6 +295,7 @@
     <string name="check_court">Saha görünürlüğü</string>
     <string name="check_light">Işık</string>
     <string name="check_block_size">Video 4 GB sınırını aşıyor. Daha kısa bir kayıt seç.</string>
+    <string name="check_block_copy">Kaydın bir kopyasını kaydedersen onu başka bir uygulamayla kısaltabilirsin. Kısalttığın videoyu sonra galeriden seç.</string>
     <string name="check_block_type">Sunucu bu video türünü kabul etmiyor. MP4 biçiminde bir video seç.</string>
     <string name="check_warn_portrait">Kamera videoyu dikey çekmiş. Sahanın tamamı kadraja girmeyebilir.</string>
     <string name="check_warn_resolution">Çözünürlük 720p altında. Top ve forma numaraları net görünmez.</string>
@@ -452,7 +458,10 @@
     <string name="review_unknown_player">Oyuncuyu bilmiyorum</string>
     <string name="review_jersey">%1$d numara</string>
     <string name="review_jersey_named">%1$d · %2$s</string>
-    <string name="review_no_roster">Bu takımın kadrosu boş. Kadro ekleyince oyuncu seçebilirsin.</string>
+    <!-- The button that opens the field for a number, the field, and what stands there while no number is on offer. -->
+    <string name="review_type_jersey">Forma numarası yaz</string>
+    <string name="review_jersey_field">Numara</string>
+    <string name="review_type_note">Yazdığın numarayı bu maçta bu takımın sonraki sayılarında tek dokunuşla seçebilirsin.</string>
     <string name="review_previous">Önceki</string>
     <string name="review_next">Sonraki</string>
     <string name="review_skip">Atla</string>
@@ -463,12 +472,34 @@
     <string name="review_clip_failed">Uygulama klibi oynatamadı.</string>
     <string name="review_replay">Klibi baştan oynat</string>
     <string name="review_stale">Bu kart başka bir yerde değişmiş. Uygulama kartı yeniledi.</string>
+    <string name="review_card_gone">Yanıtladığın kart sunucuda artık yok. Sunucu yanıtını kaydetmedi. Uygulama kartları yeniledi.</string>
     <string name="review_save_failed">Uygulama kararını sunucuya yazamadı.</string>
     <string name="review_empty_title">Karar bekleyen ralli yok</string>
     <string name="review_empty_body">Bütün ralliler için karar verdin.</string>
-    <string name="review_skipped_title">%1$d kart kararını bekliyor</string>
-    <string name="review_skipped_body">Atladığın kartlar açık kaldı. Rapor bu rallileri saymaz.</string>
+    <!-- Once per account on this phone, before the first card. -->
+    <string name="review_ask_title">Uygulama sana ne sorsun?</string>
+    <string name="review_ask_body">Uygulama her rallinin kazananını sorar. İstersen uygulama sayının türünü ve oyuncusunu da sorar.</string>
+    <string name="review_ask_winner">Yalnızca kazananı sor</string>
+    <string name="review_ask_winner_body">Rapor set skorunu ve takımların sayılarını gösterir, sayı türlerini ve oyuncuları boş bırakır.</string>
+    <string name="review_ask_details">Türü ve oyuncuyu da sor</string>
+    <string name="review_ask_details_body">Uygulama kazananını seçtiğin her ralli için en çok iki soru daha sorar. Rapor sayıları türe ve oyuncuya göre de sayar.</string>
+    <string name="review_ask_note">Uygulama bu seçimi hatırlar. Seçimini kartların altındaki \"%1$s\" düğmesiyle değiştirebilirsin.</string>
+    <!-- Past the last card: what is undecided, each with what the report does with it. -->
+    <string name="review_end_title">Kartların sonuna geldin</string>
+    <string name="review_end_stop">Sunucu set skorunu %1$d. rallide durdurur, çünkü bu rallinin kazananı belli değil.</string>
+    <string name="review_end_open_winners">%1$d rallinin kazananını seçmedin</string>
+    <string name="review_end_open_winners_body">Sen kazananı seçmeden rapor ralliyi saymaz.</string>
+    <string name="review_end_unsure_winners">%1$d rallinin kazananından emin değilsin</string>
+    <string name="review_end_unsure_winners_body">Rapor kazananı belli olmayan ralliyi saymaz. Klibi yeniden izleyip kazananı seçebilirsin.</string>
+    <string name="review_end_open_details">%1$d ayrıntı sorusunu yanıtlamadın</string>
+    <string name="review_end_open_details_body">Rapor sayıyı kazanan takıma yine yazar. Sen soruyu yanıtlayınca rapor sayıyı türüne ya da oyuncusuna da yazar.</string>
+    <string name="review_end_unsure_types">%1$d sayının türünden emin değilsin</string>
+    <string name="review_end_unsure_types_body">Rapor sayıyı kazanan takıma yine yazar. Tür ve oyuncu satırları bu sayıyı içermez.</string>
+    <string name="review_end_unknown_players">%1$d sayının oyuncusunu bilmiyorsun</string>
+    <string name="review_end_unknown_players_body">Rapor sayıyı kazanan takıma yine yazar. Klibi yeniden izleyip oyuncuyu seçebilirsin.</string>
     <string name="review_go_open">Açık Karta Dön</string>
+    <!-- Also on the report, next to the notice that the set score stops at this rally. -->
+    <string name="action_go_to_rally">%1$d. Ralliye Git</string>
     <string name="review_load_failed">Uygulama kartları sunucudan alamadı.</string>
     <string name="review_no_job">Sunucu bu maç için doğrulanacak bir analiz tutmuyor.</string>
     <string name="review_loading">Uygulama kartları alıyor</string>
@@ -503,8 +534,10 @@
     <string name="action_go_review">Doğrulamaya Git</string>
     <string name="score_check_title">Set skorları doğru mu?</string>
     <string name="score_check_intro">Sunucu listedeki rallileri şu skorla saydı:</string>
-    <string name="score_check_set">%1$d. set: %2$d - %3$d</string>
-    <string name="score_check_set_open">%1$d. set: %2$d - %3$d (kurala göre bitmedi)</string>
+    <!-- Between the numbers of the two teams, below their names. %1$s is part_match or one of its siblings. -->
+    <string name="score_check_set">%1$d. set</string>
+    <string name="score_check_set_open">%1$d. set (kurala göre bitmedi)</string>
+    <string name="score_check_part">%1$s (kazanılan set)</string>
     <string name="score_check_rule">%1$s Takımlar maçı başka bir kuralla oynadıysa bu skorlar tutmayabilir.</string>
     <string name="score_check_question">Bu skorlar maçta oynanan skorlarla aynı mı?</string>
     <string name="score_check_yes">Evet, Aynı</string>
@@ -564,18 +597,23 @@
     <string name="report_title">Maç Sonucu</string>
     <string name="report_score_unknown">Skor yok</string>
     <string name="report_score_partial">Kısmi skor</string>
-    <string name="report_score_at_least">Set skoru en az %1$d - %2$d</string>
-    <string name="report_matches_at_least">Kazanılan maç en az %1$d - %2$d</string>
+    <string name="report_score_spoken">Set skoru. %1$s, %2$s</string>
+    <string name="report_matches_spoken">Kazanılan maç. %1$s, %2$s</string>
     <string name="report_loading">Uygulama raporu alıyor</string>
     <string name="report_verification_draft">Taslak</string>
     <string name="report_verification_partial">Bir kısmını doğruladın</string>
     <string name="report_verification_done">Senin kararlarınla tamamlandı</string>
     <string name="report_rules">Skor kuralı: %1$s</string>
     <string name="report_set_open">%1$d. set sürüyor</string>
+    <string name="report_set_spoken">%1$s. %2$s, %3$s</string>
     <string name="report_may_miss">Rapor yalnızca listedeki rallileri sayar. Listede olmayan bir rallinin sayısı raporda yoktur. Sen ralli listesini onaylayınca set skorunun ve \"Sayı\" satırının artı işareti kalkar. Sayı türü satırlarının artı işareti, sen her sayının türünü seçince kalkar.</string>
     <string name="report_may_miss_demo">Rapor yalnızca listedeki rallileri sayar. Sunucu bu aralıkları uydurdu, bu yüzden sayılar gerçek maç hakkında bilgi vermez.</string>
     <string name="report_list_confirmed">Sen ralli listesinin videodaki bütün rallileri içerdiğini onayladın. Sunucu sayıları bu listeye göre sayar.</string>
     <string name="report_score_stopped">%1$d. rallinin kazananı belli değil. Sunucu set skorunu bu ralliden sonrası için hesaplamaz ve sonraki rallileri hiçbir maça yazmaz, ama doğrulanmış olanları videonun toplamında yine sayar.</string>
+    <string name="report_open_rallies">Ralli Listesini Aç</string>
+    <string name="report_details_missing">Rapor %1$d sayının türünü ve %2$d sayının oyuncusunu bilmiyor.</string>
+    <string name="report_players_missing">Rapor %1$d sayının oyuncusunu bilmiyor.</string>
+    <string name="report_details_way">Doğrulamada bu soruları yanıtlayabilir ya da yanıtını değiştirebilirsin.</string>
     <string name="report_stats">Maç İstatistikleri</string>
     <string name="report_team_stats">Takım İstatistikleri</string>
     <string name="report_player_stats">Oyuncu İstatistikleri</string>
@@ -605,6 +643,11 @@
     <string name="report_load_failed">Uygulama raporu sunucudan alamadı.</string>
     <string name="report_outdated_server">Uygulama isteğe gelen yanıtı rapor olarak okuyamadı. Sunucunun güncel sürümle çalıştığını denetle.</string>
     <string name="value_not_measured">Ölçüm yok</string>
+    <!-- How a screen reader says a number of a team: "A Takımı: 25", "A Takımı: en az 11" or "A Takımı: Ölçüm yok". -->
+    <string name="team_number">%1$s: %2$s</string>
+    <string name="value_at_least">en az %1$d</string>
+    <!-- For a screen reader, with a team_number for each team. -->
+    <string name="report_sets_won">Kazanılan set. %1$s, %2$s</string>
     <string name="value_partial_note">Artı işareti alt sınırı gösterir. Sayı doğrulama sürdükçe artabilir.</string>
     <string name="value_missing_note">Kesik çizgili kutu ölçüm olmadığını gösterir. Uygulama eksik ölçümü sıfır yazmaz.</string>
 
@@ -632,6 +675,7 @@
     <string name="feature_analysis">Otomatik analiz modeli</string>
     <string name="profile_privacy">Gizlilik</string>
     <string name="privacy_server">Uygulama videoyu, maç bilgilerini, takım bilgilerini, takım logosunu ve hesap bilgilerini yalnızca geliştirme bilgisayarındaki yerel sunucuya gönderir.</string>
+    <string name="privacy_copy">Sen bir kaydın kopyasını kaydedersen uygulama dosyayı seçtiğin yere yazar. Orası bir bulut hizmetiyse video internete çıkar. Sen kaydı ya da hesabını silince bu kopya seçtiğin yerde kalır.</string>
     <string name="privacy_picker">Uygulama yalnızca senin seçtiğin videoyu ve logo için seçtiğin resmi okur ve depolama izni istemez.</string>
     <string name="privacy_training">Uygulama videoyu model eğitimi için göndermez.</string>
     <!-- What the users, sessions and login_devices tables of the server hold. -->
@@ -662,9 +706,38 @@
     <string name="recordings_in_use">Bitmemiş bir yükleme bu kaydı kullanıyor. Yükleme bitince ya da maçı silince kaydı silebilirsin.</string>
     <string name="store_save_failed">Uygulama son değişikliği telefona yazamadı. Telefonda boş alan kalmamış olabilir.</string>
     <string name="recordings_helper">Kamerayla çektiğin videolar burada durur. Galeriden seçtiğin videolar galeride kalır.</string>
+    <!-- The recordings lie in the app's private folder. Android removes it together with the app. -->
+    <string name="recordings_private">Başka uygulamalar bu kayıtları göremez. Uygulamayı telefondan kaldırırsan Android bu kayıtları da siler. Kaydettiğin kopya ise seçtiğin yerde kalır.</string>
+    <string name="recording_reading">Telefon kaydı okuyor.</string>
+    <string name="recording_unreadable">Telefon bu kaydı okuyamadı. Uygulama çekim sırasında kapandıysa dosya yarım kalmış olabilir.</string>
+    <string name="recording_unreadable_free">Bu kayıtla maç kuramazsın.</string>
+    <string name="recording_in_setup">Yarım kalan maç kurulumu bu kaydı kullanıyor. Kaydı silmek istiyorsan önce ana sayfadaki kurulumu sil.</string>
+    <!-- 1: the match, such as "Ev - Misafir". -->
+    <string name="recording_of_match">%1$s maçını bu kayıtla kurdun.</string>
+    <string name="action_use_recording">Bu Kayıtla Maç Kur</string>
+    <string name="recording_replace_title">Kurulumdaki videoyu değiştireyim mi?</string>
+    <!-- 1: the file name of the video the setup holds. -->
+    <string name="recording_replace_body">Yarım kalan kurulumda %1$s videosu var. Uygulama onun yerine bu kaydı koyar ve %1$s videosunu silmez.</string>
+    <string name="action_replace_recording">Değiştir</string>
+    <string name="action_save_copy">Kopyasını Kaydet</string>
+    <!-- 1: how much of the copy is written, in percent. -->
+    <string name="copy_running">Uygulama kaydı kopyalıyor: %%%1$d</string>
+    <string name="copy_running_note">Kopya bitene kadar uygulamayı açık tut. Uygulamanın içinde başka bir ekrana geçebilirsin. Uygulama kapanırsa kopya yarım kalır.</string>
+    <string name="action_stop_copy">Kopyayı Durdur</string>
+    <string name="copy_done">Uygulama kopyayı seçtiğin yere kaydetti. Kayıt uygulamada da duruyor.</string>
+    <string name="copy_stopped">Kopyayı sen durdurdun.</string>
+    <!-- 1: the size of the recording and a reserve. -->
+    <string name="copy_no_space">Seçtiğin yerde kopya için yeterli boş alan yok. Uygulama orada en az %1$s boş alan ister.</string>
+    <string name="copy_failed">Uygulama kopyayı bitiremedi. Yeniden dene ya da başka bir yer seç.</string>
+    <string name="copy_interrupted">Uygulama kopya bitmeden kapandı.</string>
+    <string name="copy_half_gone">Uygulama yarım dosyayı sildi.</string>
+    <string name="copy_half_left">Uygulama yarım dosyayı silemedi. Seçtiğin yerdeki dosyada maçın tamamı yok. O dosyayı sen sil.</string>
+    <string name="copy_no_dialog">Bu telefonda kopyanın yerini seçtiren bir uygulama yok.</string>
     <string name="recording_delete_description">%1$s kaydını sil</string>
     <string name="recording_delete_title">Bu kaydı sileyim mi?</string>
     <string name="recording_delete_body">Uygulama %1$s dosyasını telefondan siler. Dosyanın başka kopyası yoksa kayıt geri gelmez.</string>
+    <!-- 1: the match, such as "Ev - Misafir". -->
+    <string name="recording_delete_match">Kaydı silersen uygulama %1$s maçının kliplerini sunucudan oynatır.</string>
     <string name="profile_version">Sürüm %1$s</string>
     <string name="profile_feedback">Geri bildirim</string>
     <string name="feedback_body">Bir hata gördüysen ya da bir önerin varsa bize yaz. Uygulama e-posta uygulamanı açar ve mesaja yalnızca uygulamanın sürümünü ve telefonunun modelini ekler. Mesajını ve e-posta adresini yalnızca Voleybol Ve Veleybol görür.</string>

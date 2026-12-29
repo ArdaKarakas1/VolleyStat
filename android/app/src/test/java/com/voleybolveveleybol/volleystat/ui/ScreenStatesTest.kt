@@ -1,5 +1,12 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingActions
+import com.voleybolveveleybol.volleystat.model.MAX_VIDEO_BYTES
+import com.voleybolveveleybol.volleystat.data.HalfFile
+import com.voleybolveveleybol.volleystat.data.CopyResult
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.RecordingCopy
+import androidx.compose.ui.test.hasContentDescription
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -13,6 +20,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isDialog
@@ -22,14 +31,17 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.voleybolveveleybol.volleystat.AnalysisUi
 import com.voleybolveveleybol.volleystat.RemovalFailure
 import com.voleybolveveleybol.volleystat.AppUiState
+import com.voleybolveveleybol.volleystat.CardReads
 import com.voleybolveveleybol.volleystat.JobLoad
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RecordingFile
@@ -83,11 +95,14 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import com.voleybolveveleybol.volleystat.part
+import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.PlayerLine
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.filter
+import androidx.compose.ui.test.onSiblings
 import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.autofill.ContentType
@@ -155,18 +170,174 @@ class ScreenStatesTest {
         listOf("HOME", "AWAY", "NOT_A_RALLY", "UNSURE"), if (answer == null) "OPEN" else "ANSWERED", answer, 1,
     )
 
-    private fun review(analysis: AnalysisUi, onMove: (Int) -> Unit = {}, onRetry: () -> Unit = {}) =
-        show { ReviewScreen(match, analysis, emptyList(), {}, onMove, {}, {}, {}, onRetry) { ClipPlaceholder() } }
+    private fun review(analysis: AnalysisUi, onMove: (Int) -> Unit = {}, onRetry: () -> Unit = {}, detail: Boolean? = false, onDetail: (Boolean) -> Unit = {}) =
+        show { ReviewScreen(match, analysis, detail, emptyList(), {}, onMove, onDetail, {}, {}, onRetry) { ClipPlaceholder() } }
 
     @Test fun pastTheLastCardTheReviewNamesTheCardsThatWereSkipped() {
         val moves = mutableListOf<Int>()
         val deck = ReviewDeck(listOf(card(1, null), card(2, "HOME"), card(3, "AWAY")), 2, 3)
         review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 3), onMove = { moves += it })
 
-        compose.onNodeWithText(text(R.string.review_skipped_title, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
         assertEquals(false, shown(text(R.string.review_empty_title)))
-        compose.onNodeWithText(text(R.string.review_go_open)).performClick()
+        // The skipped rally is the one the score stops at, so one button leads there and no second one to the same card.
+        assertEquals(false, shown(text(R.string.review_go_open)))
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 1)).performClick()
         assertEquals("back to the first open card", listOf(-3), moves)
+    }
+
+    private fun typeCard(sequence: Int, answer: String?) = card(sequence, answer).copy(id = "t$sequence", questionType = ReviewCard.TERMINAL_ACTION, scope = "DETAIL")
+    private fun atTheEnd(vararg cards: ReviewCard) = AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(cards.toList(), cards.count { !it.open }, cards.size), cursor = cards.size)
+
+    @Test fun aRallyThePersonIsNotSureOfIsNoDecidedRallyAndTheEndLeadsToIt() {
+        val moves = mutableListOf<Int>()
+        review(atTheEnd(card(1, "HOME"), card(2, ReviewCard.UNSURE), card(3, null), card(4, "AWAY")), onMove = { moves += it })
+
+        assertEquals("the server stops the score there, so nothing is said to be complete", false, shown(text(R.string.review_empty_body)))
+        compose.onNodeWithText(text(R.string.review_end_stop, 2)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_winners, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_winners_body)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_winners_body)).assertIsDisplayed()
+        // The rally that stops the score is not the skipped one, so each has its button.
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 2)).performClick()
+        compose.onNodeWithText(text(R.string.review_go_open)).performClick()
+        assertEquals(listOf(-3, -2), moves)
+    }
+
+    @Test fun anOpenDetailQuestionIsNotSaidToCostTheReportItsRally() {
+        val moves = mutableListOf<Int>()
+        review(atTheEnd(card(1, "HOME"), typeCard(1, null), card(2, "AWAY"), typeCard(2, ReviewCard.UNSURE)), onMove = { moves += it }, detail = true)
+
+        compose.onNodeWithText(text(R.string.review_end_open_details, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_open_details_body)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_types, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unsure_types_body)).assertIsDisplayed()
+        // Both rallies have their winner. Nothing stops the score, and no sentence says that the report leaves a rally out.
+        listOf(R.string.review_end_open_winners_body, R.string.review_end_unsure_winners_body).forEach { assertEquals(false, shown(text(it))) }
+        assertEquals(false, shown("Set skor"))
+        compose.onNodeWithText(text(R.string.review_go_open)).performClick()
+        assertEquals("to the open question about the type of rally 1", listOf(-3), moves)
+    }
+
+    /** The sentence that stands in one card with [title]: a count and what the report does with it belong together. */
+    private fun assertUnder(title: String, body: Int) = compose.onNodeWithText(title).onSiblings().filter(hasText(text(body))).assertCountEquals(1)
+
+    @Test fun everyKindOfUndecidedCardHasItsOwnCountAndItsOwnSentence() {
+        val moves = mutableListOf<Int>()
+        val cards = arrayOf(
+            card(1, "HOME"), typeCard(1, "ATTACK"), scorerCard(1, ReviewCard.UNKNOWN_PLAYER),
+            card(2, "HOME"), typeCard(2, null), card(3, "HOME"), typeCard(3, null), card(4, "AWAY"), typeCard(4, null), card(5, "AWAY"), typeCard(5, null), card(6, "HOME"), typeCard(6, null),
+            card(7, "HOME"), typeCard(7, ReviewCard.UNSURE), card(8, "HOME"), typeCard(8, ReviewCard.UNSURE), card(9, "HOME"), typeCard(9, ReviewCard.UNSURE), card(10, "HOME"), typeCard(10, ReviewCard.UNSURE),
+            card(11, ReviewCard.UNSURE), card(12, ReviewCard.UNSURE), card(13, null), card(14, null), card(15, null),
+        )
+        review(atTheEnd(*cards), onMove = { moves += it }, detail = true)
+
+        assertUnder(text(R.string.review_end_open_winners, 3), R.string.review_end_open_winners_body)
+        assertUnder(text(R.string.review_end_unsure_winners, 2), R.string.review_end_unsure_winners_body)
+        assertUnder(text(R.string.review_end_open_details, 5), R.string.review_end_open_details_body)
+        assertUnder(text(R.string.review_end_unsure_types, 4), R.string.review_end_unsure_types_body)
+        assertUnder(text(R.string.review_end_unknown_players, 1), R.string.review_end_unknown_players_body)
+        // The rally by its number on the list, and not by a count or by the place of its card.
+        compose.onNodeWithText(text(R.string.review_end_stop, 11)).assertExists()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 11)).performClick()
+        // The two kinds that are answered hold no open card. Their rows lead to the first one of each.
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 7)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 1)).performScrollTo().performClick()
+        assertEquals(listOf("c11", "t7", "s1"), moves.map { cards[cards.size + it].id })
+    }
+
+    private fun scorerCard(sequence: Int, answer: String?) = card(sequence, answer).copy(id = "s$sequence", questionType = ReviewCard.SCORER, scope = "DETAIL")
+
+    @Test fun aReviewWhoseOnlyGapIsAnUnknownPlayerSaysSoBesideThatEveryRallyIsDecided() {
+        // The report names the same number: its points without a player are the ones this row counts.
+        val moves = mutableListOf<Int>()
+        review(atTheEnd(card(1, "HOME"), typeCard(1, "ACE"), scorerCard(1, ReviewCard.UNKNOWN_PLAYER)), onMove = { moves += it }, detail = true)
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_unknown_players, 1)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 1)).performScrollTo().performClick()
+        assertEquals(listOf(-1), moves)
+    }
+
+    @Test fun theChoiceOfTheQuestionsExplainsEachAnswerUnderItsOwnName() {
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1)), detail = null)
+        compose.onNode(hasClickAction() and hasText(text(R.string.review_ask_winner)) and hasText(text(R.string.review_ask_winner_body))).assertIsDisplayed()
+        compose.onNode(hasClickAction() and hasText(text(R.string.review_ask_details)) and hasText(text(R.string.review_ask_details_body))).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_ask_note, text(R.string.review_details_switch))).assertIsDisplayed()
+    }
+
+    @Test fun cardsThatDidNotLoadAtTheEndAreNotCalledDecidedAndCanBeAskedForAgain() {
+        var retries = 0
+        var ui by mutableStateOf(atTheEnd(card(1, "HOME")).copy(cardReads = CardReads(asked = 2, settled = 2, failed = true), reviewProblem = ReviewProblem.LOAD_FAILED))
+        show { ReviewScreen(match, ui, true, emptyList(), {}, {}, {}, {}, {}, { retries++ }) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_load_failed)).assertIsDisplayed()
+        listOf(R.string.review_empty_title, R.string.review_empty_body).forEach { assertEquals(false, shown(text(it))) }
+        compose.onNodeWithText(text(R.string.review_end_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_retry)).performClick()
+        assertEquals(1, retries)
+
+        // While the app asks again it still knows nothing more, and the button does not send a second request.
+        ui = ui.copy(cardReads = CardReads(asked = 3, settled = 2, failed = true), reviewProblem = null)
+        compose.onNodeWithText(text(R.string.review_loading)).assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.review_empty_title)))
+        compose.onNodeWithText(text(R.string.action_retry)).assertIsNotEnabled()
+
+        ui = ui.copy(cardReads = CardReads(asked = 3, settled = 3))
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.action_retry)))
+    }
+
+    @Test fun theEndCallsNothingDecidedWhileTheFirstNewCardsAreOnTheirWay() {
+        // Nothing has failed. The person comes back to the end, and the server may hold a question the phone has not seen.
+        var ui by mutableStateOf(atTheEnd(card(1, "HOME")).copy(cardReads = CardReads(asked = 2, settled = 1)))
+        show { ReviewScreen(match, ui, true, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_loading)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_end_title)).assertIsDisplayed()
+        listOf(R.string.review_empty_title, R.string.review_empty_body).forEach { assertEquals(false, shown(text(it))) }
+        ui = ui.copy(cardReads = CardReads(asked = 2, settled = 2))
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.review_loading)))
+    }
+
+    @Test fun aCardThatIsGoneIsNamedOnTheCardAfterItAndAtTheEnd() {
+        var ui by mutableStateOf(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1), reviewProblem = ReviewProblem.CARD_GONE))
+        show { ReviewScreen(match, ui, false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_card_gone)).performScrollTo().assertIsDisplayed()
+        ui = atTheEnd(card(1, "HOME")).copy(reviewProblem = ReviewProblem.CARD_GONE)
+        compose.onNodeWithText(text(R.string.review_card_gone)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+    }
+
+    @Test fun theSwitchForTheDetailQuestionsAlsoStandsAtTheEndOfTheReview() {
+        val chosen = mutableListOf<Boolean>()
+        review(atTheEnd(card(1, "HOME")), onDetail = { chosen += it })
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_details_switch)).assertIsDisplayed().performClick()
+        assertEquals(listOf(true), chosen)
+    }
+
+    @Test fun beforeTheFirstCardTheReviewAsksOnceWhatToAskAndShowsNoClip() {
+        val chosen = mutableListOf<Boolean>()
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1)), detail = null, onDetail = { chosen += it })
+
+        compose.onNodeWithText(text(R.string.review_ask_title)).assertIsDisplayed()
+        // The clip would load behind the question, and a skip would leave a card nobody saw.
+        assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.review_clip_description)).fetchSemanticsNodes().size)
+        assertEquals(false, shown(text(R.string.review_skip)))
+        compose.onNodeWithText(text(R.string.review_ask_winner)).performClick()
+        compose.onNodeWithText(text(R.string.review_ask_details)).performClick()
+        assertEquals(listOf(false, true), chosen)
+    }
+
+    @Test fun aReviewWithNoCardToShowDoesNotAskWhatToAsk() {
+        review(atTheEnd(card(1, "HOME")), detail = null)
+        assertEquals(false, shown(text(R.string.review_ask_title)))
+        compose.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
+    }
+
+    @Test fun theSwitchWaitsWhileAnAnswerIsOnItsWay() {
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(card(1, null)), 0, 1), saving = true))
+        compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun pastTheLastCardTheReviewSaysEverythingIsDecidedOnlyWhenItIs() {
@@ -197,7 +368,7 @@ class ScreenStatesTest {
     private val definitions = listOf(R.string.define_attack, R.string.define_block, R.string.define_ace, R.string.define_error)
 
     @Test fun theQuestionAboutThePointTypeOpensTheDefinitionsOfTheFourTypes() {
-        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(actionCard), 0, 1), detail = true))
+        review(AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), ReviewDeck(listOf(actionCard), 0, 1)), detail = true)
         assertEquals(false, shown(text(R.string.define_ace)))
         compose.onNodeWithContentDescription(text(R.string.definitions_open)).performClick()
         definitions.forEach { compose.onNodeWithText(text(it)).assertIsDisplayed() }
@@ -254,19 +425,19 @@ class ScreenStatesTest {
         show { ReportScreen(match, ReportLoad.READY, stoppedAfterThreeMatches, {}, {}, {}, {}, {}) }
         // Each side keeps its own count of matches won.
         compose.onNodeWithText("2+ - 1+").assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_matches_at_least, 2, 1)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.report_matches_spoken, "A Takımı: en az 2", "B Takımı: en az 1")).assertIsDisplayed()
         // The sets won of every part are a lower bound as well, and a screen reader says so.
         assertEquals(2, compose.onAllNodesWithText("3+ - 0+").fetchSemanticsNodes().size)
         compose.onNodeWithText("0+ - 3+").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("1+ - 0+").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_score_at_least, 1, 0)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.report_sets_won, "A Takımı: en az 1", "B Takımı: en az 0")).assertIsDisplayed()
         // The part the count stopped in may still become a match: it is never named an after-match part.
         compose.onAllNodesWithText(text(R.string.part_stopped)).filter(isHeading()).onFirst().performScrollTo().assertIsDisplayed()
         assertFalse(shown(text(R.string.part_after_match)))
         compose.onNodeWithText(text(R.string.report_part_stopped_note)).performScrollTo().assertIsDisplayed()
         assertFalse(shown(text(R.string.report_part_after_match_note)))
         // The open set is spoken as open, not only marked with a sign.
-        val spoken = text(R.string.report_part_sets, "25-22, " + text(R.string.report_set_open, 2) + ": 24-23")
+        val spoken = text(R.string.rallies_set_header, 1) + ". A Takımı: 25, B Takımı: 22. " + text(R.string.report_set_open, 2) + ". A Takımı: 24, B Takımı: 23"
         compose.onNodeWithContentDescription(spoken).performScrollTo().assertIsDisplayed()
     }
 
@@ -276,7 +447,9 @@ class ScreenStatesTest {
         assertEquals(2, compose.onAllNodesWithText("3 - 0").fetchSemanticsNodes().size)
         compose.onNodeWithText("0 - 3").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("1+ - 0+").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_score_at_least, 1, 0)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.report_sets_won, "A Takımı: en az 1", "B Takımı: en az 0")).assertIsDisplayed()
+        // A final score of a part says whose it is as well, and no lower bound.
+        assertEquals(2, compose.onAllNodesWithContentDescription(text(R.string.report_sets_won, "A Takımı: 3", "B Takımı: 0")).fetchSemanticsNodes().size)
         // The stopped part may still become a match, so the matches won are a lower bound as well.
         compose.onNodeWithText("2+ - 1+").performScrollTo().assertIsDisplayed()
     }
@@ -298,10 +471,47 @@ class ScreenStatesTest {
             assertEquals(2, compose.onAllNodesWithText(it).fetchSemanticsNodes().size)
         }
         compose.onNodeWithText(text(R.string.report_part_sets, "25-24…")).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription(text(R.string.report_part_sets, text(R.string.report_set_open, 1) + ": 25-24")).assertIsDisplayed()
-        // Sets that all ended need no words beyond their scores.
-        assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.report_part_sets, "25-20, 25-18, 25-10")).fetchSemanticsNodes().size)
+        compose.onNodeWithContentDescription(text(R.string.report_set_open, 1) + ". A Takımı: 25, B Takımı: 24").assertIsDisplayed()
+        // A set that ended says whose points are whose as well.
+        val ended = listOf(18 to 25, 20 to 25, 23 to 25).mapIndexed { index, (home, away) -> text(R.string.rallies_set_header, index + 1) + ". A Takımı: $home, B Takımı: $away" }.joinToString(". ")
+        compose.onNodeWithContentDescription(ended).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(text(R.string.report_part_after_match_note)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun theSetScoreIsReadAloudWithTheNamesOfTheTeams() {
+        var shownReport by mutableStateOf(report("PARTIAL").copy(matches = listOf(part(SetScore(1, 25, 21, true), SetScore(2, 7, 9, false)))))
+        show { ReportScreen(match, ReportLoad.READY, shownReport, {}, {}, {}, {}, {}) }
+        compose.onNodeWithText("1+ - 0+").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Set skoru. A Takımı: en az 1, B Takımı: en az 0").assertIsDisplayed()
+        compose.onNodeWithContentDescription("1. set. A Takımı: 25, B Takımı: 21").assertIsDisplayed()
+        compose.onNodeWithContentDescription("2. set sürüyor. A Takımı: 7, B Takımı: 9").assertIsDisplayed()
+
+        shownReport = report("MEASURED")
+        compose.onNodeWithText("1 - 0").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Set skoru. A Takımı: 1, B Takımı: 0").assertIsDisplayed()
+    }
+
+    /** A row of two numbers under the names of the teams: one stop for a screen reader, which hears the label, then home, then away. */
+    private fun assertTeams(label: String, home: String, away: String) {
+        val row = compose.onNode(hasText(label) and hasContentDescription(home) and hasContentDescription(away)).performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(listOf(home, away), row.config[SemanticsProperties.ContentDescription])
+        assertEquals("the label comes before the numbers", label, row.config[SemanticsProperties.Text].first().text)
+    }
+
+    @Test fun theTeamStatisticsSayWhoseNumbersTheyAreOnTheScreenAndAloud() {
+        show { ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(home = TeamStats(StatValue(28, "PARTIAL"), StatValue(11, "MEASURED"), StatValue(null, "UNKNOWN"), StatValue(null, "UNKNOWN"), StatValue(null, "UNKNOWN"))), {}, {}, {}, {}, {}) }
+        // Once beside the score and once above the numbers of the card.
+        listOf(match.homeTeam, match.awayTeam).forEach { assertEquals(2, compose.onAllNodesWithText(it).fetchSemanticsNodes().size) }
+        assertTeams(text(R.string.report_points), "A Takımı: en az 28", "B Takımı: en az 25")
+        // A number that is missing is said to be missing, and is no 0.
+        assertTeams(text(R.string.report_attack_points), "A Takımı: 11", "B Takımı: " + text(R.string.value_not_measured))
+    }
+
+    @Test fun theMatchesOfAVideoStandUnderTheNamesOfTheTeams() {
+        show { ReportScreen(match, ReportLoad.READY, twoMatches, {}, {}, {}, {}, {}) }
+        val names = compose.onNodeWithText("A Takımı - B Takımı").performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(names.bottom <= compose.onNodeWithText("3 - 0").fetchSemanticsNode().boundsInRoot.top)
+        compose.onNodeWithContentDescription(text(R.string.report_sets_won, "A Takımı: 0", "B Takımı: 3")).assertExists()
     }
 
     @Test fun theTeamStatisticsFollowThePartTheUserChooses() {
@@ -315,6 +525,20 @@ class ScreenStatesTest {
         compose.onNodeWithText("75").performScrollTo().assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("161").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("147").fetchSemanticsNodes().size)
+    }
+
+    @Test fun theMissingDetailsOfTheVideoAreNotCountedUnderTheNumbersOfOneMatch() {
+        val report = twoMatches.copy(ralliesVerified = 40, coverage = listOf(Coverage("RALLY_WINNER", 40, 40), Coverage("TERMINAL_ACTION", 40, 12), Coverage("SCORER", 36, 5)))
+        val missing = text(R.string.report_details_missing, 28, 31)
+        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}, detail = true) }
+        compose.onNodeWithText(missing).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.report_details_way)).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(text(R.string.part_match, 2)).filter(hasClickAction()).onFirst().performScrollTo().performClick()
+        assertFalse(shown(missing))
+        assertFalse("\"these questions\" are the ones the counts above it name", shown(text(R.string.report_details_way)))
+        // The switch and the way to the review are for the whole video, so they stay.
+        compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_go_review)).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun aRecountThatDropsTheChosenPartShowsTheWholeVideoAgain() {
@@ -424,6 +648,59 @@ class ScreenStatesTest {
         assertTrue(text(R.string.report_may_miss).contains(text(R.string.report_points)))
     }
 
+    /** 30 of 40 rallies have a winner. 12 points have a type, 4 of them errors of the opponent, and 5 have a player. */
+    private val withoutDetails = report("PARTIAL").copy(
+        coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 12), Coverage("SCORER", 36, 5)),
+    )
+
+    @Test fun theReportSaysWhichDetailsNobodyChoseAndCarriesTheSwitchThatAsksForThem() {
+        var asked by mutableStateOf(false)
+        var reviews = 0
+        show { ReportScreen(match, ReportLoad.READY, withoutDetails, { reviews++ }, {}, {}, {}, {}, detail = asked, onDetail = { asked = it }) }
+        compose.onNodeWithText(text(R.string.report_details_missing, 18, 21)).performScrollTo().assertIsDisplayed()
+        listOf(R.string.action_go_review, R.string.report_details_way).forEach { assertEquals("the way to the questions waits for the switch", false, shown(text(it))) }
+        compose.onNodeWithText(text(R.string.review_details_switch)).performScrollTo().performClick()
+        assertTrue(asked)
+        // Some of these points may have the answer "not sure". The review holds no open question for them, so the card names the other way too.
+        compose.onNodeWithText(text(R.string.report_details_way)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_go_review)).performScrollTo().performClick()
+        assertEquals(1, reviews)
+    }
+
+    @Test fun aReportWithEveryTypeButNotEveryPlayerNamesOnlyThePlayers() {
+        val report = withoutDetails.copy(coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 30), Coverage("SCORER", 36, 5)))
+        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        compose.onNodeWithText(text(R.string.report_players_missing, 21)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun aReportThatMissesNoDetailHasNoSwitchForThem() {
+        val report = withoutDetails.copy(coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 30), Coverage("SCORER", 36, 26)))
+        show { ReportScreen(match, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        assertEquals(false, shown(text(R.string.review_details_switch)))
+    }
+
+    @Test fun theNoticeThatTheScoreStopsLeadsToTheRallyItNames() {
+        var stops = 0
+        show { ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(scoreStoppedAtRally = 14), {}, {}, {}, {}, {}, onOpenStop = { stops++ }) }
+        compose.onNodeWithText(text(R.string.report_score_stopped, 14)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_go_to_rally, 14)).performClick()
+        assertEquals(1, stops)
+    }
+
+    @Test fun whenOnlyTheConfirmationIsMissingTheListStandsNextToTheSentenceThatAsksForIt() {
+        var lists = 0
+        var shownReport by mutableStateOf(report("PARTIAL").copy(ralliesOpen = 0))
+        show { ReportScreen(match, ReportLoad.READY, shownReport, {}, {}, {}, {}, {}, onOpenRallies = { lists++ }) }
+        compose.onNodeWithText(text(R.string.report_open_rallies)).assertIsDisplayed().performClick()
+        assertEquals(1, lists)
+        // The list refuses its confirmation while a rally has no winner, and always for the invented rallies of a demo.
+        listOf(shownReport.copy(ralliesOpen = 1), shownReport.copy(ralliesUnresolved = 1), shownReport.copy(mock = true), shownReport.copy(ralliesMayBeMissing = false, listConfirmed = true)).forEach {
+            shownReport = it
+            compose.waitForIdle()
+            assertEquals(false, shown(text(R.string.report_open_rallies)))
+        }
+    }
+
     @Test fun theReportNamesTheUsersCorrectionsAsASourceOfItsIntervalsOnlyWhenThereAreSome() {
         var corrections by mutableStateOf(0)
         show { ReportScreen(match, ReportLoad.READY, report("PARTIAL").copy(corrections = corrections, ralliesUserCreated = corrections), {}, {}, {}, {}, {}) }
@@ -454,12 +731,88 @@ class ScreenStatesTest {
         val deck = ReviewDeck(listOf(card(1, null)), 0, 1)
         var correcting by mutableStateOf(true)
         show {
-            ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, correcting = correcting), emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
+            ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, correcting = correcting), false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
         }
         compose.onNodeWithText(text(R.string.review_fix_rally)).assertIsNotEnabled()
         correcting = false
         compose.waitForIdle()
         compose.onNodeWithText(text(R.string.review_fix_rally)).assertIsEnabled()
+    }
+
+    // ----- Who scored -----
+
+    private fun scorer(sequence: Int, answer: String?) = card(sequence, answer).copy(
+        id = "s$sequence", questionType = ReviewCard.SCORER, scope = "DETAIL", options = (1..99).map { ReviewCard.jersey(it) } + ReviewCard.UNKNOWN_PLAYER,
+    )
+
+    /** The question who scored rally 2, which the away team won, after an answer for rally 1. */
+    private fun whoScored(roster: List<Player>, earlier: String? = null, answer: String? = null, onAnswer: (String) -> Unit = {}) {
+        val deck = ReviewDeck(listOf(card(1, "AWAY"), scorer(1, earlier), card(2, "AWAY"), scorer(2, answer)), 3, 4)
+        show { ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 3), true, roster, onAnswer, {}, {}, {}, {}) { ClipPlaceholder() } }
+    }
+
+    @Test fun aTypedNumberIsSentOnlyWhenAPersonSavesIt() {
+        val answers = mutableListOf<String>()
+        whoScored(emptyList()) { answers += it }
+        compose.onNodeWithText(match.awayTeam).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.review_type_jersey)).performClick()
+        compose.onNodeWithText(text(R.string.action_save)).assertIsNotEnabled()
+        // The keyboard's own button answers nothing either while no number is there.
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.onNode(hasSetTextAction()).performTextInput("0")
+        compose.onNodeWithText(text(R.string.action_save)).assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("31")
+        assertEquals("a number alone is no answer", emptyList<String>(), answers)
+        // The person who does not know the player after all needs no way back.
+        compose.onNodeWithText(text(R.string.review_unknown_player)).assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(text(R.string.action_save)).performClick()
+        assertEquals(listOf("JERSEY:31"), answers)
+    }
+
+    @Test fun aTypedNumberOfTheRosterNamesThePlayerBeforeItIsSaved() {
+        val answers = mutableListOf<String>()
+        whoScored(listOf(Player("p1", "Deniz", 7), Player("p2", "", 9)), earlier = "JERSEY:7") { answers += it }
+        val named = text(R.string.review_jersey_named, 7, "Deniz")
+        assertEquals("the number typed for rally 1 is the player of the roster", 1, compose.onAllNodesWithText(named).fetchSemanticsNodes().size)
+        assertEquals(false, shown(text(R.string.review_jersey, 7)))
+        assertEquals("with numbers on offer the note has nothing to explain", false, shown(text(R.string.review_type_note)))
+        compose.onNodeWithText(text(R.string.review_type_jersey)).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("7")
+        assertEquals("the answer below and the line under the field", 2, compose.onAllNodesWithText(named, substring = true).fetchSemanticsNodes().size)
+        compose.onNodeWithText(text(R.string.action_save)).performClick()
+        assertEquals(listOf("JERSEY:7"), answers)
+    }
+
+    @Test fun theAnswerWithoutAPlayerIsOneTapInFrontOfALongRoster() {
+        val answers = mutableListOf<String>()
+        whoScored(List(14) { Player("p$it", "Oyuncu $it", it + 1) }) { answers += it }
+        compose.onNodeWithText(text(R.string.review_unknown_player)).assertIsDisplayed().performClick()
+        assertEquals(listOf("UNKNOWN_PLAYER"), answers)
+        // Two numbers stand in one row, and an answer further down leaves the clip where it is.
+        val left = compose.onNodeWithText(text(R.string.review_jersey_named, 1, "Oyuncu 0")).fetchSemanticsNode().positionInRoot
+        val right = compose.onNodeWithText(text(R.string.review_jersey_named, 2, "Oyuncu 1")).fetchSemanticsNode().positionInRoot
+        assertEquals(left.y, right.y, 0.5f)
+        assertTrue(left.x < right.x)
+        compose.onNodeWithText(text(R.string.review_jersey_named, 14, "Oyuncu 13")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.review_clip_description)).assertIsDisplayed()
+    }
+
+    @Test fun aCardStartsAtItsQuestionAfterAnAnswerFromTheEndOfALongRoster() {
+        val roster = List(14) { Player("p$it", "Oyuncu $it", it + 1) }
+        val deck = ReviewDeck(listOf(card(1, "AWAY"), scorer(1, null), card(2, "AWAY"), scorer(2, null)), 2, 4)
+        var cursor by mutableStateOf(1)
+        show { ReviewScreen(match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = cursor), true, roster, {}, {}, {}, {}, {}) { ClipPlaceholder() } }
+        compose.onNodeWithText(text(R.string.review_jersey_named, 14, "Oyuncu 13")).performScrollTo()
+        compose.onNodeWithText(text(R.string.review_question_scorer)).assertIsNotDisplayed()
+        cursor = 3
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.review_question_scorer)).assertIsDisplayed()
+    }
+
+    @Test fun aNumberThatWasChosenIsMarkedWithoutARoster() {
+        whoScored(emptyList(), answer = "JERSEY:44")
+        compose.onNodeWithText(text(R.string.review_jersey, 44)).performScrollTo().assertIsSelected()
+        compose.onNodeWithText(text(R.string.review_unknown_player)).assertIsNotSelected()
     }
 
     @Test fun theReportLeadsToTheRallyList() {
@@ -476,7 +829,7 @@ class ScreenStatesTest {
         val deck = ReviewDeck(listOf(card(1, "HOME"), card(2, "AWAY")), 2, 2)
         show {
             ReviewScreen(
-                match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.COMPLETE), deck, cursor = cursor), emptyList(), {}, {}, {}, {}, {},
+                match, AnalysisUi("m1", JobLoad.READY, job(AnalysisSummary.COMPLETE), deck, cursor = cursor), false, emptyList(), {}, {}, {}, {}, {},
                 onFixRally = { fixed += it.rallyId }, onOpenRallies = { lists++ },
             ) { ClipPlaceholder() }
         }
@@ -551,9 +904,192 @@ class ScreenStatesTest {
         val free = RecordingFile("kayit-2.mp4", "/files/recordings/kayit-2.mp4", 10)
         val state = AppUiState(draft = Draft(homeTeam = "A", video = video.copy(location = used.path)), recordings = listOf(used, free))
         show { ProfileScreen(state, "0.4.2", {}, {}, {}, { true }) }
-        compose.onNodeWithText(text(R.string.recordings_in_use)).performScrollTo().assertIsDisplayed()
+        // No upload has begun, so the text names the setup and the way to be rid of it.
+        compose.onNodeWithText(text(R.string.recording_in_setup)).performScrollTo().assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.recordings_in_use)))
         assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, used.name)).fetchSemanticsNodes().size)
         assertEquals(1, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, free.name)).fetchSemanticsNodes().size)
+    }
+
+    private val gigabyte = 1_000_000_000L
+    private fun file(number: Int) = RecordingFile("kayit-$number.mp4", "/files/recordings/kayit-$number.mp4", 3 * gigabyte, endedAtMs = 1_796_000_000_000)
+    private fun offered(id: Int) = compose.onAllNodes(hasText(text(id)) and hasClickAction()).fetchSemanticsNodes().size
+
+    @Test fun aRecordingSaysWhoUsesItAndOnlyAFreeOneStartsAMatch() {
+        val upload = match.copy(localId = "u", video = video.copy(location = file(1).path), check = null)
+        val played = match.copy(video = video.copy(location = file(2).path))
+        var home by mutableStateOf(AppUiState(matches = listOf(upload, played), recordings = listOf(file(1), file(2)), recordingLengths = mapOf(file(1).path to 5_400_000, file(2).path to 5_400_000)))
+        val used = mutableListOf<String>()
+        val copied = mutableListOf<String>()
+        show { ProfileScreen(home, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onUse = { used += it }, onSaveCopy = { copied += it; true })) }
+        compose.onNodeWithText(text(R.string.recordings_in_use)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.recording_of_match, "A Takımı - B Takımı")).performScrollTo().assertIsDisplayed()
+        assertEquals("both have their match", 0, offered(R.string.action_use_recording))
+        assertEquals("a copy is there for every recording", 2, offered(R.string.action_save_copy))
+        // The person knows the evening, and the file name says nothing to them: it stands below, small.
+        fun height(of: String) = compose.onAllNodesWithText(of).onFirst().let { it.performScrollTo(); it.getUnclippedBoundsInRoot() }
+        val facts = height(formatMoment(1_796_000_000_000) + " · 1 sa 30 dk · " + formatBytes(3 * gigabyte))
+        val name = height("kayit-1.mp4")
+        assertTrue("the row starts with when it was filmed, how long it is and how large", facts.bottom <= name.top)
+        assertTrue("$facts is larger than $name", facts.height > name.height)
+        assertTrue("no other app sees these files, and the person hears it", shown(text(R.string.recordings_private)))
+
+        home = home.copy(recordings = listOf(file(3)), recordingLengths = mapOf(file(3).path to 5_400_000), earlyEnds = mapOf("kayit-3.mp4" to EarlyEnd.SPACE))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.check_early_space)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_use_recording)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().performClick()
+        assertEquals(listOf(file(3).path), used)
+        assertEquals(listOf(file(3).path), copied)
+    }
+
+    @Test fun aRecordingThePhoneCanNotReadOnlyGoes() {
+        var home by mutableStateOf(AppUiState(recordings = listOf(file(1))))
+        show { ProfileScreen(home, "0.10.2", {}, {}, {}, { true }) }
+        compose.onNodeWithText(text(R.string.recording_reading)).performScrollTo().assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.action_use_recording)))
+        home = home.copy(recordingLengths = mapOf(file(1).path to null))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.recording_unreadable) + " " + text(R.string.recording_unreadable_free)).performScrollTo().assertIsDisplayed()
+        assertEquals(false, shown(text(R.string.recording_reading)))
+        assertEquals(false, shown(text(R.string.action_use_recording)))
+        assertEquals("a copy of it would look like a match", false, shown(text(R.string.action_save_copy)))
+        assertEquals("no length is no length of zero", false, shown("0 sn"))
+        assertEquals(1, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4")).fetchSemanticsNodes().size)
+
+        // The recording of a match has its match already, whatever this phone reads.
+        home = home.copy(matches = listOf(match.copy(video = video.copy(location = file(1).path))))
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.recording_unreadable)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.recording_of_match, "A Takımı - B Takımı")).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun aSetupThatHoldsAVideoAsksBeforeARecordingTakesItsPlace() {
+        val used = mutableListOf<String>()
+        val state = AppUiState(draft = Draft(homeTeam = "A", video = video.copy(fileName = "galeri.mp4")), recordings = listOf(file(1)), recordingLengths = mapOf(file(1).path to 5_400_000))
+        show { ProfileScreen(state, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onUse = { used += it })) }
+        repeat(2) { round ->
+            compose.onNodeWithText(text(R.string.action_use_recording)).performScrollTo().performClick()
+            compose.onNodeWithText(text(R.string.recording_replace_title)).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.recording_replace_body, "galeri.mp4")).assertIsDisplayed()
+            compose.onNodeWithText(text(if (round == 0) R.string.action_give_up else R.string.action_replace_recording)).performClick()
+            assertEquals(false, shown(text(R.string.recording_replace_title)))
+            assertEquals(round, used.size)
+        }
+    }
+
+    @Test fun aCopySaysHowFarItIsAndHowItEnded() {
+        val copy = RecordingCopy("kayit-1.mp4", 3 * gigabyte, copiedBytes = 3 * gigabyte * 42 / 100)
+        var home by mutableStateOf(AppUiState(recordings = listOf(file(1), file(2)), recordingLengths = mapOf(file(1).path to 5_400_000, file(2).path to 5_400_000), recordingCopy = copy))
+        var stops = 0
+        show { ProfileScreen(home, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onStopCopy = { stops++ })) }
+        compose.onNodeWithText(text(R.string.copy_running, 42)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.copy_running_note)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_stop_copy)).performScrollTo().performClick()
+        assertEquals(1, stops)
+        // The other recording waits for its turn, and the one that is read stays on the phone.
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().assertIsNotEnabled()
+        assertEquals(0, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4")).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithContentDescription(text(R.string.recording_delete_description, "kayit-2.mp4")).fetchSemanticsNodes().size)
+
+        val gone = " " + text(R.string.copy_half_gone)
+        val left = " " + text(R.string.copy_half_left)
+        mapOf(
+            CopyResult(CopyEnd.DONE) to text(R.string.copy_done),
+            CopyResult(CopyEnd.STOPPED, HalfFile.GONE) to text(R.string.copy_stopped) + gone,
+            CopyResult(CopyEnd.NO_SPACE) to text(R.string.copy_no_space, "3,3\u00A0GB"),
+            CopyResult(CopyEnd.FAILED) to text(R.string.copy_failed),
+            CopyResult(CopyEnd.FAILED, HalfFile.LEFT) to text(R.string.copy_failed) + left,
+            CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE) to text(R.string.copy_interrupted) + gone,
+        ).forEach { (result, words) ->
+            home = home.copy(recordingCopy = copy.copy(result = result))
+            compose.waitForIdle()
+            compose.onNodeWithText(words).performScrollTo().assertIsDisplayed()
+            assertEquals("the next copy can start", 2, compose.onAllNodesWithText(text(R.string.action_save_copy)).fetchSemanticsNodes().size)
+        }
+    }
+
+    @Test fun aPhoneWithoutASaveDialogSaysSo() {
+        val state = AppUiState(recordings = listOf(file(1)), recordingLengths = mapOf(file(1).path to 5_400_000))
+        show { ProfileScreen(state, "0.10.2", {}, {}, {}, { true }, recordings = RecordingActions(onSaveCopy = { false })) }
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.copy_no_dialog)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun theQuestionBeforeADeletionNamesTheMatchWhoseClipsThenComeFromTheServer() {
+        val played = match.copy(video = video.copy(location = file(1).path))
+        var home by mutableStateOf(AppUiState(matches = listOf(played), recordings = listOf(file(1))))
+        val deleted = mutableListOf<String>()
+        show { ProfileScreen(home, "0.10.2", {}, {}, { deleted += it }, { true }) }
+        val delete = compose.onNodeWithContentDescription(text(R.string.recording_delete_description, "kayit-1.mp4"))
+        delete.performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.recording_delete_body, "kayit-1.mp4") + " " + text(R.string.recording_delete_match, "A Takımı - B Takımı")).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        // The server holds no video it has not accepted, so it can show no clip of this match.
+        home = home.copy(matches = listOf(played.copy(check = played.check!!.copy(status = VideoCheck.QUARANTINED))))
+        compose.waitForIdle()
+        delete.performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.recording_delete_body, "kayit-1.mp4")).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        home = home.copy(matches = emptyList())
+        compose.waitForIdle()
+        delete.performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.recording_delete_body, "kayit-1.mp4")).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_delete)).performClick()
+        assertEquals(listOf(file(1).path), deleted)
+    }
+
+    @Test fun homeDeletesAnUnfinishedSetupAfterAQuestionThatSaysWhereTheVideoStays() {
+        var home by mutableStateOf(AppUiState(draft = Draft(homeTeam = "A", video = video)))
+        var opened = 0
+        var discarded = 0
+        show { HomeScreen(home, { opened++ }, {}, {}, {}, {}, onDiscardDraft = { discarded++ }) }
+        fun ask() = compose.onNodeWithText(text(R.string.action_discard_draft)).performScrollTo().performClick()
+        ask()
+        compose.onNodeWithText(text(R.string.home_draft_delete_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.home_draft_delete_body) + " " + text(R.string.home_draft_delete_recording)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        assertEquals(0, discarded)
+        home = home.copy(draft = Draft(homeTeam = "A", video = video.copy(source = VideoSource.GALLERY)))
+        compose.waitForIdle()
+        ask()
+        compose.onNodeWithText(text(R.string.home_draft_delete_body) + " " + text(R.string.home_draft_delete_gallery)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_give_up)).performClick()
+        home = home.copy(draft = Draft(homeTeam = "A"))
+        compose.waitForIdle()
+        ask()
+        compose.onNodeWithText(text(R.string.home_draft_delete_body)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_delete)).performClick()
+        assertEquals(1, discarded)
+        assertEquals("the button does not open the setup under it", 0, opened)
+    }
+
+    @Test fun aRecordingThatIsTooLargeOffersItsCopy() {
+        var shownVideo by mutableStateOf(video.copy(sizeBytes = MAX_VIDEO_BYTES + 1))
+        var copy by mutableStateOf<RecordingCopy?>(null)
+        var asked = 0
+        show {
+            VideoCheckScreen(shownVideo, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}, onSaveCopy = { asked++; true }, copy = copy)
+        }
+        compose.onNodeWithText(text(R.string.check_block_size)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.check_block_copy)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().performClick()
+        assertEquals(1, asked)
+        // Another recording is being copied: this one waits, and the screen shows no progress that is not its own.
+        copy = RecordingCopy("kayit-9.mp4", 3 * gigabyte)
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.action_save_copy)).performScrollTo().assertIsNotEnabled()
+        assertEquals(false, shown(text(R.string.copy_running, 0)))
+        copy = RecordingCopy(video.fileName, 3 * gigabyte)
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.copy_running, 0)).performScrollTo().assertIsDisplayed()
+
+        // The gallery's own videos are open to every app, and a video within the limit has nothing to be shortened for.
+        listOf(shownVideo.copy(source = VideoSource.GALLERY), video).forEach {
+            shownVideo = it
+            compose.waitForIdle()
+            assertEquals(false, shown(text(R.string.action_save_copy)))
+        }
     }
 
     @Test fun theProfileSaysWhoSeesTheVideoHowLongTheServerKeepsItAndHowItIsDeleted() {
@@ -1380,6 +1916,12 @@ class ScreenStatesTest {
         assertTrue(hint, hint.contains("Takım arkadaşların da bu adı görür."))
     }
 
+    /** A copy of a recording is the one way a video leaves the phone for another place than the server. */
+    @Test fun thePrivacyCardSaysWhereACopyOfARecordingGoes() {
+        show { ProfileScreen(AppUiState(), "0.10.0", {}, {}, {}, { true }) }
+        compose.onNodeWithText(text(R.string.privacy_copy)).performScrollTo().assertIsDisplayed()
+    }
+
     /** The lists show the server's refusal, not the analysis state the phone remembered before it. */
     @Test fun aMatchTheServerDoesNotShowSaysSoOnItsCardAndCountsAsNoReport() {
         val reported = match.copy(analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 3), noAccess = true)
@@ -1690,7 +2232,7 @@ class ScreenStatesTest {
             when (which) {
                 0 -> RalliesScreen(match, analysis, {}, {}, {}, {}, {}, {})
                 1 -> RallyEditorWaiting("Ralli", analysis, {}, {})
-                else -> ReviewScreen(match, analysis, emptyList(), {}, {}, {}, {}, {}, {}) { ClipPlaceholder() }
+                else -> ReviewScreen(match, analysis, false, emptyList(), {}, {}, {}, {}, {}, {}) { ClipPlaceholder() }
             }
         }
         for (screen in 0..2) {

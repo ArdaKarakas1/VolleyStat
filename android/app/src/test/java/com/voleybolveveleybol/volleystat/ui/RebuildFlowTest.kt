@@ -1,5 +1,6 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import com.voleybolveveleybol.volleystat.data.StandInStorage
 import android.Manifest
 import android.app.Activity
 import android.app.Application
@@ -19,9 +20,6 @@ import android.os.Parcel
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.camera.camera2.Camera2Config
-import androidx.camera.core.CameraXConfig
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -93,7 +91,6 @@ import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import org.robolectric.shadows.util.DataSource
 import java.io.File
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** The app as MainActivity shows it, with a stand-in video: the range editor needs a picture before it lets the user mark. */
@@ -158,6 +155,7 @@ class RebuildFlowTest {
 
     private val context get() = ApplicationProvider.getApplicationContext<Application>()
     private val standIn = AccountStandIn()
+    private val camera = StandInCamera(ApplicationProvider.getApplicationContext())
     private var scenario: ActivityScenario<EditorActivity>? = null
     private lateinit var viewModel: AppViewModel
 
@@ -173,6 +171,7 @@ class RebuildFlowTest {
         EditorActivity.stoppedState = null
         scenario?.close()
         standIn.close()
+        camera.close()
     }
 
     private fun text(id: Int, vararg arguments: Any) = context.getString(id, *arguments)
@@ -469,14 +468,8 @@ class RebuildFlowTest {
     private var cameraStarts = CountDownLatch(1)
 
     private fun slowCamera() {
-        val starts = CountDownLatch(1).also { cameraStarts = it }
-        shadowOf(context).grantPermissions(Manifest.permission.CAMERA)
-        ProcessCameraProvider.shutdown().get(5, TimeUnit.SECONDS)
-        val pool = Executors.newSingleThreadExecutor()
-        ProcessCameraProvider.configureInstance(
-            CameraXConfig.Builder.fromConfig(Camera2Config.defaultConfig())
-                .setCameraExecutor { task -> pool.execute { starts.await(15, TimeUnit.SECONDS); task.run() } }.build()
-        )
+        cameraStarts = CountDownLatch(1)
+        camera.slow(cameraStarts)
     }
 
     /** The start of the camera ends in a moment. Leaving 06 waits for it. */
@@ -661,6 +654,81 @@ class RebuildFlowTest {
         assertEquals("the video the user chose stays", chosen, viewModel.state.value.draft.video)
         assertNull("the user chose no unreadable video", viewModel.state.value.sourceProblem)
         assertEquals("Profil lists the file", listOf(file.path), viewModel.state.value.recordings.map { it.path })
+    }
+
+    private fun tab(id: Int) {
+        compose.onNode(hasText(text(id)) and hasClickAction()).performClick()
+        compose.waitForIdle()
+    }
+
+    /** A recording no match uses: from Profil into a setup, and back to a free recording when Home deletes the setup. */
+    @Test fun aRecordingInProfilStartsAMatchAndHomeDeletesTheSetupWithoutIt() {
+        val file = leftRecording().apply { playable() }
+        launch(StoredState())
+        tab(R.string.nav_profile)
+        waitFor(R.string.action_use_recording)
+        button(R.string.action_use_recording).performScrollTo().performClick()
+        waitFor(R.string.action_continue)
+        until("the read") { viewModel.state.value.draft.video?.location == file.path }
+        assertFalse("the match still needs its teams, so nothing jumps ahead", shown(R.string.check_title))
+
+        // Left at its first step, the setup keeps the recording, and Profil says who holds it.
+        compose.onNodeWithContentDescription(text(R.string.action_back)).performClick()
+        compose.waitForIdle()
+        assertTrue(shown(R.string.recording_in_setup))
+        tab(R.string.nav_home)
+        button(R.string.action_discard_draft).performScrollTo().performClick()
+        button(R.string.action_delete, inDialog = true).performClick()
+        until("the end of the setup") { !shown(R.string.home_draft_title) }
+        assertTrue(file.exists())
+        tab(R.string.nav_profile)
+        waitFor(R.string.action_use_recording)
+        assertFalse(shown(R.string.recording_in_setup))
+    }
+
+    @Test fun theSystemsSaveDialogNamesThePlaceOfTheCopyAndADismissedOneCopiesNothing() {
+        val file = leftRecording().apply { playable() }
+        val storage = StandInStorage.open(File(context.cacheDir, "Download"))
+        launch(StoredState())
+        tab(R.string.nav_profile)
+        /** What the app asked the system for, answered with [place]. */
+        fun ask(place: Uri?) {
+            waitFor(R.string.action_save_copy)
+            button(R.string.action_save_copy).performScrollTo().performClick()
+            scenario!!.onActivity { activity ->
+                val asked = shadowOf(activity).nextStartedActivityForResult.intent
+                assertEquals(Intent.ACTION_CREATE_DOCUMENT, asked.action)
+                assertEquals("video/mp4", asked.type)
+                assertEquals(file.name, asked.getStringExtra(Intent.EXTRA_TITLE))
+                shadowOf(activity).receiveResult(asked, if (place == null) Activity.RESULT_CANCELED else Activity.RESULT_OK, place?.let { Intent().setData(it) })
+            }
+            compose.waitForIdle()
+        }
+        ask(null)
+        assertNull(viewModel.state.value.recordingCopy)
+        ask(storage.named("mac.mp4"))
+        waitFor(R.string.copy_done)
+        assertTrue(file.readBytes().contentEquals(File(storage.folder, "mac.mp4").readBytes()))
+        // The outcome waits for a person who looked at another screen meanwhile.
+        tab(R.string.nav_home)
+        tab(R.string.nav_profile)
+        assertTrue(shown(R.string.copy_done))
+    }
+
+    /** The save dialog is another app. The system can take this one's screen down behind it, and the answer reaches the new one. */
+    @Test fun aSaveDialogThatOutlivesTheScreenStillGetsItsCopy() {
+        val file = leftRecording().apply { playable() }
+        val storage = StandInStorage.open(File(context.cacheDir, "Download-rebuilt"))
+        launch(StoredState())
+        tab(R.string.nav_profile)
+        waitFor(R.string.action_save_copy)
+        button(R.string.action_save_copy).performScrollTo().performClick()
+        var request = 0
+        scenario!!.onActivity { request = shadowOf(it).nextStartedActivityForResult.requestCode }
+        rebuild()
+        scenario!!.onActivity { it.activityResultRegistry.dispatchResult(request, Activity.RESULT_OK, Intent().setData(storage.named("mac.mp4"))) }
+        waitFor(R.string.copy_done)
+        assertTrue(file.readBytes().contentEquals(File(storage.folder, "mac.mp4").readBytes()))
     }
 
     /** The app's reads wait until the latch opens: all workers they run on are busy. */

@@ -1,5 +1,15 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import com.voleybolveveleybol.volleystat.ui.screens.HomeScreen
+import com.voleybolveveleybol.volleystat.ui.screens.ProfileScreen
+import com.voleybolveveleybol.volleystat.RecordingFile
+import com.voleybolveveleybol.volleystat.RecordingCopy
+import com.voleybolveveleybol.volleystat.AppUiState
+import com.voleybolveveleybol.volleystat.ui.screens.ScoreCheckDialog
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -61,6 +71,8 @@ import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.Player
+import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.voleybolveveleybol.volleystat.model.PlayerLine
 import com.voleybolveveleybol.volleystat.model.Rally
 import com.voleybolveveleybol.volleystat.model.RecordingRoom
@@ -135,7 +147,7 @@ class SmallScreenTest {
      * [content] on [phone]. A [keyboard] of 250 dp is one the test reports to the screen; no real one opens here. With a [bar] the system
      * takes its part of the screen, and without one the content has all of it.
      */
-    private fun on(phone: Phone, keyboard: Boolean = false, bar: Bar? = null, content: @Composable () -> Unit, check: () -> Unit) {
+    private fun on(phone: Phone, keyboard: Boolean = false, bar: Bar? = null, dark: Boolean = false, content: @Composable () -> Unit, check: () -> Unit) {
         val side = if (phone.width > phone.height) "land" else "port"
         RuntimeEnvironment.setQualifiers("+w${phone.width}dp-h${phone.height}dp-$side-xhdpi")
         RuntimeEnvironment.setFontScale(phone.scale)
@@ -143,7 +155,7 @@ class SmallScreenTest {
             scenario.onActivity { activity ->
                 activity.setContent {
                     val insets = if (keyboard) keyboardInsets() else bar?.let(::systemBars)
-                    VolleyStatTheme(dark = false) {
+                    VolleyStatTheme(dark = dark) {
                         if (insets != null) DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) { content() } else content()
                     }
                 }
@@ -206,6 +218,16 @@ class SmallScreenTest {
         lines.forEach { line ->
             val wide = layout.getLineRight(line) - layout.getLineLeft(line)
             assertTrue("$what is ${wide / density} dp wide in ${layout.size.width / density}", wide <= layout.size.width + 1)
+        }
+    }
+
+    /** Whole, and no line ends inside a word. */
+    private fun assertReadable(what: String, node: SemanticsNodeInteraction) {
+        assertWhole(what, node)
+        val layout = layoutOf(node)
+        val text = layout.layoutInput.text.text
+        (0 until layout.lineCount - 1).map(layout::getLineEnd).forEach { end ->
+            assertTrue("$what breaks inside a word: '${text.substring(0, end)}'", text[end - 1].isWhitespace() || text[end].isWhitespace())
         }
     }
 
@@ -556,8 +578,159 @@ class SmallScreenTest {
         val away = "Karşıyaka Gençlik B"
         val card = ReviewCard("c1", "r1", 1, ReviewCard.RALLY_WINNER, "SCORE", 2_000, 9_000, null, listOf(ReviewCard.HOME, ReviewCard.AWAY, ReviewCard.NOT_A_RALLY, ReviewCard.UNSURE), "OPEN", null, 1)
         listOf(smallest, large, largest, narrowLargest, usual.copy(scale = 2f)).forEach { phone ->
-            on(phone, content = { ReviewScreen(match(home, away), AnalysisUi("m1", JobLoad.READY, job, ReviewDeck(listOf(card), 0, 1)), emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }) {
+            on(phone, content = { ReviewScreen(match(home, away), AnalysisUi("m1", JobLoad.READY, job, ReviewDeck(listOf(card), 0, 1)), false, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() } }) {
                 listOf(home, away, text(R.string.review_not_a_rally), text(R.string.review_unsure)).forEach { assertWhole("'$it' on $phone", word(it)) }
+            }
+        }
+    }
+
+    // ----- 08: who scored -----
+
+    private val jerseys = listOf(4 to "Ece", 7 to "Deniz", 9 to "Zeynep Naz", 12 to "", 18 to "Ayşe Karamanoğlu").map { (jersey, name) -> Player("p$jersey", name, jersey) }
+
+    private fun whoScored(roster: List<Player>, job: AnalysisJob = this.job, onAnswer: (String) -> Unit = {}): @Composable () -> Unit = {
+        fun card(type: String, answer: String?) = ReviewCard(type, "r1", 1, type, if (type == ReviewCard.RALLY_WINNER) "SCORE" else "DETAIL", 2_000, 9_000, null, listOf(ReviewCard.UNKNOWN_PLAYER), if (answer == null) "OPEN" else "ANSWERED", answer, 1)
+        val deck = ReviewDeck(listOf(card(ReviewCard.RALLY_WINNER, ReviewCard.HOME), card(ReviewCard.SCORER, null)), 1, 2)
+        ReviewScreen(match(), AnalysisUi("m1", JobLoad.READY, job, deck, cursor = 1), true, roster, onAnswer, {}, {}, {}, {}) { ClipPlaceholder() }
+    }
+
+    @Test fun theClipStaysInSightWhileAPersonLooksForThePlayer() {
+        listOf(smallest, large, largest, usual, Phone(640, 360, 1f)).forEach { phone ->
+            on(phone, content = whoScored(jerseys)) {
+                val clip = compose.onNodeWithContentDescription(text(R.string.review_clip_description))
+                jerseys.map { if (it.name.isBlank()) text(R.string.review_jersey, it.jersey!!) else text(R.string.review_jersey_named, it.jersey!!, it.name) }.forEach { player ->
+                    reach("'$player' on $phone", button(player))
+                    assertWhole("'$player' on $phone", word(player))
+                }
+                reach("the way out on $phone", button(text(R.string.review_unknown_player)))
+                clip.assertIsDisplayed()
+            }
+        }
+    }
+
+    /** A job of a real match. The demo's banner takes the first lines of the screen, and a captain at work never sees it. */
+    private val real = job.copy(mock = false)
+
+    @Test fun aPhoneOnItsSideShowsTheQuestionWithAnAnswerWithoutScrolling() {
+        // Large text on the lowest screen leaves the form about a hundred and fifty points of height, and the question takes half of
+        // them. There the first answer shows with its first line, so the person sees that there is one and can tap it.
+        listOf(Phone(740, 360, 1f), Phone(568, 320, 1f), Phone(568, 320, 1.5f)).forEach { phone ->
+            on(phone, bar = Bar.SIDE, content = whoScored(jerseys, real)) {
+                fun whole(what: String, node: SemanticsNode) = assertTrue("$what shows ${node.boundsInRoot.height / density} of ${node.size.height / density} on $phone", node.boundsInRoot.height >= node.size.height - 1)
+                whole("the question", word(text(R.string.review_question_scorer)).fetchSemanticsNode())
+                val answers = listOf(R.string.review_type_jersey, R.string.review_unknown_player).map { button(text(it)).fetchSemanticsNode() }
+                val part = if (phone.scale == 1f) 1f else 0.5f
+                assertTrue("an answer shows on $phone", answers.any { it.size.height > 0 && it.boundsInRoot.height >= it.size.height * part - 1 })
+                // The number of the rally and the way to its limits are there as well, below the answers.
+                val fix = reach("the way to the rally's limits on $phone", button(text(R.string.review_fix_rally)))
+                assertTrue(fix.positionInRoot.y > button(text(R.string.review_unknown_player)).fetchSemanticsNode().positionInRoot.y)
+            }
+        }
+    }
+
+    // ----- 08: the end -----
+
+    private fun endCard(rally: Int, type: String, answer: String?) = ReviewCard("$type$rally", "r$rally", rally, type, if (type == ReviewCard.RALLY_WINNER) "SCORE" else "DETAIL", 2_000, 9_000, null, emptyList(), if (answer == null) "OPEN" else "ANSWERED", answer, 1)
+    private fun end(vararg cards: ReviewCard): @Composable () -> Unit = {
+        val deck = ReviewDeck(cards.toList(), cards.count { !it.open }, cards.size)
+        ReviewScreen(match(), AnalysisUi("m1", JobLoad.READY, real, deck, cursor = cards.size), true, emptyList(), {}, {}, {}, {}, {}) { ClipPlaceholder() }
+    }
+
+    private val theEnd = end(
+        endCard(1, ReviewCard.RALLY_WINNER, ReviewCard.HOME), endCard(1, ReviewCard.TERMINAL_ACTION, ReviewCard.UNSURE),
+        endCard(2, ReviewCard.RALLY_WINNER, ReviewCard.AWAY), endCard(2, ReviewCard.TERMINAL_ACTION, "ATTACK"), endCard(2, ReviewCard.SCORER, ReviewCard.UNKNOWN_PLAYER),
+        endCard(3, ReviewCard.RALLY_WINNER, ReviewCard.UNSURE), endCard(4, ReviewCard.RALLY_WINNER, null),
+    )
+    /** Every rally has its winner, and one point has no player. The report sends the person here for that one. */
+    private val theDecidedEnd = end(
+        endCard(1, ReviewCard.RALLY_WINNER, ReviewCard.HOME), endCard(1, ReviewCard.TERMINAL_ACTION, "OPPONENT_ERROR"),
+        endCard(2, ReviewCard.RALLY_WINNER, ReviewCard.AWAY), endCard(2, ReviewCard.TERMINAL_ACTION, "ATTACK"), endCard(2, ReviewCard.SCORER, ReviewCard.UNKNOWN_PLAYER),
+    )
+
+    @Test fun theEndOfTheReviewOnAPhoneOnItsSideShowsWhatIsUndecidedAboveItsButtons() {
+        val ways = listOf(text(R.string.action_go_to_rally, 3), text(R.string.review_go_open), text(R.string.action_open_report))
+        listOf(Phone(740, 360, 1f), Phone(568, 320, 1f)).forEach { phone ->
+            on(phone, bar = Bar.SIDE, content = theEnd) {
+                compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).assertIsDisplayed()
+                // Side by side, so the three ways out take the height of one.
+                val tops = ways.map { button(it).fetchSemanticsNode() }.onEach { assertTrue("$it", it.boundsInRoot.height >= it.size.height - 1) }.map { it.positionInRoot.y }
+                assertEquals("on $phone", 1, tops.toSet().size)
+                listOf(R.string.review_end_unsure_types, R.string.review_end_unknown_players).forEach { reach("'${text(it, 1)}' on $phone", compose.onNodeWithText(text(it, 1))) }
+            }
+        }
+        on(Phone(740, 360, 1f), bar = Bar.SIDE, content = theEnd) {
+            val row = compose.onNodeWithText(text(R.string.review_end_open_winners, 1)).fetchSemanticsNode()
+            assertTrue("the first row is whole", row.boundsInRoot.height >= row.size.height - 1)
+        }
+        // Upright the ways out stand one above the other, as on every other screen.
+        on(usual, content = theEnd) { assertEquals(3, ways.map { button(it).fetchSemanticsNode().positionInRoot.y }.toSet().size) }
+    }
+
+    @Test fun aDecidedReviewOnAPhoneOnItsSideStillShowsWhatIsUnknown() {
+        val row = text(R.string.review_end_unknown_players, 1)
+        listOf(Phone(740, 360, 1f), Phone(800, 360, 1f), Phone(640, 360, 1f), Phone(568, 320, 1f)).forEach { phone ->
+            on(phone, bar = Bar.SIDE, content = theDecidedEnd) {
+                listOf(text(R.string.review_empty_title), text(R.string.review_empty_body), row).forEach { words ->
+                    val node = word(words).fetchSemanticsNode()
+                    assertTrue("'$words' shows ${node.boundsInRoot.height / density} of ${node.size.height / density} dp on $phone", node.size.height > 0 && node.boundsInRoot.height >= node.size.height - 1)
+                }
+                reach("the way to the rally on $phone", button(text(R.string.action_go_to_rally, 2)))
+            }
+        }
+    }
+
+    @Test fun theEndOfTheReviewInPictures() {
+        listOf(
+            Triple(Phone(740, 360, 1f), false, "08_dogrulama_sonu_yatay"), Triple(Phone(740, 360, 1f), true, "08_dogrulama_sonu_yatay_koyu"),
+            Triple(Phone(568, 320, 1f), false, "kucuk_08_dogrulama_sonu_yatay"), Triple(usual, false, "08_dogrulama_sonu_belirsizler"), Triple(smallest, true, "kucuk_08_dogrulama_sonu_belirsizler_koyu"),
+        ).forEach { (phone, dark, name) ->
+            on(phone, bar = if (phone.width > phone.height) Bar.SIDE else Bar.BELOW, dark = dark, content = theEnd) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }
+        }
+        listOf(
+            Triple(Phone(740, 360, 1f), false, "08_dogrulama_sonu_oyuncusuz_yatay"), Triple(Phone(740, 360, 1f), true, "08_dogrulama_sonu_oyuncusuz_yatay_koyu"),
+            Triple(Phone(568, 320, 1f), false, "kucuk_08_dogrulama_sonu_oyuncusuz_yatay"), Triple(usual, false, "08_dogrulama_sonu_oyuncusuz"),
+        ).forEach { (phone, dark, name) ->
+            on(phone, bar = if (phone.width > phone.height) Bar.SIDE else Bar.BELOW, dark = dark, content = theDecidedEnd) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }
+        }
+        listOf(Phone(568, 320, 1.5f) to "kucuk_08_dogrulama_oyuncu_buyuk_yazi_yatay", Phone(740, 360, 1f) to "08_dogrulama_oyuncu_yatay").forEach { (phone, name) ->
+            on(phone, bar = Bar.SIDE, content = whoScored(jerseys, real)) { captureScreenRoboImage("build/outputs/roborazzi/$name.png") }
+        }
+    }
+
+    @Test fun aNumberIsTypedAboveTheKeyboardWithTheClipInSight() {
+        listOf(smallest, large, largest, usual).forEach { phone ->
+            var saved: String? = null
+            var keyboard by mutableStateOf(false)
+            val screen = whoScored(emptyList()) { saved = it }
+            on(phone, content = { DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(if (keyboard) keyboardInsets() else WindowInsetsCompat.CONSUMED)) { screen() } }) {
+                // The keyboard comes up after the field, and takes the room the field stands in.
+                button(text(R.string.review_type_jersey)).performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitForIdle()
+                keyboard = true
+                compose.waitForIdle()
+                val field = compose.onNode(hasSetTextAction())
+                // Nobody scrolls here: the field comes into sight by itself when it opens.
+                field.fetchSemanticsNode().let { assertTrue("the field shows ${it.boundsInRoot.height / density} dp of ${it.size.height / density} on $phone", it.boundsInRoot.height >= it.size.height - 1) }
+                assertTrue("the field ends above the keyboard on $phone", field.fetchSemanticsNode().boundsInRoot.bottom <= px(phone.height - 250) + 1)
+                field.performTextInput("23")
+                compose.onNodeWithContentDescription(text(R.string.review_clip_description)).assertIsDisplayed()
+                reach("the save button on $phone", button(text(R.string.action_save)))
+                compose.onNodeWithText(text(R.string.action_save)).performClick()
+                assertEquals("JERSEY:23", saved)
+            }
+        }
+    }
+
+    /** The open field in pictures, with a number the roster knows and with one it does not. ScreenshotTest has no keyboard and no taps. */
+    @Test fun theFieldForANumberInPictures() {
+        listOf(Triple(usual, false, "7") to "08_dogrulama_oyuncu_numara_yaziliyor", Triple(usual, true, "7") to "08_dogrulama_oyuncu_numara_yaziliyor_koyu", Triple(smallest, false, "31") to "kucuk_08_dogrulama_oyuncu_numara_yaziliyor", Triple(smallest, true, "31") to "kucuk_08_dogrulama_oyuncu_numara_yaziliyor_koyu").forEach { (state, name) ->
+            val (phone, dark, typed) = state
+            on(phone, keyboard = true, dark = dark, content = whoScored(jerseys)) {
+                button(text(R.string.review_type_jersey)).performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitForIdle()
+                compose.onNode(hasSetTextAction()).performTextInput(typed)
+                compose.waitForIdle()
+                captureScreenRoboImage("build/outputs/roborazzi/$name.png")
             }
         }
     }
@@ -570,6 +743,77 @@ class SmallScreenTest {
         scoreStatus = "PARTIAL", matches = listOf(part(SetScore(1, 7, 6, false))), scoreStoppedAtRally = 14, ralliesMayBeMissing = true, home = stats, away = stats,
         players = listOf(PlayerLine(true, 7, 6, 5, 1, 0)), unattributedHome = 1, unattributedAway = 2, coverage = listOf(Coverage("RALLY_WINNER", 18, 13)), rules = MatchRules.FIVB, corrections = 0, ralliesUserCreated = 0,
     )
+
+    /** Two teams of one club, which differ in their last letter, and the parts of the app that put numbers under their names. */
+    private val clubA = "Karşıyaka Gençlik A"
+    private val clubB = "Karşıyaka Gençlik B"
+    private val namePhones = listOf(smallest, large, largest, narrowLargest, usual, usual.copy(scale = 1.5f))
+
+    private fun assertBothNamesReadable(phone: Phone, times: Int) = listOf(clubA, clubB).forEach { name ->
+        val nodes = compose.onAllNodes(hasText(name), useUnmergedTree = true)
+        assertEquals("'$name' on $phone", times, nodes.fetchSemanticsNodes().size)
+        (0 until times).forEach { assertReadable("'$name' ($it) on $phone", nodes[it]) }
+    }
+
+    @Test fun theReportShowsBothNamesWholeAboveTheScoreAndAboveTheStatistics() {
+        namePhones.forEach { phone ->
+            on(phone, content = { ReportScreen(match(clubA, clubB), ReportLoad.READY, report, {}, {}, {}, {}, {}) }) {
+                assertBothNamesReadable(phone, times = 2)
+                val (left, right) = listOf(clubA, clubB).map { name -> compose.onAllNodes(hasText(name), useUnmergedTree = true).fetchSemanticsNodes().map { it.positionInRoot } }
+                left.zip(right).forEach { (home, away) -> assertTrue("home is on the left or on top on $phone", home.y < away.y || (home.y == away.y && home.x < away.x)) }
+            }
+        }
+    }
+
+    @Test fun theQuestionThatConfirmsTheScoresShowsBothNamesWhole() {
+        val sets = listOf(part(SetScore(1, 25, 21, true), SetScore(2, 3, 1, false)))
+        namePhones.forEach { phone ->
+            on(phone, content = { ScoreCheckDialog(match(clubA, clubB), sets, MatchRules.FIVB, {}, {}, {}) }) {
+                assertBothNamesReadable(phone, times = 1)
+                listOf(text(R.string.score_check_set, 1), text(R.string.score_check_set_open, 2)).forEach { assertReadable("'$it' on $phone", word(it)) }
+                reach("the open set on $phone", word(text(R.string.score_check_set_open, 2)))
+            }
+        }
+    }
+
+    @Test fun theChoiceOfTheTeamShowsBothNamesWhole() {
+        namePhones.forEach { phone ->
+            on(phone, content = { PlayersScreen(match(clubA, clubB), report, emptyList(), emptyList()) {} }) { assertBothNamesReadable(phone, times = 1) }
+        }
+        // One long word finds no room in half the width of a small phone: the two choices stand one below the other there.
+        val names = listOf("Büyükçekmecespor A", "Büyükçekmecespor B")
+        namePhones.forEach { phone ->
+            on(phone, content = { PlayersScreen(match(names[0], names[1]), report, emptyList(), emptyList()) {} }) { names.forEach { assertReadable("'$it' on $phone", word(it)) } }
+        }
+    }
+
+    @Test fun theActionsOfARecordingCanBeReadWithTheLargestText() {
+        val free = RecordingFile("kayit-1796000000000.mp4", "/files/recordings/kayit-1.mp4", 3_110_000_000, 1_796_000_000_000)
+        val state = AppUiState(recordings = listOf(free), recordingLengths = mapOf(free.path to 5_400_000L))
+        listOf(smallest, large, largest).forEach { phone ->
+            var copy by mutableStateOf<RecordingCopy?>(null)
+            on(phone, content = { ProfileScreen(state.copy(recordingCopy = copy), "0.10.2", {}, {}, {}, { true }) }) {
+                listOf(R.string.action_use_recording, R.string.action_save_copy).forEach { action ->
+                    reach("the button on $phone", button(text(action)))
+                    assertReadable("${text(action)} on $phone", word(text(action)))
+                }
+                copy = RecordingCopy(free.name, free.sizeBytes, free.sizeBytes / 2)
+                compose.waitForIdle()
+                assertReadable("the progress on $phone", word(text(R.string.copy_running, 50)))
+                reach("the stop on $phone", button(text(R.string.action_stop_copy)))
+            }
+        }
+    }
+
+    @Test fun theCardOfAnUnfinishedSetupKeepsBothActionsWhole() {
+        listOf(smallest, large, largest).forEach { phone ->
+            on(phone, content = { HomeScreen(AppUiState(draft = Draft(homeTeam = "Kuzey Gençlik", awayTeam = "Güney Voleybol")), {}, {}, {}, {}, {}) }) {
+                reach("the deletion on $phone", button(text(R.string.action_discard_draft)))
+                assertReadable("the way back on $phone", word(text(R.string.home_draft_action)))
+                assertReadable("the deletion on $phone", word(text(R.string.action_discard_draft)))
+            }
+        }
+    }
 
     @Test fun theReportSaysThatTheScoreIsPartialWithLargeText() {
         listOf(large, largest, narrowLargest).forEach { phone ->

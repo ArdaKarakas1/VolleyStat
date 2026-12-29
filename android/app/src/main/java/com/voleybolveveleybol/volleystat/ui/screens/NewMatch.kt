@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.voleybolveveleybol.volleystat.R
+import com.voleybolveveleybol.volleystat.RecordingCopy
 import com.voleybolveveleybol.volleystat.SourceProblem
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.LocalVideo
@@ -85,6 +87,7 @@ import com.voleybolveveleybol.volleystat.model.MAX_VIDEO_BYTES
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.model.teamNamesValid
 import com.voleybolveveleybol.volleystat.model.uploadFormat
 import com.voleybolveveleybol.volleystat.ui.components.ChoiceCard
@@ -113,6 +116,9 @@ import java.time.ZoneOffset
 /** The part of the screen's height that the notices above a form's buttons take at most. */
 private const val NOTICES_SHARE = 0.4f
 
+/** The part of the body's height that [FlowScaffold]'s pinned part takes at most. */
+private const val PINNED_SHARE = 0.55f
+
 /** At most [share] of the height the parent offers. */
 private fun Modifier.atMostOfHeight(share: Float) = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints.copy(maxHeight = (constraints.maxHeight * share).toInt()))
@@ -135,6 +141,12 @@ fun FlowScaffold(
      */
     notices: (@Composable ColumnScope.() -> Unit)? = null,
     actions: (@Composable ColumnScope.() -> Unit)? = null,
+    /**
+     * What the form is about, a clip for example. It stays in sight while the form scrolls: above the form, at most
+     * [PINNED_SHARE] of the body so that a keyboard leaves the form its room, or beside it on a screen that is wider than
+     * high. Null on a screen that has no such part.
+     */
+    pinned: (@Composable ColumnScope.() -> Unit)? = null,
     /** Where the form stands. A screen that has news at its top passes its own and moves there. */
     formScroll: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
@@ -182,11 +194,28 @@ fun FlowScaffold(
             }
         },
     ) { insets ->
-        Column(
-            Modifier.fillMaxSize().padding(insets).verticalScroll(formScroll).padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(Dimens.gapLarge),
-            content = content,
-        )
+        val form: @Composable (Modifier) -> Unit = { modifier ->
+            Column(
+                modifier.verticalScroll(formScroll).padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(Dimens.gapLarge),
+                content = content,
+            )
+        }
+        val body = Modifier.fillMaxSize().padding(insets)
+        when {
+            pinned == null -> form(body)
+            LocalConfiguration.current.run { screenWidthDp > screenHeightDp } -> Row(body) {
+                Column(Modifier.weight(1f).padding(start = Dimens.screenPadding, top = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = pinned)
+                form(Modifier.weight(1f).fillMaxHeight())
+            }
+            else -> Column(body) {
+                Column(
+                    Modifier.fillMaxWidth().atMostOfHeight(PINNED_SHARE).padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp), content = pinned,
+                )
+                form(Modifier.fillMaxWidth().weight(1f))
+            }
+        }
     }
 }
 
@@ -531,7 +560,7 @@ private fun ValueOrUnreadable(value: String?) {
     }
 }
 
-private fun earlyEndText(end: EarlyEnd): Int = when (end) {
+internal fun earlyEndText(end: EarlyEnd): Int = when (end) {
     EarlyEnd.SPACE -> R.string.check_early_space
     EarlyEnd.SIZE_LIMIT -> R.string.check_early_size
     EarlyEnd.UNKNOWN -> R.string.check_early_unknown
@@ -550,6 +579,11 @@ fun VideoCheckScreen(
     /** The rule the match will be created with. */
     rules: MatchRules = MatchRules.FIVB,
     onOpenRules: () -> Unit = {},
+    /** Opens the system's save dialog for a recording of the app; false when the phone has none. */
+    onSaveCopy: () -> Boolean = { true },
+    /** The copy that runs in the app or ran last, of this recording or of another one. */
+    copy: RecordingCopy? = null,
+    onStopCopy: () -> Unit = {},
 ) {
     val format = uploadFormat(video.mimeType, video.fileName)
     val tooLarge = video.sizeBytes > MAX_VIDEO_BYTES
@@ -571,6 +605,14 @@ fun VideoCheckScreen(
         Text(video.fileName, style = MaterialTheme.typography.titleSmall)
 
         if (tooLarge) Notice(stringResource(R.string.check_block_size), Tone.NEGATIVE)
+        // No other app sees the app's own recording. A copy is the way to a shorter one.
+        if (tooLarge && video.source == VideoSource.CAMERA && video.durationMs != null) {
+            var noSaveDialog by rememberSaveable { mutableStateOf(false) }
+            Text(stringResource(R.string.check_block_copy), style = MaterialTheme.typography.bodyMedium)
+            SecondaryButton(stringResource(R.string.action_save_copy), { noSaveDialog = !onSaveCopy() }, enabled = copy?.running != true)
+            if (noSaveDialog) Notice(stringResource(R.string.copy_no_dialog), Tone.CAUTION)
+            copy?.takeIf { it.name == video.fileName }?.let { CopyState(it, onStopCopy) }
+        }
         if (format == null) Notice(stringResource(R.string.check_block_type), Tone.NEGATIVE)
         if (portrait) Notice(stringResource(R.string.check_warn_portrait), Tone.CAUTION)
         if (lowResolution) Notice(stringResource(R.string.check_warn_resolution), Tone.CAUTION)

@@ -27,6 +27,19 @@ class VideoInspector(private val context: Context, private val thumbnails: () ->
         )
     }
 
+    /** The length of a recording. Null for a file no player reads, as a recorder that was cut off can leave one. */
+    fun lengthOf(file: File): Long? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.takeIf { it > 0 }
+        } catch (error: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     fun describePicked(uri: Uri): LocalVideo? {
         val resolver = context.contentResolver
         var name: String? = null

@@ -15,6 +15,8 @@ import android.media.MediaRecorder
 import android.os.Looper
 import android.util.Range
 import android.util.Size
+import androidx.camera.camera2.Camera2Config
+import androidx.camera.core.CameraXConfig
 import androidx.camera.lifecycle.ProcessCameraProvider
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Implementation
@@ -26,6 +28,8 @@ import org.robolectric.shadows.ShadowMediaCodecList
 import org.robolectric.shadows.StreamConfigurationMapBuilder
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** The recording sizes a phone's maker names for its camera. Robolectric answers only the calls older than Android 12. */
@@ -74,6 +78,11 @@ class StandInCamera(private val context: Application) {
         cameras.addCamera(BACK, facts(CameraMetadata.LENS_FACING_BACK, zoom))
         if (front) cameras.addCamera(FRONT, facts(CameraMetadata.LENS_FACING_FRONT, zoom))
         ShadowMediaCodecList.addCodec(encoder())
+        return started()
+    }
+
+    /** CameraX after its start: the start that runs already, or a new one. */
+    private fun started(): ProcessCameraProvider {
         val provider = ProcessCameraProvider.getInstance(context)
         val end = System.currentTimeMillis() + 10_000
         while (!provider.isDone) {
@@ -83,8 +92,32 @@ class StandInCamera(private val context: Application) {
         return provider.get()
     }
 
-    /** Takes the camera away and ends CameraX, which all tests of this process share. */
+    private var slowStart: CountDownLatch? = null
+
+    /** No camera, and a CameraX that starts only when [starts] opens: until then the screen can not say that this machine has none. */
+    fun slow(starts: CountDownLatch) {
+        close()
+        slowStart = starts
+        shadowOf(context).grantPermissions(Manifest.permission.CAMERA)
+        val pool = Executors.newSingleThreadExecutor()
+        ProcessCameraProvider.configureInstance(
+            CameraXConfig.Builder.fromConfig(Camera2Config.defaultConfig())
+                .setCameraExecutor { task -> pool.execute { starts.await(15, TimeUnit.SECONDS); task.run() } }.build()
+        )
+    }
+
+    /**
+     * Takes the camera away and ends CameraX, which all tests of this process share. `shutdown()` ends only a CameraX that has
+     * started. One that still starts it forgets, and that one goes on after its test: Robolectric drops the next try from the
+     * queue between two tests, the garbage collector fails the start nobody can end any more, and CameraX answers a failed start
+     * by closing the camera that the running test has by then. So a start ends here first.
+     */
     fun close() {
+        slowStart?.let { starts ->
+            slowStart = null
+            starts.countDown()
+            started()
+        }
         ProcessCameraProvider.shutdown().get(5, TimeUnit.SECONDS)
         listOf(BACK, FRONT).forEach { runCatching { cameras.removeCamera(it) } }
         NamedProfiles.sizes.clear()

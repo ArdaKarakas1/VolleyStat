@@ -22,6 +22,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,11 +46,16 @@ import com.voleybolveveleybol.volleystat.model.EditTarget
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.MatchStatus
+import com.voleybolveveleybol.volleystat.model.PlaybackSource
 import com.voleybolveveleybol.volleystat.model.RallyList
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.gapTarget
+import com.voleybolveveleybol.volleystat.model.keepPlaying
+import com.voleybolveveleybol.volleystat.model.playbackSource
 import com.voleybolveveleybol.volleystat.model.rallyTarget
 import com.voleybolveveleybol.volleystat.model.status
+import com.voleybolveveleybol.volleystat.model.winnerOf
+import com.voleybolveveleybol.volleystat.ui.screens.Clip
 import com.voleybolveveleybol.volleystat.ui.screens.ClipPlayer
 import com.voleybolveveleybol.volleystat.ui.screens.DeleteAccountScreen
 import com.voleybolveveleybol.volleystat.ui.screens.EditorVideo
@@ -68,6 +74,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.RalliesScreen
 import com.voleybolveveleybol.volleystat.ui.screens.RallyEditorScreen
 import com.voleybolveveleybol.volleystat.ui.screens.RallyEditorWaiting
 import com.voleybolveveleybol.volleystat.ui.screens.RecordRoute
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingActions
 import com.voleybolveveleybol.volleystat.ui.screens.RegisterScreen
 import com.voleybolveveleybol.volleystat.ui.screens.ServerSection
 import com.voleybolveveleybol.volleystat.ui.screens.StartScreen
@@ -90,6 +97,7 @@ import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
 import com.voleybolveveleybol.volleystat.ui.screens.rememberEditorVideo
 import com.voleybolveveleybol.volleystat.ui.screens.MatchRulesScreen
+import java.io.File
 import java.time.LocalDate
 
 private object Routes {
@@ -133,6 +141,8 @@ private object Routes {
     const val REVIEW = "review/{id}"
     /** The review, opened on the winner question of one rally. */
     const val REVIEW_AT = "review/{id}/at/{rally}"
+    /** The review, opened on the winner question of the rally the set score stops at. */
+    const val REVIEW_STOP = "review/{id}/stop"
     const val REPORT = "report/{id}"
     const val PLAYERS = "players/{id}"
     const val RALLIES = "rallies/{id}"
@@ -151,6 +161,9 @@ private object Routes {
     fun status(id: String) = "status/$id"
     fun review(id: String) = "review/$id"
     fun reviewAt(id: String, rallyId: String) = "review/$id/at/$rallyId"
+    fun reviewStop(id: String) = "review/$id/stop"
+    /** Every route the review opens on. */
+    val REVIEWS = setOf(REVIEW, REVIEW_AT, REVIEW_STOP)
     fun report(id: String) = "report/$id"
     fun players(id: String) = "players/$id"
     fun rallies(id: String) = "rallies/$id"
@@ -189,22 +202,39 @@ private val tabs = listOf(
 )
 
 /**
- * Whether the display has to stay on. The camera records only while it is on, and the upload runs inside the app's process,
- * which the phone may stop soon after the display went dark. An upload that has waited for its connection for a long time
+ * Whether the display has to stay on. The camera records only while it is on, and the upload and the copy of a recording run
+ * inside the app's process, which the phone may stop soon after the display went dark. An upload that has waited for its connection for a long time
  * ([LONG_WAIT_MS]) lets the display go, and it takes the display back when a step goes through. [filming] is the camera screen.
  */
-internal fun screenNeeded(filming: Boolean, upload: UploadProgress?): Boolean = filming || (upload?.running == true && !upload.waitingLong)
+internal fun screenNeeded(filming: Boolean, upload: UploadProgress?, copy: RecordingCopy? = null): Boolean =
+    filming || copy?.running == true || (upload?.running == true && !upload.waitingLong)
+
+/**
+ * What a screen tells its player beside the address: the [question] the player stands next to, and [onFailed], through which the
+ * player says that it can not read the address. The screen may then have another one for it.
+ */
+class PlayerCall(val question: String, val onFailed: () -> Unit)
+
+/** What the player of one screen, or of one question, reads from. */
+private class Playing {
+    /** What it was given last. */
+    var source: PlaybackSource? = null
+    /** It failed, so there is no clip any more that a new source would interrupt. */
+    var failed by mutableStateOf(false)
+}
 
 @Composable
 fun VolleyStatApp(
     viewModel: AppViewModel = viewModel(),
     /**
-     * The video of the range editor, read with [headers] on every request. A test puts a stand-in
+     * The video of the range editor, read with [headers] on every request to the server. A test puts a stand-in
      * here, because no player runs in a test, and sees what the player would be given.
      */
-    editorVideo: @Composable (url: String, startMs: Long, headers: Map<String, String>) -> EditorVideo = { url, startMs, headers -> rememberEditorVideo(url, startMs, headers) },
-    /** The clip of a review card, read with [headers] on every request. A test puts a stand-in here, as for [editorVideo]. */
-    clipPlayer: @Composable (url: String, startMs: Long, endMs: Long, headers: Map<String, String>) -> Unit = { url, startMs, endMs, headers -> ClipPlayer(url, startMs, endMs, headers) },
+    editorVideo: @Composable PlayerCall.(url: String, startMs: Long, headers: Map<String, String>) -> EditorVideo =
+        { url, startMs, headers -> rememberEditorVideo(url, startMs, headers, onFailed) },
+    /** The clip of a review card, read with [headers] on every request to the server. A test puts a stand-in here, as for [editorVideo]. */
+    clipPlayer: @Composable PlayerCall.(url: String, startMs: Long, endMs: Long, headers: Map<String, String>) -> Unit =
+        { url, startMs, endMs, headers -> ClipPlayer(Clip(question, url, startMs, endMs), headers, onFailed) },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val analysis by viewModel.analysis.collectAsStateWithLifecycle()
@@ -215,7 +245,7 @@ fun VolleyStatApp(
     val view = LocalView.current
     // The camera screens that have a camera. Two of them overlap while one fades out and the person opens the next.
     var filming by remember { mutableIntStateOf(0) }
-    val awake = screenNeeded(filming = route == Routes.NEW_RECORD && filming > 0, state.upload)
+    val awake = screenNeeded(filming = route == Routes.NEW_RECORD && filming > 0, state.upload, state.recordingCopy)
     DisposableEffect(view, awake) {
         view.keepScreenOn = awake
         onDispose { view.keepScreenOn = false }
@@ -263,6 +293,25 @@ fun VolleyStatApp(
     fun WhenTeamDone(screen: String, then: (teamId: String) -> Unit) =
         OnMark(state.serverTeams.done?.takeIf { it.screen == screen }, viewModel::clearTeamDone) { then(it.teamId) }
 
+    // The recording the system's save dialog was opened for. The system may end the app while the dialog is on the screen.
+    var toCopy by rememberSaveable { mutableStateOf<String?>(null) }
+    val saveDialog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { place ->
+        val path = toCopy
+        toCopy = null
+        // A dismissed dialog returns null and copies nothing.
+        if (place != null && path != null) viewModel.saveCopy(path, place)
+    }
+
+    /** Kopyasını Kaydet: the person names the place and the file, so the app needs no storage permission. False when the phone has no such dialog. */
+    fun saveCopy(path: String): Boolean = try {
+        toCopy = path
+        saveDialog.launch(File(path).name)
+        true
+    } catch (_: ActivityNotFoundException) {
+        toCopy = null
+        false
+    }
+
     /** The check screen on top of the source screen. If the user has left the source screen by now, nothing opens on its own. */
     fun openCheck() { if (nav.currentDestination?.route == Routes.NEW_VIDEO) go(Routes.NEW_CHECK) }
 
@@ -297,13 +346,34 @@ fun VolleyStatApp(
         return own.copy(rallies = own.currentRallies ?: own.rallies.takeIf { own.correcting })
     }
 
+    /**
+     * Shows a player of the match's video with the address it reads from (playbackSource). [key] names what plays: another
+     * question can go on with another address. Nothing shows until the phone has looked for its own copy, which for a recording
+     * of the app takes no longer than one frame.
+     */
     @Composable
-    fun ReviewRoute(match: MatchRecord?, route: String, atRally: String?) {
+    fun <T> playback(match: MatchRecord, videoId: String, key: String, player: @Composable PlayerCall.(PlaybackSource) -> T): T? {
+        val url = remember(videoId, state.settings.serverTarget) { viewModel.api().videoContentUrl(videoId) }
+        val playing = remember(match.localId, key) { Playing() }
+        if (match.localId !in state.phoneCopies) return null
+        // The session goes with every request of the player to the server, in a header.
+        val chosen = playbackSource(state.phoneCopies[match.localId], url, viewModel.playbackHeaders())
+        val source = keepPlaying(playing.source.takeUnless { playing.failed }, chosen)
+        SideEffect { playing.source = source }
+        val call = remember(playing, source.onPhone) {
+            PlayerCall(key) { if (source.onPhone) viewModel.phoneCopyFailed(match.localId) else playing.failed = true }
+        }
+        return call.player(source)
+    }
+
+    @Composable
+    fun ReviewRoute(entry: NavBackStackEntry, match: MatchRecord?, route: String, atRally: String? = null, atScoreStop: Boolean = false) {
         val videoId = match?.check?.videoId
         if (match == null || videoId == null) {
             LaunchedEffect(Unit) { leave(route) }
             return
         }
+        LaunchedEffect(match.localId) { viewModel.findPhoneCopy(match.localId) }
         // The shared state may still hold another match. This screen only ever shows its own.
         val shown = if (analysis.matchId == match.localId) analysis else AnalysisUi(matchId = match.localId)
         LaunchedEffect(match.localId) {
@@ -316,22 +386,23 @@ fun VolleyStatApp(
         // editor or the rally list, stays on the card it shows, which a correction may have chosen.
         // After the system ended the app, the screen comes back as opened and without its cards: the
         // user may have answered the rally it was opened for long ago, so it goes to the first open card.
-        // The screen counts as opened once it has shown its cards. Until then every load, a retry after a
-        // failed one included, still asks for the card it was opened for.
+        // The screen counts as opened once a read of its own has brought its cards, or once the user went on without
+        // it. The cards of an earlier visit are no such read: they may still be in memory while the first one fails.
         var opened by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(shown.job?.id) {
             if (shown.job != null) {
-                if (opened) viewModel.loadReview(keepCursor = true) else viewModel.loadReview(atRally = atRally)
+                // The user can go on in the range editor, while this screen is not there to write it down. Then only the state knows it.
+                if (opened || shown.reviewOpenedOn == entry.id) viewModel.loadReview(keepCursor = true, screen = entry.id)
+                else viewModel.loadReview(atRally = atRally, atScoreStop = atScoreStop, screen = entry.id)
             }
         }
-        LaunchedEffect(shown.deck != null) { if (shown.deck != null) opened = true }
+        LaunchedEffect(shown.reviewOpenedOn) { if (shown.reviewOpenedOn == entry.id) opened = true }
         // The scorer belongs to the side that won the rally, as answered on that rally's winner card.
-        val winner = shown.deck?.cards?.firstOrNull { it.rallyId == shown.card?.rallyId && it.questionType == ReviewCard.RALLY_WINNER }?.answer
-        val url = remember(videoId, state.settings.serverTarget) { viewModel.api().videoContentUrl(videoId) }
+        val winner = shown.card?.let { shown.deck?.winnerOf(it) }
         ReviewScreen(
-            match, shown,
+            match, shown, state.detailQuestions,
             scorerRoster = roster(if (winner == ReviewCard.AWAY) match.awayTeamId else match.homeTeamId),
-            onAnswer = viewModel::answerReview, onMove = viewModel::moveReview, onDetail = viewModel::setReviewDetail,
+            onAnswer = viewModel::answerReview, onMove = viewModel::moveReview, onDetail = viewModel::setDetailQuestions,
             onOpenReport = {
                 // The report may already be below: going back to it shows the one report there is, and it reloads.
                 if (!nav.popBackStack(Routes.report(match.localId), inclusive = false)) {
@@ -339,9 +410,8 @@ fun VolleyStatApp(
                 }
             },
             onBack = { nav.popBackStack() },
-            // The session goes with every request of the player, in a header.
-            clip = { card -> clipPlayer(url, card.clipStartMs, card.clipEndMs, viewModel.playbackHeaders()) },
-            onRetry = { viewModel.retryReview(match.localId, atRally.takeIf { !opened }) },
+            clip = { card -> playback(match, videoId, card.id) { from -> clipPlayer(from.url, card.clipStartMs, card.clipEndMs, from.headers) } },
+            onRetry = { viewModel.retryReview(match.localId) },
             onFixRally = { card -> go(Routes.rally(match.localId, card.rallyId)) },
             // The list may already be below, when this review was opened from it. Going back to it keeps the
             // way back short: review and list would otherwise pile up, two screens for every round.
@@ -360,6 +430,7 @@ fun VolleyStatApp(
         // Closes this editor, once. An applied correction closes it, and so does a list that no longer holds what
         // it was opened on. After an added rally both happen, and the second one must not close the screen below.
         val done: () -> Unit = { if (nav.currentBackStackEntry?.id == entry.id) nav.popBackStack() }
+        LaunchedEffect(match.localId) { viewModel.findPhoneCopy(match.localId) }
         val shown = rallyState(entry, match)
         OnMark(shown.correctedOn?.takeIf { it == entry.id }, viewModel::clearCorrected) { done() }
         // Opened from the review, the list in memory is older than the answers the user just gave. It can also
@@ -373,14 +444,15 @@ fun VolleyStatApp(
             // The rally or the pause is no longer on the list, so there is nothing left to edit here.
             target == null -> LaunchedEffect(Unit) { done() }
             else -> {
-                val url = remember(videoId, state.settings.serverTarget) { viewModel.api().videoContentUrl(videoId) }
                 val rally = (target as? EditTarget.OfRally)?.rally
                 val startMs = remember { rally?.startMs ?: target.windowStartMs }
                 // Opened from a review card, the question is the screen below. Opened from the list, it takes the editor's place.
                 val below = remember { nav.previousBackStackEntry?.destination?.route }
-                val fromReview = below == Routes.REVIEW || below == Routes.REVIEW_AT
-                RallyEditorScreen(
-                    target, shown, editorVideo(url, startMs, viewModel.playbackHeaders()),
+                val fromReview = below in Routes.REVIEWS
+                // The editor stays with the source it opened with, so that the picture the person measures on does not start afresh.
+                val video = playback(match, videoId, route) { from -> editorVideo(from.url, startMs, from.headers) }
+                if (video != null) RallyEditorScreen(
+                    target, shown, video,
                     onMove = { start, end -> if (rally != null) viewModel.moveRally(rally.id, start, end, entry.id) },
                     onSplit = { at -> if (rally != null) viewModel.splitRally(rally.id, at, entry.id) },
                     onMerge = { if (rally != null) viewModel.mergeWithPrevious(rally.id, entry.id) },
@@ -531,6 +603,7 @@ fun VolleyStatApp(
                 HomeScreen(
                     state, onNewMatch = { go(Routes.NEW_MATCH) }, onOpenMatch = ::open,
                     onOpenMatches = { goTab(Routes.MATCHES) }, onOpenTeams = { goTab(Routes.TEAMS) }, onOpenGuide = { go(Routes.GUIDE) },
+                    onDiscardDraft = viewModel::discardDraft,
                 )
             }
             composable(Routes.MATCHES) {
@@ -658,7 +731,10 @@ fun VolleyStatApp(
                 val context = LocalContext.current
                 // The profile shows the account as the server holds it now: a name changed on another phone, or a
                 // session that ended there. A busy server's repeats stop when the tab is left.
-                LaunchedEffect(Unit) { viewModel.refreshAccount() }
+                LaunchedEffect(Unit) {
+                    viewModel.refreshAccount()
+                    viewModel.readRecordingLengths()
+                }
                 StopAccountCallOnLeave(viewModel)
                 ProfileScreen(
                     state, BuildConfig.VERSION_NAME, viewModel::setServerTarget, viewModel::testServer,
@@ -677,6 +753,11 @@ fun VolleyStatApp(
                         onLogout = viewModel::logout,
                         onOpenDeletion = { viewModel.clearAccountProblem(); go(Routes.DELETE_ACCOUNT) },
                         onClearProblem = viewModel::clearAccountProblem,
+                    ),
+                    recordings = RecordingActions(
+                        // The setup opens at its start: the match still needs its teams. The video screen then offers the recording.
+                        onUse = { path -> viewModel.useRecording(path); go(Routes.NEW_MATCH) },
+                        onSaveCopy = ::saveCopy, onStopCopy = viewModel::stopCopy,
                     ),
                 )
             }
@@ -754,6 +835,7 @@ fun VolleyStatApp(
                         onStart = { viewModel.startUpload()?.let { id -> nav.navigate(Routes.status(id)) { popUpTo(Routes.HOME) } } },
                         onChangeVideo = { nav.popBackStack() }, onBack = { nav.popBackStack() },
                         rules = state.draft.rules, onOpenRules = { go(Routes.NEW_RULES) },
+                        onSaveCopy = { saveCopy(video.location) }, copy = state.recordingCopy, onStopCopy = viewModel::stopCopy,
                     )
                 }
             }
@@ -781,10 +863,11 @@ fun VolleyStatApp(
                     )
                 }
             }
-            composable(Routes.REVIEW) { entry -> ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW, atRally = null) }
+            composable(Routes.REVIEW) { entry -> ReviewRoute(entry, match(entry.arguments?.getString("id")), Routes.REVIEW) }
             composable(Routes.REVIEW_AT) { entry ->
-                ReviewRoute(match(entry.arguments?.getString("id")), Routes.REVIEW_AT, atRally = entry.arguments?.getString("rally"))
+                ReviewRoute(entry, match(entry.arguments?.getString("id")), Routes.REVIEW_AT, atRally = entry.arguments?.getString("rally"))
             }
+            composable(Routes.REVIEW_STOP) { entry -> ReviewRoute(entry, match(entry.arguments?.getString("id")), Routes.REVIEW_STOP, atScoreStop = true) }
             composable(Routes.REPORT) { entry ->
                 val match = match(entry.arguments?.getString("id"))
                 if (match == null) {
@@ -797,6 +880,7 @@ fun VolleyStatApp(
                         onOpenReview = { go(Routes.review(match.localId)) }, onOpenPlayers = { go(Routes.players(match.localId)) },
                         onOpenStatus = { go(Routes.status(match.localId)) }, onRetry = { viewModel.loadReport(match.localId) },
                         onBack = { nav.popBackStack() }, onOpenRallies = { go(Routes.rallies(match.localId)) },
+                        onOpenStop = { go(Routes.reviewStop(match.localId)) }, detail = state.detailQuestions, onDetail = viewModel::setDetailQuestions,
                     )
                 }
             }

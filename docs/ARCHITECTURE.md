@@ -38,7 +38,7 @@ Bilinmeyen değer `{"value": null, "status": "UNKNOWN"}` biçimindedir ve hiçbi
 | Alan | `model/*`, `android/core` | Maç, takım, katılma, iş, kart ve rapor tipleri. `core` modülü Android'den bağımsız skor kurallarını taşır, ama uygulama bu modülü bugün kullanmaz. Set skorunu sunucu maçın kuralıyla sayar (ADR-0115). |
 | Veri | `data/ApiClient.kt`, `data/TeamProblem.kt`, `data/LogoCodec.kt`, `data/UploadEngine.kt`, `data/LocalStore.kt`, `data/VideoInspector.kt` | HTTP istemcisi (takım uçları, katılma denemesinin uçları ve davetle kayıt dahil; hiçbir ekran son ikisini henüz kullanmaz), sunucunun takım retlerinin uygulamadaki karşılıkları, takım logosunu telefonda iki kayıplı WebP dosyasına çeviren kod (256 ve 128 piksel), kaldığı yerden süren yükleme (sunucu yüklemeyi kapattıysa yükleme baştan başlar), telefondaki JSON kayıt, videonun telefonda okunan özellikleri |
 
-Uygulama kamera kaydı için CameraX, klip oynatma için Media3 kullanır. Uygulama ses kaydetmez. Kadrolardaki oyuncu adları yalnız telefonda durur. Uygulama bir kadrodan sunucuya yalnız forma numarasını gönderir. Takımlarda ise sunucu her üyenin kendi hesabına verdiği görünen adı, takımdaki forma numarasını ve as ya da yedek yerini tutar (B4).
+Uygulama kamera kaydı için CameraX, klip oynatma için Media3 kullanır. Oynatıcı maçın telefondaki dosyasını, uygulama bu dosyanın sunucudaki video olduğunu gösterebiliyorsa kullanır. Başka her durumda videoyu sunucudan alır (ADR-0122). Uygulama ses kaydetmez. Kadrolardaki oyuncu adları yalnız telefonda durur. Uygulama bir kadrodan sunucuya yalnız forma numarasını gönderir. Takımlarda ise sunucu her üyenin kendi hesabına verdiği görünen adı, takımdaki forma numarasını ve as ya da yedek yerini tutar (B4).
 
 ### `backend/app`
 
@@ -95,12 +95,12 @@ Analizör seçilmeyen sunucu analiz isteğine `503 MODEL_NOT_CONFIGURED` döner.
 
 | Katman | Nerede çalışır | Neyi kanıtlar |
 |---|---|---|
-| Arka uç `pytest` | Her yerde | API sözleşmesi, iş durumları, kartlar, rapor kuralları, dosya doğrulaması |
-| Arka uç `pytest -m slow` | Her yerde | Gerçek sunucu bir süre durunca ya da çok istek alınca katılmanın sırası ve süreleri. Normal koşu bu testleri atlar, CI ayrı bir adımda çalıştırır. |
+| Arka uç `pytest` | Her yerde | API sözleşmesi, iş durumları, kartlar, rapor kuralları, dosya doğrulaması. CI bu testleri iki işe böler ve işleri aynı anda çalıştırır (`--part 1/2` ve `--part 2/2`). Her test bu iki işten yalnız birinde çalışır. |
+| Arka uç `pytest -m slow` | Her yerde | Gerçek sunucu bir süre durunca ya da çok istek alınca katılmanın sırası ve süreleri. Normal koşu bu testleri atlar, CI ayrı bir işte çalıştırır. |
 | `ml` `pytest` | Her yerde | Bölümleyicinin tesisatı, metrikler, etiket ve ayrım kuralları. Gerçek maçta doğruluk ölçmez. |
 | Android JVM testleri | Her yerde | Yükleme motoru, yerel kayıt, gezinme, her ekranın çizimi (ekran görüntüsü) |
 | İstemci ve sunucu uçtan uca | Sunucu açıkken | Uygulamanın istemcisi ve ekranları gerçek sunucuyla çalışır |
-| Cihaz testleri | Emülatör ya da telefon | Kamera kaydı, sunucudan klip oynatma, baştan sona akış |
+| Cihaz testleri | Emülatör ya da telefon | Kamera kaydı, telefondaki dosyadan ve sunucudan klip oynatma, baştan sona akış |
 
 ## Sürüm kapıları
 

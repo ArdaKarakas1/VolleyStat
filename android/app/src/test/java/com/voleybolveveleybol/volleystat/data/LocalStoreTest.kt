@@ -68,6 +68,20 @@ class LocalStoreTest {
         assertFalse("a match the server never refused carries no mark", loaded.matches[0].noAccess)
     }
 
+    @Test fun theAnswerAboutTheDetailQuestionsIsKeptAndAFileWithoutOneLeavesItOpen() {
+        val file = File(folder.root, "state.json")
+        listOf(null, true, false).forEach { answer ->
+            LocalStore(file).save(StoredState(teams = listOf(Team("t1", "A Takımı")), detailQuestions = answer))
+            assertEquals(answer, LocalStore(file).load().detailQuestions)
+            // A file of an earlier version has no such key.
+            assertEquals(answer != null, "detailQuestions" in file.readText())
+        }
+        // An answer this version can not read is no answer. The matches and rosters of the file stay.
+        file.writeText(file.readText().replace("\"detailQuestions\":false", "\"detailQuestions\":\"SOMETIMES\""))
+        assertNull(LocalStore(file).load().detailQuestions)
+        assertEquals("A Takımı", LocalStore(file).load().teams.single().name)
+    }
+
     @Test fun theEndOfARecordingIsKeptAndAnOldFileSaysNothingAboutIt() {
         val file = File(folder.root, "state.json")
         EarlyEnd.entries.forEach { reason ->
@@ -85,6 +99,27 @@ class LocalStoreTest {
         assertFalse(file.readText().contains("arlyEnd"))
         assertNull(LocalStore(file).load().draft.video!!.earlyEnd)
         assertNull(LocalStore(file).load().draft.pendingEarlyEnd)
+    }
+
+    @Test fun theMarksOfTheRecordingsAreKeptAndThoseOnTheVideosOfAnOlderFileCount() {
+        val file = File(folder.root, "state.json")
+        val marks = mapOf("kayit-1.mp4" to EarlyEnd.SPACE, "kayit-2.mp4" to EarlyEnd.UNKNOWN)
+        LocalStore(file).save(StoredState(earlyEnds = marks))
+        assertEquals(marks, LocalStore(file).load().earlyEnds)
+        assertEquals(marks, LocalStore(file).load().knownEarlyEnds())
+
+        // A file from before the list marks the video of the setup alone. A gallery video is no recording of the app.
+        val recorded = knownVideo.copy(source = VideoSource.CAMERA, fileName = "kayit-3.mp4", earlyEnd = EarlyEnd.SIZE_LIMIT)
+        LocalStore(file).save(StoredState(draft = Draft(video = recorded)))
+        assertEquals(emptyMap<String, EarlyEnd>(), LocalStore(file).load().earlyEnds)
+        assertEquals(mapOf("kayit-3.mp4" to EarlyEnd.SIZE_LIMIT), LocalStore(file).load().knownEarlyEnds())
+        LocalStore(file).save(StoredState(draft = Draft(video = recorded.copy(source = VideoSource.GALLERY))))
+        assertEquals(emptyMap<String, EarlyEnd>(), LocalStore(file).load().knownEarlyEnds())
+        // The same version ended while its setup still waited for the recording: only the setup knows how that one ended.
+        LocalStore(file).save(StoredState(draft = Draft(video = recorded, pendingCapturePath = "/data/recordings/kayit-4.mp4", pendingEarlyEnd = EarlyEnd.SPACE)))
+        assertEquals(mapOf("kayit-3.mp4" to EarlyEnd.SIZE_LIMIT, "kayit-4.mp4" to EarlyEnd.SPACE), LocalStore(file).load().knownEarlyEnds())
+        LocalStore(file).save(StoredState(draft = Draft(pendingCapturePath = "/data/recordings/kayit-4.mp4")))
+        assertEquals("the person ended this one", emptyMap<String, EarlyEnd>(), LocalStore(file).load().knownEarlyEnds())
     }
 
     @Test fun aFileWrittenByVersion0_5LoadsWithTheFivbRule() {

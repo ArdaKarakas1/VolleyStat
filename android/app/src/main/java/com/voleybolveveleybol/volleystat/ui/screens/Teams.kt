@@ -76,6 +76,7 @@ import com.voleybolveveleybol.volleystat.model.TeamInfo
 import com.voleybolveveleybol.volleystat.model.TeamMember
 import com.voleybolveveleybol.volleystat.model.TeamRole
 import com.voleybolveveleybol.volleystat.model.TeamRules
+import com.voleybolveveleybol.volleystat.model.typedJersey
 import com.voleybolveveleybol.volleystat.ui.components.EmptyState
 import com.voleybolveveleybol.volleystat.ui.components.Notice
 import com.voleybolveveleybol.volleystat.ui.components.PrimaryButton
@@ -399,9 +400,6 @@ fun TeamCreateScreen(
         )
     }
 }
-
-/** A jersey as the user typed it: at most two digits, without a leading zero (1 to 99, or empty). */
-private fun typedJersey(typed: String) = typed.filter(Char::isDigit).take(2).trimStart('0')
 
 /** The time as the user typed it: four digits are the hour and the minutes, and the colon goes in by itself. */
 private fun typedTime(typed: String): String {

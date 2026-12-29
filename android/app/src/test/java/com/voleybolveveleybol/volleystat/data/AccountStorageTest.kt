@@ -1,6 +1,7 @@
 package com.voleybolveveleybol.volleystat.data
 
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -231,6 +232,8 @@ class AccountStorageTest {
                 matches = listOf(MatchRecord("m1", "Hesaptaki", "Kayıt", 30, camera("/elsewhere/c.mp4"))),
                 teams = listOf(Team("t1", "Hesaptaki")),
                 draft = Draft(homeTeam = "Hesabın taslağı"),
+                detailQuestions = true,
+                earlyEnds = mapOf("kayit-9.mp4" to EarlyEnd.SPACE),
             )
         )
         folders.moveLegacyInto(space)
@@ -239,6 +242,8 @@ class AccountStorageTest {
         assertEquals("Hesaptaki", merged.matches.first().homeTeam)
         assertEquals(listOf("Hesaptaki"), merged.teams.map { it.name })
         assertEquals("the account's own unfinished setup stays", "Hesabın taslağı", merged.draft.homeTeam)
+        assertEquals("and so does what it answered the review", true, merged.detailQuestions)
+        assertEquals("and how its recordings ended", mapOf("kayit-9.mp4" to EarlyEnd.SPACE), merged.earlyEnds)
         // A gallery video stays where it is: only the app's own folders move.
         assertEquals("/elsewhere/b.mp4", merged.matches[1].video.location)
     }

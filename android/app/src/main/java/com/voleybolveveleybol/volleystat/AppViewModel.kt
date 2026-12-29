@@ -61,11 +61,21 @@ import com.voleybolveveleybol.volleystat.model.TeamDraft
 import com.voleybolveveleybol.volleystat.model.TeamInfo
 import com.voleybolveveleybol.volleystat.model.BlockedMember
 import com.voleybolveveleybol.volleystat.model.VideoCheck
+import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.data.CopyMark
+import com.voleybolveveleybol.volleystat.data.CopyResult
+import com.voleybolveveleybol.volleystat.data.DocumentTarget
 import com.voleybolveveleybol.volleystat.data.LogoCodec
+import com.voleybolveveleybol.volleystat.data.PhoneCopy
+import com.voleybolveveleybol.volleystat.data.copyRecording
+import com.voleybolveveleybol.volleystat.data.dropAccess
+import com.voleybolveveleybol.volleystat.data.keepAccess
 import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.uploadFormat
+import com.voleybolveveleybol.volleystat.model.tally
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +93,8 @@ import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONException
 
 /**
@@ -173,7 +185,16 @@ enum class ServerTest { IDLE, TESTING, OK, OK_NO_PROBE, UNREACHABLE }
 
 enum class SourceProblem { CAMERA_MISSING, CAMERA_EMPTY, CAMERA_NO_SPACE, UNREADABLE }
 
-data class RecordingFile(val name: String, val path: String, val sizeBytes: Long)
+/** A file of the app's own camera. [endedAtMs] is the time of its last byte, or null when the phone does not tell. */
+data class RecordingFile(val name: String, val path: String, val sizeBytes: Long, val endedAtMs: Long? = null)
+
+/** Who reads a recording. SETUP and UPLOAD need the file, so it stays. MATCH: the server has the video, and the phone's players use the file. */
+enum class RecordingUse { SETUP, UPLOAD, MATCH, FREE }
+
+/** The copy of the recording [name] that runs, or the last one and how it ended. One copy runs at a time. */
+data class RecordingCopy(val name: String, val sizeBytes: Long, val copiedBytes: Long = 0, val result: CopyResult? = null) {
+    val running: Boolean get() = result == null
+}
 
 /**
  * Why the server did not confirm the removal of a match. UNCONFIRMED: no answer came, so the app
@@ -366,13 +387,25 @@ data class AppUiState(
     val matches: List<MatchRecord> = emptyList(),
     val teams: List<Team> = emptyList(),
     val draft: Draft = Draft(),
+    /**
+     * Whether the review also asks for the type of a point and its player (the detail questions). The person decides once
+     * per account, before the first card, and can change it later. Null until then: the review asks before it shows a card.
+     */
+    val detailQuestions: Boolean? = null,
     val settings: Settings = Settings(),
     val upload: UploadProgress? = null,
     /** False in builds without a server address (release): upload is unavailable there. */
     val serverConfigured: Boolean = true,
     val serverTest: ServerTest = ServerTest.IDLE,
     val recordings: List<RecordingFile> = emptyList(),
+    /** The length of each recording, by path. Null: the phone can not read the file. A recording that is not here was not read yet. */
+    val recordingLengths: Map<String, Long?> = emptyMap(),
+    /** The recordings that ended before the person ended them, by file name. */
+    val earlyEnds: Map<String, EarlyEnd> = emptyMap(),
+    val recordingCopy: RecordingCopy? = null,
     val readingVideo: Boolean = false,
+    /** The recording the phone reads for the setup right now. The setup does not name it before the end of that read. */
+    val readingRecording: String? = null,
     /**
      * The recorder ended, and [videoRead]: the phone read the video the user picked or recorded. Both are marks for the
      * navigation, which clears them and closes the recorder or opens the check screen: they reach the navigation of the
@@ -388,6 +421,11 @@ data class AppUiState(
     val account: AccountUi = AccountUi(),
     /** The server's teams of the signed-in account (slice B4). [teams] are the local rosters of the personal flow. */
     val serverTeams: TeamsUi = TeamsUi(),
+    /**
+     * The address of this phone's own copy of a match's video, by match, for the players. Null: the server plays it. A match that
+     * is not here was not looked for yet ([AppViewModel.findPhoneCopy]).
+     */
+    val phoneCopies: Map<String, String?> = emptyMap(),
 ) {
     /**
      * The screen the app opens on: the welcome until it was seen; without a session
@@ -401,8 +439,20 @@ data class AppUiState(
         else -> Entry.HOME
     }
 
-    /** A camera file that the draft or an upload that has not finished still reads from. */
-    fun recordingInUse(path: String) = draft.video?.location == path || matches.any { it.check == null && it.video.location == path }
+    fun recordingUse(path: String): RecordingUse {
+        val users = matches.filter { it.video.location == path }
+        return when {
+            draft.video?.location == path -> RecordingUse.SETUP
+            users.any { it.check == null } -> RecordingUse.UPLOAD
+            users.isNotEmpty() -> RecordingUse.MATCH
+            else -> RecordingUse.FREE
+        }
+    }
+
+    /** Whether the file has to stay: the setup, an upload that has not finished or a copy still reads from it, or the setup is about to. */
+    fun recordingInUse(recording: RecordingFile) = recordingUse(recording.path).let { it == RecordingUse.SETUP || it == RecordingUse.UPLOAD } ||
+        draft.pendingCapturePath == recording.path || readingRecording == recording.path ||
+        (recordingCopy?.running == true && recordingCopy.name == recording.name)
 }
 
 /** How much the app knows about the analysis job of the match that is open. */
@@ -410,7 +460,27 @@ data class AppUiState(
 /** NO_ACCESS: the server does not show the match to this account (403 NOT_A_MEMBER); asking again gets the same answer. */
 enum class JobLoad { LOADING, READY, NO_JOB, NO_ANALYZER, VIDEO_MISSING, UNREACHABLE, NO_ACCESS }
 
-enum class ReviewProblem { STALE, SAVE_FAILED, LOAD_FAILED }
+/**
+ * STALE: the card changed after the screen read it, and nothing was stored. CARD_GONE: the server no longer has the card, because
+ * its rally changed elsewhere, and nothing was stored. The app has read the cards again in both cases.
+ */
+enum class ReviewProblem { STALE, CARD_GONE, SAVE_FAILED, LOAD_FAILED }
+
+/** The card a review [screen] (its back stack entry) was opened for: the winner question of a rally, or of the rally the set score stops at. */
+data class ReviewGoal(val screen: String? = null, val atRally: String? = null, val atScoreStop: Boolean = false)
+
+/**
+ * The reads of the cards of one job, by their numbers. Several can be on their way, and the last one to arrive is not always the
+ * last one that left: a read that left before a decision still holds the question the person has answered since.
+ */
+data class CardReads(
+    /** The newest read that left. */
+    val asked: Long = 0,
+    /** The newest read whose outcome is known, or that something newer has made void. Nothing up to it changes the cards any more. */
+    val settled: Long = 0,
+    /** The last outcome was a failure, so the cards on the screen can be older than the ones the server has. */
+    val failed: Boolean = false,
+)
 
 /**
  * OUTDATED: an answer came, but not one this app can read as a report. A server before 0.7 answers that way, and so may something else at its address.
@@ -443,8 +513,6 @@ data class AnalysisUi(
     val deck: ReviewDeck? = null,
     /** Index of the card on screen. Equal to the deck size when the user has gone past the last card. */
     val cursor: Int = 0,
-    /** Ask the optional detail questions (how the point was scored, by whom) as well. */
-    val detail: Boolean = false,
     val saving: Boolean = false,
     val reviewProblem: ReviewProblem? = null,
     val reportLoad: ReportLoad = ReportLoad.LOADING,
@@ -460,8 +528,19 @@ data class AnalysisUi(
     val correctedOn: String? = null,
     /** The screen that sent the correction [correctionProblem] is about. */
     val problemOn: String? = null,
+    val cardReads: CardReads = CardReads(),
+    /** What a review screen was opened for and has not shown yet. A failed read leaves it here for the next one. */
+    val reviewGoal: ReviewGoal? = null,
+    /** The review screen that has shown its first cards, or whose user went on without them. From then on the user decides which card it shows. */
+    val reviewOpenedOn: String? = null,
 ) {
     val card: ReviewCard? get() = deck?.cards?.getOrNull(cursor)
+
+    /** Newer cards than the ones on the screen are on their way. */
+    val readingCards: Boolean get() = cardReads.asked > cardReads.settled
+
+    /** This state once the review no longer has to go to the card it was opened for. */
+    fun withoutGoal() = if (reviewGoal == null) this else copy(reviewGoal = null, reviewOpenedOn = reviewGoal.screen)
 
     /**
      * The rally list, unless the app knows that the server has moved on from it. Every winner
@@ -486,7 +565,7 @@ data class AnalysisUi(
         return copy(
             job = job, jobLoad = load, deck = null, cursor = 0, saving = false, reviewProblem = null,
             rallies = null, ralliesLoad = RalliesLoad.LOADING, correcting = false, correctionProblem = null, overlapsRally = null,
-            correctedOn = null, problemOn = null,
+            correctedOn = null, problemOn = null, cardReads = CardReads(), reviewGoal = null,
         )
     }
 }
@@ -540,6 +619,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The read of a picked or recorded video on its way. It ends with the account whose draft waits for it. */
     @Volatile private var readJob: Job? = null
 
+    @Volatile private var copyJob: Job? = null
+    /** The person asked for the end of the copy. The job goes on until the half file is gone. */
+    @Volatile private var stopCopy = false
+
+    /** Tests put one here that tells when a file changed last. The phone they run on does not. */
+    @Volatile internal var phoneCopy = PhoneCopy(application.contentResolver)
+    /** The comparison of a gallery video with the digest the server confirmed, and the match it is for. */
+    @Volatile private var copyCheck: Pair<String, Job>? = null
+    /** The matches whose copy failed the comparison or a player. Their players ask the server until the app starts again. */
+    private val refusedCopies: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     private val _state: MutableStateFlow<AppUiState>
     val state: StateFlow<AppUiState>
 
@@ -564,7 +654,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state = MutableStateFlow(
             AppUiState(
-                matches = stored.matches, teams = stored.teams, draft = stored.draft, settings = settings,
+                matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, earlyEnds = stored.knownEarlyEnds(), settings = settings,
                 serverConfigured = baseUrl(settings.serverTarget).isNotBlank(), recordings = listRecordings(),
                 account = AccountUi(
                     user = saved?.let { AccountUser(it.userId, it.username, it.displayName, it.passwordTemporary) }, legacy = legacy?.let(::question),
@@ -576,6 +666,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A question put before the phone remembered whom it was put to belongs to the account that sees it now.
         if (legacy != null && asked == null) saved?.let { changeDevice { settings -> settings.copy(legacyAskedUser = sha256Hex(it.userId)) } }
         claimRecording()
+        endInterruptedCopy()
     }
 
     /**
@@ -610,11 +701,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The headers the video players send with every request: the session, when one is signed in. */
     fun playbackHeaders(): Map<String, String> = session?.let { mapOf("Authorization" to "Bearer ${it.token}") }.orEmpty()
 
+    /**
+     * Looks for this phone's own copy of the video of [matchId], for the players ([AppUiState.phoneCopies]). A screen with a player
+     * asks when it opens. A recording of the app answers at once. A gallery video has to be read to its end the first time, which
+     * can take longer than the first clip, so the players ask the server until it is proven. A file that has changed since its proof
+     * has to be proven again: the players leave it before the phone starts to read, and a file that has not changed interrupts none.
+     */
+    fun findPhoneCopy(matchId: String) {
+        val match = _state.value.matches.firstOrNull { it.localId == matchId } ?: return
+        val sha256 = match.session.sha256
+        if (match.check?.status != VideoCheck.READY || matchId in refusedCopies) return setPhoneCopy(matchId, null)
+        if (match.video.source == VideoSource.CAMERA) return setPhoneCopy(matchId, phoneCopy.find(match.video, sha256)?.toString())
+        if (_state.value.phoneCopies[matchId] == null) setPhoneCopy(matchId, null)
+        copyCheck?.let { (id, job) -> if (id == matchId && job.isActive) return else job.cancel() }
+        copyCheck = matchId to viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256, onRead = { withdrawPhoneCopy(matchId) }) { !isActive } }
+            // A player may have failed on the copy meanwhile.
+            if (matchId in refusedCopies) return@launch
+            if (found == null) refusedCopies += matchId
+            setPhoneCopy(matchId, found?.toString())
+        }
+    }
+
+    /** A player could not read the phone's copy of the video. The app does not offer it again: the players go on with the server. */
+    fun phoneCopyFailed(matchId: String) {
+        refusedCopies += matchId
+        setPhoneCopy(matchId, null)
+    }
+
+    private fun setPhoneCopy(matchId: String, address: String?) = _state.update { it.copy(phoneCopies = it.phoneCopies + (matchId to address)) }
+
+    /** Takes an address away and adds nothing, so a look that outlives its session leaves no trace in the next one. */
+    private fun withdrawPhoneCopy(matchId: String) =
+        _state.update { if (it.phoneCopies[matchId] == null) it else it.copy(phoneCopies = it.phoneCopies + (matchId to null)) }
+
     /** Base address for streaming a video from the server (review clips). */
     fun serverBaseUrl(): String = baseUrl(_state.value.settings.serverTarget)
 
     /**
-     * Every change to matches, teams or the draft goes through here so it reaches the signed-in
+     * Every change to matches, teams, the draft or the detail questions goes through here so it reaches the signed-in
      * account's folder. Without a session nothing reaches the disk.
      */
     private fun change(transform: (AppUiState) -> AppUiState) {
@@ -625,7 +750,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val saved = synchronized(storeLock) {
             val current = _state.value
             // A full disk must not take the app down in the middle of a keystroke or an upload.
-            space?.let { runCatching { it.store.save(StoredState(current.matches, current.teams, current.draft)) }.isSuccess } ?: true
+            space?.let { runCatching { it.store.save(StoredState(current.matches, current.teams, current.draft, current.detailQuestions, current.earlyEnds)) }.isSuccess } ?: true
         }
         if (_state.value.saveFailed == saved) _state.update { it.copy(saveFailed = !saved) }
     }
@@ -647,7 +772,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         else it.copy(awayTeam = team?.name.orEmpty(), awayTeamId = team?.id)
     }
 
-    fun discardDraft() = change { it.copy(draft = Draft()) }
+    /** Kurulumu Sil. The recording of the setup stays in Profil: only the picture the app took from the video goes with the setup. */
+    fun discardDraft() {
+        // A read on its way would put its video into the setup that starts next.
+        readJob?.cancel()
+        val draft = _state.value.draft
+        draft.video?.thumbnailPath?.let { File(it).delete() }
+        // The empty file of a recording that never began (prepareCapture).
+        draft.pendingCapturePath?.let(::File)?.takeIf { it.length() == 0L }?.delete()
+        change { it.copy(draft = Draft(), readingVideo = false, readingRecording = null, videoRead = false, sourceProblem = null, recordings = listRecordings()) }
+    }
 
     /** Creates the private file the in-app recorder writes to. The stored draft names it, so that a next start can take it over ([claimRecording]). */
     fun prepareCapture(): File {
@@ -655,7 +789,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // An earlier attempt that recorded nothing leaves an empty placeholder behind.
         _state.value.draft.pendingCapturePath?.let(::File)?.takeIf { it.length() == 0L }?.delete()
         val target = File(recordingsFolder, "kayit-${System.currentTimeMillis()}.mp4")
-        change { it.copy(draft = it.draft.copy(pendingCapturePath = target.absolutePath, pendingEarlyEnd = EarlyEnd.UNKNOWN), sourceProblem = null) }
+        change {
+            it.copy(
+                draft = it.draft.copy(pendingCapturePath = target.absolutePath, pendingEarlyEnd = EarlyEnd.UNKNOWN), sourceProblem = null,
+                earlyEnds = it.earlyEnds + (target.name to EarlyEnd.UNKNOWN),
+            )
+        }
         return target
     }
 
@@ -669,14 +808,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (file.length() <= 0) {
             file.delete()  // the empty placeholder the recorder never filled
             val problem = if (earlyEnd == EarlyEnd.SPACE) SourceProblem.CAMERA_NO_SPACE else SourceProblem.CAMERA_EMPTY
-            change { it.copy(draft = it.draft.copy(pendingCapturePath = null, pendingEarlyEnd = null), sourceProblem = problem) }
+            change { it.copy(draft = it.draft.copy(pendingCapturePath = null, pendingEarlyEnd = null), sourceProblem = problem, earlyEnds = it.earlyEnds - file.name) }
             return
         }
-        change { it.copy(draft = it.draft.copy(pendingEarlyEnd = earlyEnd)) }
+        change {
+            it.copy(
+                draft = it.draft.copy(pendingEarlyEnd = earlyEnd),
+                earlyEnds = if (earlyEnd == null) it.earlyEnds - file.name else it.earlyEnds + (file.name to earlyEnd),
+            )
+        }
         readVideo { inspector.describeRecording(file)?.copy(earlyEnd = earlyEnd) }
     }
 
     fun onVideoPicked(uri: Uri) = readVideo { inspector.describePicked(uri) }
+
+    /** Bu Kayıtla Maç Kur: puts a recording that no match uses into the setup, in the place of the video that stood there. */
+    fun useRecording(path: String) {
+        val file = File(path)
+        if (file.parentFile != recordingsFolder || _state.value.readingVideo || _state.value.recordingUse(path) != RecordingUse.FREE) return
+        val earlyEnd = _state.value.earlyEnds[file.name]
+        readVideo(recording = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null }?.copy(earlyEnd = earlyEnd) }
+    }
 
     fun clearCaptureEnded() = _state.update { it.copy(captureEnded = false) }
 
@@ -697,22 +849,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Reads a video into the draft. The user just picked or recorded it, so the end of the read opens the check screen or says
      * what went wrong. Nobody waits for a [claimed] recording. It goes into the draft only while the draft still waits for that
-     * file: the user may have started the next recording meanwhile, and the draft then waits for the new one.
+     * file: the user may have started the next recording meanwhile, and the draft then waits for the new one. [recording] is a file
+     * of Profil the draft does not name yet, so that it stays on the phone until the end of the read.
      */
-    private fun readVideo(claimed: String? = null, describe: () -> LocalVideo?) {
+    private fun readVideo(claimed: String? = null, recording: String? = null, describe: () -> LocalVideo?) {
         val userWaits = claimed == null
-        _state.update { it.copy(readingVideo = true, videoRead = false, sourceProblem = null) }
+        _state.update { it.copy(readingVideo = true, readingRecording = recording, videoRead = false, sourceProblem = null) }
         readJob = viewModelScope.launch {
-            val video = withContext(Dispatchers.IO) { runCatching(describe).getOrNull() }
+            val video = withContext(Dispatchers.IO) {
+                // The setup this read was for can be gone by now, and nobody else knows the picture.
+                runCatching(describe).getOrNull().also { read -> if (!isActive) read?.thumbnailPath?.let { File(it).delete() } }
+            }
+            val before = _state.value.draft.video?.thumbnailPath
             change {
-                if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false)
+                if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false, readingRecording = null)
                 it.copy(
-                    readingVideo = false, videoRead = userWaits && video != null,
+                    readingVideo = false, readingRecording = null, videoRead = userWaits && video != null,
                     draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null, pendingEarlyEnd = null),
                     sourceProblem = if (userWaits && video == null) SourceProblem.UNREADABLE else null,
                     recordings = listRecordings(),
                 )
             }
+            // Every read takes a picture of its own. Only the one of the video in the setup stays.
+            val kept = _state.value.draft.video?.thumbnailPath
+            listOfNotNull(before, video?.thumbnailPath).filter { it != kept }.forEach { File(it).delete() }
         }
     }
 
@@ -1135,34 +1295,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         watchJob?.cancel()
     }
 
-    fun setReviewDetail(detail: Boolean) {
-        _analysis.update { it.copy(detail = detail) }
-        loadReview(keepCursor = true)
-    }
+    /** The cards the review asks the server for: the winner questions alone, or the detail questions with them. */
+    private val cardScope get() = if (_state.value.detailQuestions == true) "ALL" else "SCORE"
 
     /**
-     * Loads the cards and puts the cursor on the first one that still needs an answer. With
-     * [keepCursor] the card on screen stays on screen, wherever the new cards put it; when it is
-     * gone, the winner question of its rally takes its place, and when the rally is gone too, the
-     * first card that needs an answer. With [atRally] the winner question of that rally comes
-     * up, answered or not.
+     * Whether the review also asks for the type of a point and its player. The account keeps the answer. Cards that are
+     * already there are read again for it; without cards the review reads them when it opens.
      */
-    fun loadReview(keepCursor: Boolean = false, atRally: String? = null) {
+    fun setDetailQuestions(asked: Boolean) {
+        change { it.copy(detailQuestions = asked) }
+        // A read that is on its way asked with the old choice, and its cards will not be shown.
+        if (_analysis.value.run { deck != null || readingCards }) loadReview(keepCursor = true)
+    }
+
+    /** Counts the reads of the cards. A read takes its number when it leaves. */
+    private val cardReadNumbers = AtomicLong()
+
+    /** Whether the cards of read [number], asked for with [scope], may take the place of the ones on the screen. */
+    private fun AnalysisUi.takesCards(number: Long, scope: String) = number > cardReads.settled && scope == cardScope
+
+    /**
+     * Loads the cards and puts the cursor on the first one that still needs an answer. With [atRally] the winner question of
+     * that rally comes up, answered or not. With [atScoreStop] the winner question of the rally comes up that the set score
+     * stops at now; when nothing stops it any more, the first card that needs an answer. A read that fails leaves this goal to
+     * the next one, until the person goes on without it. [screen] is the review's back stack entry.
+     *
+     * With [keepCursor] the card on screen stays on screen, wherever the new cards put it; when it is gone, the winner question
+     * of its rally takes its place, and when the rally is gone too, the first card that needs an answer.
+     */
+    fun loadReview(keepCursor: Boolean = false, atRally: String? = null, atScoreStop: Boolean = false, screen: String? = null) {
+        _analysis.update { current ->
+            when {
+                !keepCursor -> current.copy(reviewGoal = ReviewGoal(screen, atRally, atScoreStop), reviewOpenedOn = null)
+                // The goal of another review, which was left before its cards came, is not where this one goes.
+                screen != null && current.reviewGoal?.screen != screen -> current.copy(reviewGoal = null)
+                else -> current
+            }
+        }
+        readCards()
+    }
+
+    /** One read of the cards for [loadReview]. [said] is what the screen says beside the new cards: why it had to read them again. */
+    private fun readCards(said: ReviewProblem? = null) {
         val ui = _analysis.value
         val matchId = ui.matchId ?: return
         val jobId = ui.job?.id ?: return
+        val scope = cardScope
+        val number = cardReadNumbers.incrementAndGet()
+        _analysis.update { if (it.matchId == matchId && it.job?.id == jobId) it.copy(cardReads = it.cardReads.copy(asked = number)) else it }
         viewModelScope.launch {
-            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, if (ui.detail) "ALL" else "SCORE") }.getOrNull() }
+            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope) }.getOrNull() }
             _analysis.update { current ->
                 // The cards belong to the match and the job they were asked for. By the time a slow
                 // answer arrives another match may be open, and its screen must never get these cards.
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
-                if (deck == null) return@update current.copy(reviewProblem = ReviewProblem.LOAD_FAILED)
+                // The person switched the detail questions while these cards were on their way, or answered a card, or a newer
+                // read came first. The read that belongs to that brings the right ones, and these must not take their place.
+                if (!current.takesCards(number, scope)) return@update current
+                val reads = current.cardReads.copy(settled = number, failed = deck == null)
+                if (deck == null) return@update current.copy(cardReads = reads, reviewProblem = ReviewProblem.LOAD_FAILED)
                 fun indexOf(found: (ReviewCard) -> Boolean) = deck.cards.indexOfFirst(found).takeIf { it >= 0 }
                 val shown = current.card
+                val goal = current.reviewGoal
                 val cursor = when {
-                    atRally != null -> indexOf { it.rallyId == atRally && it.questionType == ReviewCard.RALLY_WINNER }
-                    !keepCursor || current.deck == null -> null
+                    goal?.atRally != null -> indexOf { it.rallyId == goal.atRally && it.questionType == ReviewCard.RALLY_WINNER }
+                    goal?.atScoreStop == true -> deck.tally().stop?.let { stop -> indexOf { it.id == stop.id } }
+                    goal != null || current.deck == null -> null
                     // Past the last card stays past the last card.
                     shown == null -> deck.cards.size
                     // A correction renumbers the rallies, so the card is found by what it is and not by where it
@@ -1170,23 +1368,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     // it stood at may now hold the card of another rally.
                     else -> indexOf { it.id == shown.id } ?: indexOf { it.rallyId == shown.rallyId && it.questionType == ReviewCard.RALLY_WINNER }
                 } ?: indexOf { it.open } ?: deck.cards.size
-                current.copy(deck = deck, cursor = cursor, reviewProblem = null)
+                current.withoutGoal().copy(deck = deck, cursor = cursor, cardReads = reads, reviewProblem = said)
             }
         }
     }
 
-    /** Asks again for what the review screen is missing: the job first, then its cards. */
-    fun retryReview(matchId: String, atRally: String? = null) {
+    /** Asks again for what the review screen is missing: the job first, then its cards. The cards then come up where the failed read would have put them. */
+    fun retryReview(matchId: String) {
         val ui = _analysis.value
         if (ui.matchId != matchId || ui.job == null) {
             watchAnalysis(matchId, startIfMissing = false)
         } else {
             _analysis.update { it.copy(reviewProblem = null) }
-            loadReview(keepCursor = ui.deck != null, atRally = atRally)
+            readCards()
         }
     }
 
-    fun moveReview(step: Int) = _analysis.update { it.copy(cursor = (it.cursor + step).coerceIn(0, it.deck?.cards?.size ?: 0), reviewProblem = null) }
+    fun moveReview(step: Int) = _analysis.update {
+        // What was said about one card ends with it. Cards that did not come are a matter of every card, and of the end.
+        val problem = if (it.cardReads.failed) ReviewProblem.LOAD_FAILED else null
+        it.withoutGoal().copy(cursor = (it.cursor + step).coerceIn(0, it.deck?.cards?.size ?: 0), reviewProblem = problem)
+    }
 
     /**
      * The decision that is on its way, with its idempotency key. The same decision sent again
@@ -1204,7 +1406,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (ui.saving) return
         val decision = "${card.id}|$selection|${card.version}"
         val key = pendingDecision?.takeIf { it.first == decision }?.second ?: UUID.randomUUID().toString().also { pendingDecision = decision to it }
-        _analysis.update { it.copy(saving = true, reviewProblem = null) }
+        _analysis.update { it.withoutGoal().copy(saving = true, reviewProblem = null) }
         viewModelScope.launch {
             val decided = withContext(Dispatchers.IO) {
                 try {
@@ -1217,24 +1419,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // A refusal is the server's final word on this key. A lost connection is not: the
                 // server may have stored the decision, so the key is kept for the retry.
                 if (error is ApiException) pendingDecision = null
-                val stale = error is ApiException && error.code == "REVIEW_STALE_VERSION"
-                _analysis.update { if (it.matchId == matchId) it.copy(saving = false, reviewProblem = if (stale) ReviewProblem.STALE else ReviewProblem.SAVE_FAILED) else it }
-                if (stale && _analysis.value.matchId == matchId) loadReview(keepCursor = true)
+                // Both mean that this phone shows cards the server no longer has. Sending the same answer again can not help, reading them can.
+                val moved = when ((error as? ApiException)?.code) {
+                    "REVIEW_STALE_VERSION" -> ReviewProblem.STALE
+                    "CARD_NOT_FOUND" -> ReviewProblem.CARD_GONE
+                    else -> null
+                }
+                _analysis.update { if (it.matchId == matchId) it.copy(saving = false, reviewProblem = moved ?: ReviewProblem.SAVE_FAILED) else it }
+                if (moved != null && _analysis.value.matchId == matchId) readCards(said = moved)
                 return@launch
             }
             // The decision is stored from here on, whatever happens to the reload of the cards.
             publish(matchId, job)
-            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, if (ui.detail) "ALL" else "SCORE") }.getOrNull() }
+            val scope = cardScope
+            // Every read that left before this moment can still hold the question as it was. This one can not.
+            val before = cardReadNumbers.get()
+            val number = cardReadNumbers.incrementAndGet()
+            _analysis.update { if (it.matchId == matchId && it.job?.id == jobId) it.copy(cardReads = it.cardReads.copy(asked = number, settled = before)) else it }
+            val deck = withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope) }.getOrNull() }
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
+                val newest = current.takesCards(number, scope)
                 // The screen still shows the card as it was. The key stays, so the same tap again is
                 // answered from the server's record.
-                if (deck == null) return@update current.copy(saving = false, reviewProblem = ReviewProblem.LOAD_FAILED)
+                if (deck == null && newest) {
+                    return@update current.copy(saving = false, cardReads = current.cardReads.copy(settled = number, failed = true), reviewProblem = ReviewProblem.LOAD_FAILED)
+                }
                 pendingDecision = null
+                // As in readCards: the read that followed the switch brings the cards of now.
+                if (scope != cardScope) return@update current.copy(saving = false)
+                // A read that left after this one can arrive before it. Its cards know the answer too, and the review goes on from them.
+                val cards = (if (newest) deck else current.deck) ?: return@update current.copy(saving = false)
+                if (!newest && current.card?.id != card.id) return@update current.copy(saving = false)
                 // The answer may have created follow-up cards right after this one; otherwise move on.
-                val here = deck.cards.indexOfFirst { it.id == card.id }
-                val next = deck.cards.withIndex().firstOrNull { (index, candidate) -> index > here && candidate.open }?.index ?: deck.cards.size
-                current.copy(deck = deck, cursor = next, saving = false, reviewProblem = null)
+                val here = cards.cards.indexOfFirst { it.id == card.id }
+                val next = cards.cards.withIndex().firstOrNull { (index, candidate) -> index > here && candidate.open }?.index ?: cards.cards.size
+                val reads = if (newest) current.cardReads.copy(settled = number, failed = false) else current.cardReads
+                current.copy(deck = cards, cursor = next, saving = false, cardReads = reads, reviewProblem = if (reads.failed) ReviewProblem.LOAD_FAILED else null)
             }
         }
     }
@@ -1398,7 +1619,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val blocker = (error as? ApiException)?.takeIf { problem == CorrectionProblem.OVERLAP }?.details?.optString("rallyId")
             val affected = sent.getOrNull()?.affected?.map { it.id } ?: onList.orEmpty()
             val job = sent.getOrNull()?.job
-            val deck = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, if (ui.detail) "ALL" else "SCORE", wait) }.getOrNull() } else null
+            // The correction may have changed the cards as well. As after an answer, a read that left before now no longer counts.
+            val before = cardReadNumbers.get()
+            val number = cardReadNumbers.incrementAndGet()
+            val scope = cardScope
+            val read = if (applied && readsCards) withContext(Dispatchers.IO) { runCatching { api().reviewCards(jobId, scope, wait) }.getOrNull() } else null
             var shown = false
             _analysis.update { current ->
                 if (current.matchId != matchId || current.job?.id != jobId) return@update current
@@ -1410,6 +1635,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     applied -> null
                     else -> current.rallies
                 }
+                val deck = read?.takeIf { current.takesCards(number, scope) }
+                val reads = when {
+                    deck != null -> CardReads(asked = maxOf(current.cardReads.asked, number), settled = number)
+                    applied && readsCards -> current.cardReads.copy(settled = maxOf(current.cardReads.settled, before))
+                    else -> current.cardReads
+                }
                 val cursor = deck?.cards?.let { cards ->
                     fun indexOf(found: (ReviewCard) -> Boolean) = cards.indexOfFirst(found).takeIf { it >= 0 }
                     // The corrected rally asks its question first. When it has nothing to ask, the
@@ -1419,10 +1650,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ?: current.card?.let { shown -> indexOf { it.id == shown.id } }
                         ?: indexOf { it.open } ?: cards.size
                 }
+                // A person who corrects a rally from its card has gone on with that card, whether the new cards came or not.
+                val goneOn = applied && readsCards
                 // The job of the answer comes to the screen together with its list. A job that ran ahead of
                 // the list would make the list look old, and the editor would show "loading" over its video.
-                current.copy(
-                    job = job ?: current.job,
+                (if (goneOn) current.withoutGoal() else current).copy(
+                    job = job ?: current.job, cardReads = reads,
                     rallies = rallies, ralliesLoad = if (reloaded == null) RalliesLoad.UNREACHABLE else RalliesLoad.READY,
                     deck = deck ?: current.deck, cursor = cursor ?: current.cursor,
                     correcting = false, correctionProblem = problem,
@@ -1520,14 +1753,110 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteRecording(path: String) {
         val file = File(path)
         // A file the draft or an unfinished upload still reads from stays: without it that upload could never finish.
-        if (file.parentFile == recordingsFolder && !_state.value.recordingInUse(path)) file.delete()
-        _state.update { it.copy(recordings = listRecordings()) }
+        val state = _state.value
+        if (file.parentFile == recordingsFolder && !state.recordingInUse(RecordingFile(file.name, path, 0)) && file.delete()) {
+            change { it.copy(earlyEnds = it.earlyEnds - file.name) }
+        }
+        _state.update { it.copy(recordings = listRecordings(), recordingLengths = it.recordingLengths - path) }
     }
 
     private fun listRecordings(): List<RecordingFile> =
         recordingsFolder.listFiles().orEmpty().filter { it.isFile && it.length() > 0 }
             .sortedByDescending { it.lastModified() }
-            .map { RecordingFile(it.name, it.absolutePath, it.length()) }
+            .map { RecordingFile(it.name, it.absolutePath, it.length(), it.lastModified().takeIf { time -> time > 0 }) }
+
+    /** Reads how long the recordings are, for Profil. A file the phone could not read is tried again when Profil opens again. */
+    fun readRecordingLengths() {
+        val account = space
+        viewModelScope.launch {
+            _state.value.recordings.filter { _state.value.recordingLengths[it.path] == null }.forEach { recording ->
+                val length = withContext(Dispatchers.IO) { inspector.lengthOf(File(recording.path)) }
+                if (space === account) _state.update { it.copy(recordingLengths = it.recordingLengths + (recording.path to length)) }
+            }
+        }
+    }
+
+    /**
+     * Kopyasını Kaydet: copies the recording at [path] to [target], the file the person named in the system's save dialog. The copy
+     * goes on when the person leaves the screen. It ends with the app, with the session, or when the person stops it, and then takes
+     * its half file away.
+     */
+    fun saveCopy(path: String, target: Uri) {
+        val file = File(path)
+        val account = space
+        if (account == null || file.parentFile != account.recordings || file.length() <= 0 || copyJob?.isActive == true) {
+            // The dialog has made an empty file by now, and nothing will come into it. The session can have ended while the dialog was open.
+            viewModelScope.launch(Dispatchers.IO) { DocumentTarget(resolver, target).discard() }
+            // The storage can still hold a copy that ended with an earlier session, or the half file of an app that was closed. No screen
+            // shows that one, so the button was there, and the person who tapped it hears that this copy did not come about.
+            if (file.parentFile == account?.recordings && _state.value.recordingCopy?.running != true) {
+                _state.update { it.copy(recordingCopy = RecordingCopy(file.name, file.length(), result = CopyResult(CopyEnd.FAILED))) }
+            }
+            return
+        }
+        stopCopy = false
+        val copy = RecordingCopy(file.name, file.length())
+        _state.update { it.copy(recordingCopy = copy) }
+        val mark = CopyMark(account.copyMark)
+        copyJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val document = DocumentTarget(
+                    resolver, target,
+                    beforeOpening = {
+                        resolver.keepAccess(target)
+                        mark.set(CopyMark.Running(target, file.name))
+                    },
+                    afterOpening = mark::setOpened,
+                )
+                var shown = 0L
+                copyRecording(file, document, stopped = { stopCopy || !isActive }) { copied ->
+                    // One change per percent is enough for the bar.
+                    if (copied - shown >= copy.sizeBytes / 100 && isActive) {
+                        shown = copied
+                        // Another account may have come in since the question above. Its state knows no copy.
+                        _state.update { if (it.recordingCopy?.running == true) it.copy(recordingCopy = copy.copy(copiedBytes = copied)) else it }
+                    }
+                }.also {
+                    mark.clear()
+                    resolver.dropAccess(target)
+                }
+            }
+            _state.update { it.copy(recordingCopy = copy.copy(copiedBytes = if (result.end == CopyEnd.DONE) copy.sizeBytes else 0, result = result)) }
+        }
+    }
+
+    /** Kopyayı Durdur. */
+    fun stopCopy() {
+        stopCopy = true
+    }
+
+    /**
+     * The system ended the app in the middle of a copy. The half file has the name of a whole one, so the app takes it away and says so.
+     * The last thing a copy does is to wait until the storage has every byte, so the file of an app that ended there can be whole.
+     */
+    private fun endInterruptedCopy() {
+        val account = space ?: return
+        val mark = CopyMark(account.copyMark)
+        if (mark.read() == null) return
+        val before = copyJob
+        copyJob = viewModelScope.launch {
+            // The same account can sign in again while the copy its last session ended still takes its file away. That copy
+            // clears the mark itself, and then no app was closed and there is nothing to say.
+            before?.join()
+            val ended = withContext(Dispatchers.IO) {
+                val running = mark.read() ?: return@withContext null
+                val document = DocumentTarget(resolver, running.target, touched = running.opened)
+                val size = File(account.recordings, running.name).length()
+                val whole = running.opened && size > 0 && document.length() == size
+                val result = if (whole) CopyResult(CopyEnd.DONE) else CopyResult(CopyEnd.INTERRUPTED, document.discard())
+                mark.clear()
+                resolver.dropAccess(running.target)
+                RecordingCopy(running.name, size, if (whole) size else 0, result)
+            }
+            // "Saved" would be read as the answer to a tap that came meanwhile, and nothing lies at the place that tap named.
+            if (ended != null) _state.update { if (ended.result?.end == CopyEnd.DONE && it.recordingCopy != null) it else it.copy(recordingCopy = ended) }
+        }
+    }
 
     // ----- The server's teams (slice B4) -----
     // Every team call notes the session it started with. Its answer counts only while that session is still the
@@ -2349,7 +2678,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         folders.moveLegacyInto(target)
                         if (space === target) {
                             val stored = target.store.load()
-                            _state.update { it.copy(matches = stored.matches, teams = stored.teams, draft = stored.draft, recordings = listRecordings()) }
+                            _state.update { it.copy(matches = stored.matches, teams = stored.teams, draft = stored.draft, earlyEnds = stored.knownEarlyEnds(), recordings = listRecordings()) }
                         }
                     }
                 }.isSuccess
@@ -2542,6 +2871,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun switchAccount(next: Session?, nextSpace: AccountSpace?, account: (AccountUi) -> AccountUi) {
         uploadJob?.cancel()
         readJob?.cancel()
+        copyJob?.cancel()
+        copyCheck?.second?.cancel()
+        refusedCopies.clear()
         watchJob?.cancel()
         refreshJob?.cancel()
         // The team calls of the account that leaves stop, and its pending Takım Kur id goes.
@@ -2552,15 +2884,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val stored = nextSpace?.let { runCatching { it.store.load() }.getOrNull() } ?: StoredState()
             _state.update {
                 it.copy(
-                    matches = stored.matches, teams = stored.teams, draft = stored.draft, upload = null, readingVideo = false,
+                    matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, earlyEnds = stored.knownEarlyEnds(), upload = null, readingVideo = false, readingRecording = null,
+                    recordingLengths = emptyMap(), recordingCopy = null,
                     captureEnded = false, videoRead = false, sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
-                    serverTeams = TeamsUi(),
+                    serverTeams = TeamsUi(), phoneCopies = emptyMap(),
                 )
             }
         }
         _analysis.value = AnalysisUi()
         pendingDecision = null
         claimRecording()
+        endInterruptedCopy()
     }
 
     /**

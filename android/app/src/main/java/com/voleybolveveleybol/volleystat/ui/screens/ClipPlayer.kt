@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +38,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -51,72 +57,150 @@ import kotlinx.coroutines.delay
 internal fun playbackDataSource(context: Context, headers: Map<String, String>): DataSource.Factory =
     DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers))
 
-/** A silent player that reads through [playbackDataSource]. */
-@OptIn(UnstableApi::class)
-private fun playbackPlayer(context: Context, headers: Map<String, String>): ExoPlayer =
-    ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(playbackDataSource(context, headers))).build()
+/**
+ * What a player loads ahead of the picture, and what it keeps behind it. The clip of a question is at most 8 seconds long
+ * (CLIP_BEFORE_END_MS and CLIP_AFTER_END_MS in backend/app/jobs.py), so a whole clip stays in memory. Its next round, and a step
+ * back in the range editor, then ask the server for nothing.
+ */
+internal const val PLAYBACK_BUFFER_MS = 10_000
 
 /**
- * Plays one part of the uploaded video in a loop, without sound. The whole video stays on the
- * server; the player asks it for the byte ranges it needs, with [headers] on every request. A tap
- * restarts the clip.
+ * A silent player that reads through [playbackDataSource]. Media3 loads up to 50 seconds ahead on its own, which is several copies
+ * of a clip that repeats, and it throws away what it has shown. A test puts [renderers] of its own here.
  */
-@Composable
-fun ClipPlayer(url: String, startMs: Long, endMs: Long, headers: Map<String, String>, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    var failed by remember { mutableStateOf(false) }
-    val description = stringResource(R.string.review_clip_description)
-    val replay = stringResource(R.string.review_replay)
-    // A new session (another token) needs a new player: the headers are fixed when the player is built.
-    val player = remember(headers) {
-        playbackPlayer(context, headers).apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = 0f
-            playWhenReady = true
-        }
-    }
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
+@OptIn(UnstableApi::class)
+internal fun playbackPlayer(
+    context: Context, headers: Map<String, String>, renderers: RenderersFactory = DefaultRenderersFactory(context),
+): ExoPlayer = ExoPlayer.Builder(context, renderers, DefaultMediaSourceFactory(playbackDataSource(context, headers)))
+    .setLoadControl(
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                PLAYBACK_BUFFER_MS, PLAYBACK_BUFFER_MS,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            )
+            // From the key frame on: without it the kept pictures could not be decoded again.
+            .setBackBuffer(PLAYBACK_BUFFER_MS, true)
+            .build()
+    )
+    .build().apply { volume = 0f }
+
+/** The part of the video one question is about. [question] is the card: two cards of one rally show the same part. */
+data class Clip(val question: String, val url: String, val startMs: Long, val endMs: Long) {
+    fun samePartAs(other: Clip) = url == other.url && startMs == other.startMs && endMs == other.endMs
+}
+
+/** The clip player's hold on a player. It takes any player, so a test can put one in whose state it sets by hand. */
+internal class ClipControl(val player: Player, private val onFailed: () -> Unit) {
+    private var shown: Clip? = null
+
+    /** The clip that could not be played. The failure belongs to the question it happened on and to no other. */
+    var failed by mutableStateOf<Clip?>(null)
+        private set
+
+    init {
+        player.playWhenReady = true
+        player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                failed = true
+                failed = shown
+                onFailed()
             }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
+
+            // The clip starts again by going back, not with the player's own repeat mode: that one opens the video anew for every
+            // round and loads the clip again.
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) player.seekTo(0)
+            }
+        })
     }
-    LaunchedEffect(player, url, startMs, endMs) {
-        failed = false
+
+    /** Puts [clip] on. The next question about the same part lets a clip that runs go on, and starts one that failed again. */
+    fun show(clip: Clip) {
+        if (clip == shown) return
+        val goesOn = failed == null && shown?.samePartAs(clip) == true
+        shown = clip
+        if (!goesOn) start(clip)
+    }
+
+    /** The person asks for the clip again after a failure. */
+    fun retry() {
+        shown?.let(::start)
+    }
+
+    /** The person asks for the clip from its start. */
+    fun replay() {
+        player.seekTo(0)
+        player.play()
+    }
+
+    private fun start(clip: Clip) {
+        failed = null
         player.setMediaItem(
-            MediaItem.Builder().setUri(url)
-                .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).setEndPositionMs(endMs).build())
+            MediaItem.Builder().setUri(clip.url)
+                .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.startMs).setEndPositionMs(clip.endMs).build())
                 .build()
         )
         player.prepare()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { player.pause() }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { player.play() }
 
+    /** A released player drops its listeners itself. */
+    fun release() = player.release()
+}
+
+/**
+ * Plays one part of the match video in a loop, without sound. The video is the phone's own copy or the one on the server
+ * (PlaybackSource). From the server the player asks for the byte ranges it needs, with [headers] on every request. A tap restarts
+ * the clip. [onFailed] hears of every failure: the caller can then name another address, and until it does, the screen shows the
+ * failure with a button that tries again.
+ */
+@Composable
+fun ClipPlayer(clip: Clip, headers: Map<String, String>, onFailed: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val tell by rememberUpdatedState(onFailed)
+    // A new session (another token) needs a new player: the headers are fixed when the player is built.
+    val control = remember(headers) { ClipControl(playbackPlayer(context, headers)) { tell() } }
+    DisposableEffect(control) { onDispose { control.release() } }
+    LaunchedEffect(control, clip) { control.show(clip) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { control.player.pause() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { control.player.play() }
+    ClipView(control, clip, modifier)
+}
+
+/** The picture of the clip, or what stands in its place when it could not be played. */
+@Composable
+internal fun ClipView(control: ClipControl, clip: Clip, modifier: Modifier = Modifier) {
+    val description = stringResource(R.string.review_clip_description)
+    val replay = stringResource(R.string.review_replay)
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        if (failed) {
-            Text(stringResource(R.string.review_clip_failed), style = MaterialTheme.typography.bodyMedium, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
+        if (control.failed == clip) {
+            // A short loss of the connection ends playback for good unless somebody asks for the clip again.
+            PlaybackFailed(stringResource(R.string.review_clip_failed), onRetry = control::retry)
         } else {
             AndroidView(
-                factory = { PlayerView(it).apply { useController = false; this.player = player } },
+                factory = { PlayerView(it).apply { useController = false } },
+                // Another session or another source brings another player, and the view stays the same.
+                update = { it.player = control.player },
                 modifier = Modifier.fillMaxSize().semantics { contentDescription = description }
-                    .clickable(onClickLabel = replay) { player.seekTo(0); player.play() },
+                    .clickable(onClickLabel = replay, onClick = control::replay),
             )
         }
     }
 }
 
+/** What stands in place of a picture that could not be played, on the dark ground of a player. */
+@Composable
+internal fun PlaybackFailed(text: String, onRetry: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = Color.White, textAlign = TextAlign.Center)
+        TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry), color = Color.White) }
+    }
+}
+
 /**
  * The range editor's hold on a player: the whole video, prepared once and then only moved through.
- * It takes any player, so a test can put one in whose state it sets by hand.
+ * It takes any player, so a test can put one in whose state it sets by hand. [onFailed] hears of a
+ * failure and of the place where the picture stood.
  */
-internal class PlayerControl(val player: Player) : VideoControl {
+internal class PlayerControl(val player: Player, private val onFailed: (atMs: Long) -> Unit = {}) : VideoControl {
     override var positionMs by mutableLongStateOf(0L)
         private set
     override var playing by mutableStateOf(false)
@@ -134,6 +218,7 @@ internal class PlayerControl(val player: Player) : VideoControl {
             override fun onPlayerError(error: PlaybackException) {
                 failed = true
                 ready = false
+                onFailed(player.currentPosition)
             }
         })
     }
@@ -182,20 +267,31 @@ internal class PlayerControl(val player: Player) : VideoControl {
     fun release() = player.release()
 }
 
+/** Where the editor's picture stood, and whether it moved, when its player failed. The player that takes over goes on from there. */
+private class Stand(var atMs: Long, var playing: Boolean = true)
+
 /**
  * The video of the range editor, without sound, playing from [startMs]. It is prepared once for
  * the whole file, so moving through it asks the server only for the bytes of the new position.
- * [headers] go with every request, as for [ClipPlayer].
+ * [url], [headers] and [onFailed] are what they are for [ClipPlayer].
  */
 @Composable
-fun rememberEditorVideo(url: String, startMs: Long, headers: Map<String, String>): EditorVideo {
+fun rememberEditorVideo(url: String, startMs: Long, headers: Map<String, String>, onFailed: () -> Unit): EditorVideo {
     val context = LocalContext.current
+    val tell by rememberUpdatedState(onFailed)
+    val stand = remember { Stand(startMs) }
     val control = remember(url, headers) {
-        PlayerControl(playbackPlayer(context, headers).apply { volume = 0f }).apply {
+        lateinit var own: PlayerControl
+        own = PlayerControl(playbackPlayer(context, headers)) { atMs ->
+            stand.atMs = atMs
+            stand.playing = own.playing
+            tell()
+        }
+        own.apply {
             player.setMediaItem(MediaItem.fromUri(url))
             player.prepare()
-            seekTo(startMs, exact = true)
-            play()
+            seekTo(stand.atMs, exact = true)
+            if (stand.playing) play()
         }
     }
     DisposableEffect(control) { onDispose { control.release() } }
@@ -210,7 +306,9 @@ fun rememberEditorVideo(url: String, startMs: Long, headers: Map<String, String>
     return remember(control) {
         EditorVideo(control) {
             AndroidView(
-                factory = { PlayerView(it).apply { useController = false; player = control.player } },
+                factory = { PlayerView(it).apply { useController = false } },
+                // Another source brings another player, and the view stays the same.
+                update = { it.player = control.player },
                 modifier = Modifier.fillMaxSize().semantics { contentDescription = description },
             )
         }

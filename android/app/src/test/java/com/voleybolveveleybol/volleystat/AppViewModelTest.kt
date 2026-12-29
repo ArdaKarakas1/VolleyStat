@@ -1,12 +1,24 @@
 package com.voleybolveveleybol.volleystat
 
 import android.app.Application
+import android.content.pm.ProviderInfo
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.data.CopyMark
+import com.voleybolveveleybol.volleystat.data.CopyResult
+import com.voleybolveveleybol.volleystat.data.HalfFile
+import com.voleybolveveleybol.volleystat.data.PhoneCopy
+import com.voleybolveveleybol.volleystat.data.StandInGallery
+import com.voleybolveveleybol.volleystat.data.StandInStorage
 import com.voleybolveveleybol.volleystat.data.StoredState
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchRecord
@@ -19,6 +31,7 @@ import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.model.status
+import com.voleybolveveleybol.volleystat.ui.SlowGallery
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -34,14 +47,18 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.util.DataSource
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The view model against a scripted stand-in server: what it does with slow, lost and refused
@@ -188,6 +205,359 @@ class AppViewModelTest {
         assertEquals(listOf("B1"), vm.analysis.value.deck!!.cards.map { it.id })
     }
 
+    private fun detailCard(id: String, rally: String, sequence: Int, type: String, answer: String? = null) = card(id, sequence, answer).put("rallyId", "rally-$rally")
+        .put("questionType", type).put("scope", "DETAIL").put("options", JSONArray(if (type == "SCORER") listOf("JERSEY:7", "UNKNOWN_PLAYER") else listOf("ATTACK", "UNSURE")))
+
+    @Test fun theAnswerAboutTheDetailQuestionsIsKeptForTheAccountAndAsksTheServerForTheirCards() {
+        val scopes = CopyOnWriteArrayList<String?>()
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { request ->
+            val scope = request.requestUrl!!.queryParameter("scope").also { scopes += it }
+            ok(if (scope == "ALL") deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)) else deck(card("A1", 1, "HOME"), card("A2", 2)))
+        }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        assertNull("nobody asked this account yet", vm.state.value.detailQuestions)
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        assertEquals("A2", vm.analysis.value.card!!.id)
+
+        vm.setDetailQuestions(true)
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 3 }
+        assertEquals("the person stays on the card the question stood in front of", "A2", vm.analysis.value.card!!.id)
+        assertEquals(listOf("SCORE", "ALL"), scopes.toList())
+
+        // The next start of the app reads the answer and asks for the details from the first card on.
+        val next = AppViewModel(context).also { it.baseUrlOverride = server.url("/v1").toString() }
+        assertEquals(true, next.state.value.detailQuestions)
+        next.watchAnalysis("A", startIfMissing = false)
+        await("the job again") { next.analysis.value.job != null }
+        next.loadReview()
+        await("the cards again") { next.analysis.value.deck != null }
+        assertEquals("A1t", next.analysis.value.card!!.id)
+        assertEquals("ALL", scopes.last())
+    }
+
+    @Test fun withoutCardsTheSwitchAsksTheServerForNothing() {
+        // The report carries the switch too, and there the review may never open.
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        requests.clear()
+        vm.setDetailQuestions(true)
+        settle()
+        assertEquals(true, vm.state.value.detailQuestions)
+        assertFalse(requests.any { it.endsWith("/review-cards") })
+    }
+
+    @Test fun cardsAskedForBeforeTheSwitchDoNotReplaceTheCardsAskedForAfterIt() {
+        val slow = CountDownLatch(1)
+        var reads = 0
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { request ->
+            // The second read asks for the winners alone and answers last.
+            if (++reads == 2) slow.await(8, TimeUnit.SECONDS)
+            ok(if (request.requestUrl!!.queryParameter("scope") == "ALL") deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION")) else deck(card("A1", 1, "HOME")))
+        }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        vm.loadReview(keepCursor = true)
+        await("the slow read") { reads == 2 }
+        vm.setDetailQuestions(true)
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 2 }
+        slow.countDown()
+        settle()
+        assertEquals(listOf("A1", "A1t"), vm.analysis.value.deck!!.cards.map { it.id })
+    }
+
+    @Test fun theReviewOpensOnTheRallyThatStopsTheScoreWhetherItWasSkippedOrLeftUnsure() {
+        var cards = deck(card("A1", 1, "NOT_A_RALLY"), card("A2", 2, "UNSURE"), card("A3", 3))
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { ok(cards) }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+
+        // Without the stop the first open card comes up, which is rally 3. The score stops one rally earlier.
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        assertEquals("A3", vm.analysis.value.card!!.id)
+        vm.loadReview(atScoreStop = true)
+        await("the rally that stops the score") { vm.analysis.value.card?.id == "A2" }
+
+        // Somebody answered it on another phone meanwhile. Nothing stops the score but rally 3 now.
+        cards = deck(card("A1", 1, "NOT_A_RALLY"), card("A2", 2, "HOME"), card("A3", 3))
+        vm.loadReview(atScoreStop = true)
+        await("the rally that stops it now") { vm.analysis.value.card?.id == "A3" }
+        cards = deck(card("A1", 1, "NOT_A_RALLY"), card("A2", 2, "HOME"), card("A3", 3, "AWAY"))
+        vm.loadReview(atScoreStop = true)
+        await("the end of the cards") { vm.analysis.value.card == null }
+        assertEquals(3, vm.analysis.value.cursor)
+    }
+
+    /** A view model that follows job jA of match A and has read its cards. [cards] answers every read with its number, from 1 on. */
+    private fun reviewing(cards: (read: Int, request: RecordedRequest) -> MockResponse): AppViewModel {
+        val reads = AtomicInteger()
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") { cards(reads.incrementAndGet(), it) }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview()
+        await("the first cards") { vm.analysis.value.deck != null }
+        return vm
+    }
+
+    private fun decided() = ok(JSONObject().put("job", job("jA", "video-A", "NEEDS_REVIEW", open = 1)))
+
+    @Test fun cardsThatLeftTheServerBeforeADecisionDoNotBringTheOldQuestionBack() {
+        // The choice of the detail questions reads the cards again while the first one can already be answered.
+        listOf(200, 500).forEach { late ->
+            val slow = CountDownLatch(1)
+            val old = AtomicInteger()
+            on("POST /review-cards/A1/decisions") { decided() }
+            val vm = reviewing { read, _ ->
+                when (read) {
+                    1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                    2 -> {
+                        old.incrementAndGet()
+                        slow.await(8, TimeUnit.SECONDS)
+                        if (late == 200) ok(deck(card("A1", 1), card("A2", 2))) else refuse(late, "INTERNAL")
+                    }
+                    else -> ok(deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)))
+                }
+            }
+            vm.setDetailQuestions(true)
+            await("the slow read") { old.get() == 1 }
+            vm.answerReview("HOME")
+            await("the question after it") { vm.analysis.value.card?.id == "A1t" }
+            slow.countDown()
+            settle()
+            assertEquals("the old answer was a $late", "A1t", vm.analysis.value.card?.id)
+            assertNull("nothing is wrong with the cards on the screen", vm.analysis.value.reviewProblem)
+        }
+    }
+
+    @Test fun aReadFromBeforeADecisionThatFailsSaysNothingWhileTheCardsAfterItAreOnTheirWay() {
+        val old = CountDownLatch(1)
+        val afterTheAnswer = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, _ ->
+            reads.set(read)
+            if (read == 2) old.await(8, TimeUnit.SECONDS)
+            if (read == 3) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            when (read) {
+                1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                2 -> refuse(500, "INTERNAL")
+                else -> ok(deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)))
+            }
+        }
+        vm.setDetailQuestions(true)
+        await("the slow read") { reads.get() == 2 }
+        vm.answerReview("HOME")
+        await("the read after the answer") { reads.get() == 3 }
+        old.countDown()
+        settle()
+        assertNull("the cards of now are still on their way", vm.analysis.value.reviewProblem)
+        assertTrue(vm.analysis.value.readingCards)
+        afterTheAnswer.countDown()
+        await("the question after it") { vm.analysis.value.card?.id == "A1t" }
+        assertNull(vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun theCardsOfAnAnswerThatComeLateLeaveThePersonOnTheCardTheyWentTo() {
+        val afterTheAnswer = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, _ ->
+            reads.set(read)
+            if (read == 2) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            ok(if (read == 1) deck(card("A1", 1), card("A2", 2), card("A3", 3)) else deck(card("A1", 1, "HOME"), card("A2", 2), card("A3", 3)))
+        }
+        vm.answerReview("HOME")
+        await("the read after the answer") { reads.get() == 2 }
+        // The person goes back and opens the review on rally 3. Its cards come first.
+        vm.loadReview(atRally = "rally-A3", screen = "second")
+        await("rally 3") { vm.analysis.value.card?.id == "A3" }
+        assertTrue("the answer is still on its way", vm.analysis.value.saving)
+        afterTheAnswer.countDown()
+        await("the end of the answer") { !vm.analysis.value.saving }
+        assertEquals("the question after rally 1 is not where the person is", "A3", vm.analysis.value.card?.id)
+        assertNull(vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun theEndOfAnAnswerDoesNotTakeAwayThatANewerReadFailed() {
+        val afterTheAnswer = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, _ ->
+            reads.set(read)
+            if (read == 2) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            when (read) {
+                1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                2 -> ok(deck(card("A1", 1, "HOME"), card("A2", 2)))
+                else -> refuse(503, "INTERNAL")
+            }
+        }
+        vm.answerReview("HOME")
+        await("the read after the answer") { reads.get() == 2 }
+        vm.loadReview(keepCursor = true)
+        await("the failure of the newer read") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+        afterTheAnswer.countDown()
+        await("the end of the answer") { !vm.analysis.value.saving }
+        assertEquals("the review goes on after the answered card", "A2", vm.analysis.value.card?.id)
+        assertEquals("with cards that are older than the ones the server has", ReviewProblem.LOAD_FAILED, vm.analysis.value.reviewProblem)
+        assertTrue(vm.analysis.value.cardReads.failed)
+    }
+
+    @Test fun theChoiceMadeBeforeTheFirstCardsCameStillBringsCards() {
+        val first = CountDownLatch(1)
+        val asked = CopyOnWriteArrayList<String?>()
+        on("GET /videos/video-A/analyses/latest") { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        on("GET /analyses/jA/review-cards") {
+            asked += it.requestUrl!!.queryParameter("scope")
+            if (asked.size == 1) first.await(8, TimeUnit.SECONDS)
+            ok(deck(card("A1", 1), card("A2", 2)))
+        }
+        val vm = viewModel(StoredState(matches = listOf(accepted("A"))))
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        vm.loadReview(atRally = "rally-A2")
+        await("the first read") { asked.size == 1 }
+        // The question what to ask is on the screen before the cards are.
+        vm.setDetailQuestions(true)
+        first.countDown()
+        await("the cards") { vm.analysis.value.deck != null }
+        assertEquals(listOf("SCORE", "ALL"), asked.toList())
+        assertEquals("the review still goes to its rally", "A2", vm.analysis.value.card?.id)
+    }
+
+    @Test fun theCardsOfADecisionMadeWithTheOldChoiceLeaveTheScreenToTheReadAfterTheSwitch() {
+        val afterTheAnswer = CountDownLatch(1)
+        val afterTheSwitch = CountDownLatch(1)
+        val asked = CopyOnWriteArrayList<String?>()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, request ->
+            asked += request.requestUrl!!.queryParameter("scope")
+            if (read == 2) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            if (read == 3) afterTheSwitch.await(8, TimeUnit.SECONDS)
+            when (read) {
+                1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                2 -> ok(deck(card("A1", 1, "HOME"), card("A2", 2)))
+                else -> ok(deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION"), card("A2", 2)))
+            }
+        }
+        vm.answerReview("HOME")
+        await("the read after the answer") { asked.size == 2 }
+        vm.setDetailQuestions(true)
+        await("the read after the switch") { asked.size == 3 }
+        assertEquals(listOf("SCORE", "SCORE", "ALL"), asked.toList())
+        afterTheAnswer.countDown()
+        await("the end of the answer") { !vm.analysis.value.saving }
+        settle()
+        assertEquals("the winners alone would step over the type of rally 1", "A1", vm.analysis.value.card?.id)
+        afterTheSwitch.countDown()
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 3 }
+        assertEquals("A1", vm.analysis.value.card?.id)
+    }
+
+    @Test fun anAnswerToACardThatIsNoLongerThereSaysSoAndShowsTheCardsOfNow() {
+        // Another phone joined rally 1 with rally 2, so the card of the first one is gone.
+        on("POST /review-cards/A1/decisions") { refuse(404, "CARD_NOT_FOUND") }
+        val vm = reviewing { read, _ -> ok(if (read == 1) deck(card("A1", 1), card("A2", 2)) else deck(card("A2", 1))) }
+        assertEquals("A1", vm.analysis.value.card?.id)
+        vm.answerReview("HOME")
+        await("the cards of now") { vm.analysis.value.deck!!.cards.size == 1 }
+        assertEquals("A2", vm.analysis.value.card?.id)
+        assertFalse(vm.analysis.value.saving)
+        assertEquals("the person hears why another card stands there", ReviewProblem.CARD_GONE, vm.analysis.value.reviewProblem)
+        vm.moveReview(1)
+        assertNull("it was said about one answer", vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun aCardThatChangedElsewhereIsReadAgainAndTheScreenStillSaysSo() {
+        on("POST /review-cards/A1/decisions") { refuse(409, "REVIEW_STALE_VERSION") }
+        val vm = reviewing { read, _ -> ok(if (read == 1) deck(card("A1", 1), card("A2", 2)) else deck(card("A1", 1, "AWAY"), card("A2", 2))) }
+        vm.answerReview("HOME")
+        await("the card of now") { vm.analysis.value.card?.answer == "AWAY" }
+        assertEquals("A1", vm.analysis.value.card?.id)
+        assertEquals(ReviewProblem.STALE, vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun aReviewThatCouldNotReadItsCardsStillGoesToTheRallyItWasOpenedFor() {
+        listOf(true, false).forEach { scoreStop ->
+            var down = false
+            val vm = reviewing { _, _ -> if (down) refuse(503, "INTERNAL") else ok(deck(card("A1", 1, "HOME"), card("A2", 2, "UNSURE"), card("A3", 3))) }
+            assertEquals("the cards of an earlier visit are in memory", "A3", vm.analysis.value.card?.id)
+
+            down = true
+            if (scoreStop) vm.loadReview(atScoreStop = true) else vm.loadReview(atRally = "rally-A2")
+            await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            assertEquals("A3", vm.analysis.value.card?.id)
+            vm.retryReview("A")
+            settle()
+            down = false
+            vm.retryReview("A")
+            await("the rally it was opened for, by the score $scoreStop") { vm.analysis.value.card?.id == "A2" }
+
+            // From here on the person decides where to go. A later failure and its retry change nothing about that.
+            vm.moveReview(1)
+            down = true
+            vm.loadReview(keepCursor = true)
+            await("the next failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            down = false
+            vm.retryReview("A")
+            await("the cards") { vm.analysis.value.reviewProblem == null && !vm.analysis.value.readingCards }
+            assertEquals("A3", vm.analysis.value.card?.id)
+        }
+    }
+
+    @Test fun aPersonWhoWentOnFromTheOldCardsIsNotTakenBackByTheRetry() {
+        var down = false
+        on("POST /review-cards/A3/decisions") { decided() }
+        listOf<(AppViewModel) -> Unit>({ it.moveReview(-1); it.moveReview(1) }, { it.answerReview("HOME") }).forEachIndexed { way, goOn ->
+            down = false
+            val vm = reviewing { _, _ -> if (down) refuse(503, "INTERNAL") else ok(deck(card("A1", 1, "HOME"), card("A2", 2, "UNSURE"), card("A3", 3))) }
+            down = true
+            vm.loadReview(atScoreStop = true)
+            await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            goOn(vm)
+            await("the end of it") { !vm.analysis.value.saving }
+            down = false
+            vm.retryReview("A")
+            await("the cards") { vm.analysis.value.reviewProblem == null && !vm.analysis.value.readingCards }
+            assertEquals("way $way", "A3", vm.analysis.value.card?.id)
+        }
+    }
+
+    @Test fun cardsThatDidNotComeStayAFailureOfEveryCardUntilTheyCome() {
+        var down = false
+        val vm = reviewing { _, request ->
+            if (down) refuse(503, "INTERNAL")
+            else ok(if (request.requestUrl!!.queryParameter("scope") == "ALL") deck(card("A1", 1, "HOME"), detailCard("A1t", "A1", 1, "TERMINAL_ACTION")) else deck(card("A1", 1, "HOME")))
+        }
+        assertNull("past the last card", vm.analysis.value.card)
+        down = true
+        vm.setDetailQuestions(true)
+        assertTrue("the cards on the screen are older than the choice", vm.analysis.value.readingCards)
+        await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+        assertFalse(vm.analysis.value.readingCards)
+        vm.moveReview(-1)
+        vm.moveReview(1)
+        assertEquals("the end does not come back as if everything was decided", ReviewProblem.LOAD_FAILED, vm.analysis.value.reviewProblem)
+
+        down = false
+        vm.retryReview("A")
+        assertTrue(vm.analysis.value.readingCards)
+        await("the cards with their details") { vm.analysis.value.deck!!.cards.size == 2 }
+        assertNull(vm.analysis.value.reviewProblem)
+        assertFalse(vm.analysis.value.readingCards)
+        assertEquals("past the last card stays there", 2, vm.analysis.value.cursor)
+    }
+
     @Test fun aStoredDecisionWhoseCardReloadFailedIsNotReportedAsUnsavedAndTheSameTapReusesItsKey() {
         val keys = CopyOnWriteArrayList<String>()
         var cardLoads = 0
@@ -286,6 +656,529 @@ class AppViewModelTest {
         vm.discardDraft()
         vm.deleteRecording(ofDraft.path)
         assertFalse(ofDraft.exists())
+    }
+
+    private fun logout(vm: AppViewModel) {
+        on("POST /auth/logout") { MockResponse().setResponseCode(204) }
+        vm.logout()
+        await("the logout") { vm.state.value.account.user == null && !vm.state.value.account.busy }
+    }
+
+    /** The account of [TestAccounts.SESSION] comes back. */
+    private fun login(vm: AppViewModel) {
+        val id = TestAccounts.SESSION.userId
+        on("POST /auth/login") {
+            ok(
+                JSONObject().put("user", JSONObject().put("id", id).put("username", id).put("displayName", id).put("passwordTemporary", false))
+                    .put("session", JSONObject().put("token", "token-2").put("expiresAt", "2099-01-01T00:00:00Z")).put("deviceToken", "device-2")
+            )
+        }
+        vm.login(id, "bir iki uc dort")
+        await("the login") { vm.state.value.account.user?.id == id && !vm.state.value.account.busy }
+    }
+
+    private val videoBytes = ByteArray(5_000) { (it % 251).toByte() }
+
+    private fun digest(of: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(of).joinToString("") { "%02x".format(it) }
+
+    /** A match whose video of [videoBytes] the server holds and has accepted. */
+    private fun played(location: String, source: VideoSource) = accepted("A").copy(
+        video = LocalVideo(location, source, "mac.mp4", videoBytes.size.toLong(), "video/mp4", null, null, null, null),
+        session = UploadSession(digest(videoBytes), "server-A", "upload-A", videoBytes.size.toLong()),
+    )
+
+    private fun recording(name: String = "kayit-1.mp4") = File(TestAccounts.space(context).recordings.apply { mkdirs() }, name).apply { writeBytes(videoBytes) }
+
+    @Test fun aRecordingOnThisPhoneIsWhatThePlayersReadUntilOneOfThemFails() {
+        val file = recording()
+        val vm = viewModel(StoredState(matches = listOf(played(file.path, VideoSource.CAMERA))))
+        assertFalse("nobody has looked yet", "A" in vm.state.value.phoneCopies)
+
+        vm.findPhoneCopy("A")
+        assertEquals(android.net.Uri.fromFile(file).toString(), vm.state.value.phoneCopies["A"])
+
+        vm.phoneCopyFailed("A")
+        assertNull(vm.state.value.phoneCopies["A"])
+        vm.findPhoneCopy("A")
+        assertNull("the next screen does not try the same file again", vm.state.value.phoneCopies["A"])
+    }
+
+    @Test fun aNewSessionTriesThePhonesCopyAgain() {
+        val file = recording()
+        val vm = viewModel(StoredState(matches = listOf(played(file.path, VideoSource.CAMERA))))
+        vm.phoneCopyFailed("A")
+        logout(vm)
+        login(vm)
+        vm.findPhoneCopy("A")
+        assertEquals(Uri.fromFile(file).toString(), vm.state.value.phoneCopies["A"])
+    }
+
+    @Test fun aRecordingDeletedInProfilLeavesThePlayersToTheServer() {
+        val file = recording()
+        val vm = viewModel(StoredState(matches = listOf(played(file.path, VideoSource.CAMERA))))
+        vm.findPhoneCopy("A")
+        vm.deleteRecording(file.path)
+        vm.findPhoneCopy("A")
+        assertTrue("A" in vm.state.value.phoneCopies)
+        assertNull(vm.state.value.phoneCopies["A"])
+    }
+
+    private fun File.playable() = apply {
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(path), MediaMetadataRetriever.METADATA_KEY_DURATION, "2400000")
+        ShadowMediaMetadataRetriever.addFrame(DataSource.toDataSource(path), 1_000_000, Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888))
+    }
+
+    /** What the phone says of a file it can not read. It takes until the latch opens to find that out. */
+    private class SlowToFail : RuntimeException() {
+        @Volatile var gate: CountDownLatch? = null
+        override fun fillInStackTrace(): Throwable = apply { gate?.await(20, TimeUnit.SECONDS) }
+    }
+
+    @Test fun aRecordingNoMatchUsesGoesIntoTheSetupWithTheMarkOfItsEnd() {
+        val free = recording("kayit-1.mp4").playable()
+        val ofMatch = recording("kayit-2.mp4").playable()
+        val damaged = recording("kayit-3.mp4")
+        val vm = viewModel(StoredState(matches = listOf(played(ofMatch.path, VideoSource.CAMERA)), draft = Draft(homeTeam = "Ev"), earlyEnds = mapOf(free.name to EarlyEnd.SPACE)))
+        vm.readRecordingLengths()
+        await("the lengths") { vm.state.value.recordingLengths.size == 3 }
+        assertEquals(mapOf(free.path to 2_400_000L, ofMatch.path to 2_400_000L, damaged.path to null), vm.state.value.recordingLengths)
+
+        vm.useRecording(ofMatch.path)
+        assertFalse("the file belongs to a match", vm.state.value.readingVideo)
+        vm.useRecording(damaged.path)
+        await("the end of the reading") { !vm.state.value.readingVideo }
+        assertNull("nothing plays this file", vm.state.value.draft.video)
+
+        vm.useRecording(free.path)
+        await("the video of the setup") { vm.state.value.draft.video != null }
+        val video = vm.state.value.draft.video!!
+        assertEquals(listOf<Any?>(free.path, VideoSource.CAMERA, 2_400_000L, EarlyEnd.SPACE), listOf(video.location, video.source, video.durationMs, video.earlyEnd))
+        assertEquals("the setup keeps what the person typed", "Ev", vm.state.value.draft.homeTeam)
+        assertEquals(RecordingUse.SETUP, vm.state.value.recordingUse(free.path))
+    }
+
+    @Test fun aRecordingThePhoneReadsForTheSetupStaysUntilTheReadEnds() {
+        val file = recording()
+        val slow = SlowToFail().apply { gate = CountDownLatch(1) }
+        ShadowMediaMetadataRetriever.addException(DataSource.toDataSource(file.path), slow)
+        val vm = viewModel(StoredState())
+        vm.useRecording(file.path)
+        assertTrue(vm.state.value.readingVideo)
+        assertTrue("Profil offers no deletion of it", vm.state.value.recordingInUse(vm.state.value.recordings.single()))
+        vm.deleteRecording(file.path)
+        assertTrue("the phone still reads the file", file.exists())
+
+        slow.gate!!.countDown()
+        await("the end of the reading") { !vm.state.value.readingVideo }
+        vm.deleteRecording(file.path)
+        assertFalse("nothing holds a recording the setup did not take", file.exists())
+    }
+
+    @Test fun aRecordingOfAnOlderVersionTheSetupWaitedForKeepsTheMarkOfItsEnd() {
+        // Version 0.10.1 kept the mark on the setup alone. The app ended before that recording reached its setup.
+        val cut = recording("kayit-1.mp4").playable()
+        val other = recording("kayit-2.mp4").playable()
+        val vm = viewModel(StoredState(draft = Draft(homeTeam = "Ev", pendingCapturePath = cut.path, pendingEarlyEnd = EarlyEnd.SPACE)))
+        await("the recording") { vm.state.value.draft.video?.earlyEnd == EarlyEnd.SPACE }
+        vm.useRecording(other.path)
+        await("the other recording") { vm.state.value.draft.video?.location == other.path }
+        assertEquals("Profil still says how the first one ended", mapOf(cut.name to EarlyEnd.SPACE), vm.state.value.earlyEnds)
+    }
+
+    @Test fun aRecordingRemembersHowItEndedUntilItIsDeleted() {
+        val vm = viewModel(StoredState())
+        val cut = vm.prepareCapture().apply { writeBytes(videoBytes) }
+        assertEquals("a process that dies now leaves the mark", EarlyEnd.UNKNOWN, TestAccounts.space(context).store.load().earlyEnds[cut.name])
+        vm.onCaptureFinished(EarlyEnd.SPACE)
+        await("the first recording") { vm.state.value.draft.video != null }
+        assertEquals(mapOf(cut.name to EarlyEnd.SPACE), vm.state.value.earlyEnds)
+
+        Thread.sleep(2)  // the file is named after the clock
+        val whole = vm.prepareCapture().apply { writeBytes(videoBytes) }
+        vm.onCaptureFinished()
+        await("the second recording") { vm.state.value.draft.video?.location == whole.path }
+        assertEquals(mapOf(cut.name to EarlyEnd.SPACE), vm.state.value.earlyEnds)
+
+        vm.deleteRecording(cut.path)
+        assertEquals(emptyMap<String, EarlyEnd>(), TestAccounts.space(context).store.load().earlyEnds)
+    }
+
+    private fun pictures() = TestAccounts.space(context).thumbnails.listFiles().orEmpty().map { it.path }
+
+    /** A setup whose video is [file], with the picture the app took from it. */
+    private fun setupWith(file: File): Draft {
+        val picture = File(TestAccounts.space(context).thumbnails.apply { mkdirs() }, "kare.jpg").apply { writeBytes(ByteArray(4)) }
+        return Draft(homeTeam = "Ev", video = video(file.path).copy(thumbnailPath = picture.path))
+    }
+
+    @Test fun aDeletedSetupTakesItsPictureAlongAndLeavesTheRecording() {
+        Robolectric.buildContentProvider(SlowGallery::class.java).create(ProviderInfo().apply { authority = "slow.gallery"; grantUriPermissions = true })
+        val held = CountDownLatch(1).also { SlowGallery.held = it }
+        try {
+            val picked = Uri.parse("content://slow.gallery/1")
+            ShadowMediaMetadataRetriever.addFrame(context, picked, 1_000_000, Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888))
+            val file = recording().playable()
+            val vm = viewModel(StoredState(draft = setupWith(file)))
+            // The phone still reads another video for this setup.
+            val asked = SlowGallery.asked
+            vm.onVideoPicked(picked)
+            await("the read") { SlowGallery.asked > asked }
+            assertTrue(vm.state.value.readingVideo)
+            vm.discardDraft()
+            assertEquals("the picture of the setup", emptyList<String>(), pictures())
+            held.countDown()
+            settle()
+            assertFalse("a late read starts no new setup", vm.state.value.draft.started)
+            assertFalse(vm.state.value.readingVideo)
+            assertEquals("the picture of the late read", emptyList<String>(), pictures())
+            assertEquals(listOf(file.name), vm.state.value.recordings.map { it.name })
+            assertEquals(RecordingUse.FREE, vm.state.value.recordingUse(file.path))
+        } finally {
+            SlowGallery.held = null
+        }
+    }
+
+    @Test fun aVideoThatTakesThePlaceOfAnotherInTheSetupTakesItsPictureAway() {
+        val file = recording().playable()
+        val other = recording("kayit-2.mp4").playable()
+        val vm = viewModel(StoredState(draft = setupWith(file)))
+        vm.useRecording(other.path)
+        await("the other recording") { vm.state.value.draft.video?.location == other.path }
+        await("the end of the old picture") { pictures() == listOf(vm.state.value.draft.video!!.thumbnailPath) }
+        vm.discardDraft()
+        assertEquals(emptyList<String>(), pictures())
+        assertEquals(setOf(file.name, other.name), vm.state.value.recordings.map { it.name }.toSet())
+    }
+
+    @Test fun aReadThatFailsLeavesTheVideoOfTheSetupAndItsPicture() {
+        val file = recording().playable()
+        val damaged = recording("kayit-2.mp4")
+        val setup = setupWith(file)
+        val vm = viewModel(StoredState(draft = setup))
+        vm.useRecording(damaged.path)
+        await("the end of the reading") { !vm.state.value.readingVideo }
+        assertEquals(setup.video, vm.state.value.draft.video)
+        assertEquals(listOf(setup.video!!.thumbnailPath), pictures())
+    }
+
+    @Test fun aDeletedSetupTakesTheEmptyFileOfARecordingThatNeverBeganAlong() {
+        val vm = viewModel(StoredState())
+        val empty = vm.prepareCapture().apply { createNewFile() }
+        vm.discardDraft()
+        assertFalse(empty.exists())
+
+        Thread.sleep(2)  // the file is named after the clock
+        val begun = vm.prepareCapture().apply { writeBytes(videoBytes) }
+        vm.discardDraft()
+        assertTrue("what was filmed stays in Profil", begun.exists())
+    }
+
+    private fun copyMark() = CopyMark(TestAccounts.space(context).copyMark)
+    private fun storage() = StandInStorage.open(File(context.cacheDir, "Download-${System.nanoTime()}"))
+    private fun ended(vm: AppViewModel): CopyResult {
+        await("the end of the copy") { vm.state.value.recordingCopy?.running == false }
+        return vm.state.value.recordingCopy!!.result!!
+    }
+
+    @Test fun aCopyReachesTheNamedFileAndHoldsTheRecordingMeanwhile() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        val place = storage.named("mac.mp4")
+        vm.saveCopy(file.path, place)
+        await("the first byte") { storage.writes == 1 }
+        assertTrue(vm.state.value.recordingCopy!!.running)
+        assertEquals("a killed app finds what it left", CopyMark.Running(place, "kayit-1.mp4", opened = false), copyMark().read())
+        assertEquals("and may still take it away", listOf(place), context.contentResolver.persistedUriPermissions.map { it.uri })
+        vm.deleteRecording(file.path)
+        assertTrue("the copy still reads the file", file.exists())
+        // One copy at a time. The file the dialog made for the second one does not stay behind empty.
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        await("the end of the empty file") { !File(storage.folder, "ikinci.mp4").exists() }
+
+        storage.lookGate = CountDownLatch(1)
+        storage.gate!!.countDown()
+        await("the last byte") { File(storage.folder, "mac.mp4").length() == file.length() }
+        assertEquals("from here on the file is the app's own", true, copyMark().read()?.opened)
+        storage.lookGate!!.countDown()
+        assertEquals(CopyResult(CopyEnd.DONE), ended(vm))
+        assertTrue(videoBytes.contentEquals(File(storage.folder, "mac.mp4").readBytes()))
+        assertNull(copyMark().read())
+        assertEquals("the app never looks at the copy again", 0, context.contentResolver.persistedUriPermissions.size)
+        vm.deleteRecording(file.path)
+        assertFalse(file.exists())
+    }
+
+    @Test fun aCopyThePersonStopsLeavesNoFile() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        vm.stopCopy()
+        storage.gate!!.countDown()
+        assertEquals(CopyResult(CopyEnd.STOPPED, HalfFile.GONE), ended(vm))
+        assertFalse(File(storage.folder, "mac.mp4").exists())
+        assertNull(copyMark().read())
+
+        storage.gate = null
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        assertEquals("the stop was for the first copy", CopyResult(CopyEnd.DONE), ended(vm))
+    }
+
+    @Test fun theNextStartTakesAwayTheHalfFileOfAKilledApp() {
+        val storage = storage()
+        recording()
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), "kayit-1.mp4", opened = true))
+        val half = File(storage.folder, "mac.mp4").apply { writeBytes(ByteArray(100)) }
+        val vm = viewModel(StoredState())
+        assertEquals(CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE), ended(vm))
+        assertEquals("kayit-1.mp4", vm.state.value.recordingCopy!!.name)
+        assertFalse(half.exists())
+        assertNull(copyMark().read())
+        assertNull("the start after that has nothing to say", viewModel(TestAccounts.space(context).store.load()).state.value.recordingCopy)
+    }
+
+    @Test fun aKilledAppLeavesAnOlderFileItsCopyHadNotOpened() {
+        val storage = storage()
+        val older = File(storage.folder, "gecen-hafta.mp4").apply { writeBytes(ByteArray(1_234)) }
+        copyMark().set(CopyMark.Running(storage.named("gecen-hafta.mp4"), "kayit-1.mp4"))
+        assertEquals(CopyResult(CopyEnd.INTERRUPTED), ended(viewModel(StoredState())))
+        assertEquals("the person chose this name for the copy, and no byte of the copy came", 1_234L, older.length())
+        assertNull(copyMark().read())
+
+        // The empty file the dialog made is nobody's.
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), "kayit-1.mp4"))
+        assertEquals(CopyResult(CopyEnd.INTERRUPTED), ended(viewModel(StoredState())))
+        assertFalse(File(storage.folder, "mac.mp4").exists())
+    }
+
+    @Test fun aCopyThatWasWholeWhenTheAppWasKilledCountsAsDone() {
+        val storage = storage()
+        val file = recording()
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), file.name, opened = true))
+        val copy = File(storage.folder, "mac.mp4").apply { writeBytes(videoBytes) }
+        assertEquals(CopyResult(CopyEnd.DONE), ended(viewModel(StoredState())))
+        assertTrue(videoBytes.contentEquals(copy.readBytes()))
+        assertNull(copyMark().read())
+
+        // Without the recording nothing says how long a whole copy is.
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), "kayit-7.mp4", opened = true))
+        assertEquals(CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE), ended(viewModel(StoredState())))
+        assertFalse(copy.exists())
+
+        // Nor is an empty document as long as a recording that is not there.
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), "kayit-7.mp4", opened = true))
+        assertEquals(0L, copy.length())
+        assertEquals(CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE), ended(viewModel(StoredState())))
+        assertFalse(copy.exists())
+    }
+
+    @Test fun aSessionThatComesBackWhileItsCopyStillEndsHearsOfNoClosedApp() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        logout(vm)
+        login(vm)
+        storage.gate!!.countDown()
+        await("the end of the half file") { !File(storage.folder, "mac.mp4").exists() }
+        await("the end of the mark") { copyMark().read() == null }
+        settle()
+        assertNull("the person ended the session, and the app was open all the time", vm.state.value.recordingCopy)
+
+        storage.gate = null
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        assertEquals("the next copy can run", CopyResult(CopyEnd.DONE), ended(vm))
+    }
+
+    @Test fun aCopyThatHasToMakeWayForTheEndOfAnEarlierOneIsAnsweredWithAWord() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        logout(vm)
+        login(vm)
+        // The storage still holds the first copy, which no screen shows any more, so the button is there to be tapped.
+        assertNull(vm.state.value.recordingCopy)
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals("kayit-1.mp4", vm.state.value.recordingCopy?.name)
+        assertEquals(CopyResult(CopyEnd.FAILED), ended(vm))
+        await("the end of the empty file") { !File(storage.folder, "ikinci.mp4").exists() }
+
+        storage.gate!!.countDown()
+        await("the end of the half file") { !File(storage.folder, "mac.mp4").exists() }
+        await("the end of the mark") { copyMark().read() == null }
+        settle()
+        assertEquals("the end of the first copy says nothing about the second", CopyResult(CopyEnd.FAILED), vm.state.value.recordingCopy?.result)
+        storage.gate = null
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals("the next try works", CopyResult(CopyEnd.DONE), ended(vm))
+    }
+
+    @Test fun aWholeCopyOfAClosedAppDoesNotAnswerForTheTapThatCameAfterIt() {
+        val storage = storage()
+        val file = recording()
+        // The app was closed at the last step of a copy, and the storage answers slowly after the next start.
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), file.name, opened = true))
+        val first = File(storage.folder, "mac.mp4").apply { writeBytes(videoBytes) }
+        storage.lookGate = CountDownLatch(1)
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals(CopyResult(CopyEnd.FAILED), ended(vm))
+        await("the end of the empty file") { !File(storage.folder, "ikinci.mp4").exists() }
+
+        storage.lookGate!!.countDown()
+        await("the end of the mark") { copyMark().read() == null }
+        settle()
+        assertEquals("nothing lies at the place the person named last", CopyResult(CopyEnd.FAILED), vm.state.value.recordingCopy?.result)
+        assertTrue("the first copy is whole and stays", videoBytes.contentEquals(first.readBytes()))
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals("the next try works", CopyResult(CopyEnd.DONE), ended(vm))
+    }
+
+    @Test fun aPlaceNamedAfterTheSessionEndedKeepsNoEmptyFile() {
+        val file = recording()
+        val storage = storage()
+        val vm = viewModel(StoredState())
+        logout(vm)
+        // The save dialog was still open.
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the end of the empty file") { !File(storage.folder, "mac.mp4").exists() }
+        assertNull(vm.state.value.recordingCopy)
+        assertEquals(0, storage.writes)
+    }
+
+    @Test fun theEndOfTheSessionEndsTheCopyAndTakesItsFileAway() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        logout(vm)
+        assertNull(vm.state.value.recordingCopy)
+        storage.gate!!.countDown()
+        await("the end of the half file") { !File(storage.folder, "mac.mp4").exists() }
+        await("the end of the mark") { copyMark().read() == null }
+        settle()
+        assertNull("the next account hears nothing of it", vm.state.value.recordingCopy)
+    }
+
+    @Test fun aGalleryVideoIsReadOnceBeforeThePlayersMayHaveIt() {
+        val gallery = StandInGallery.open()
+        gallery.file = recording("gallery.mp4")
+        gallery.gate = CountDownLatch(1)
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.findPhoneCopy("A")
+        assertTrue("the players start with the server meanwhile", "A" in vm.state.value.phoneCopies)
+        assertNull(vm.state.value.phoneCopies["A"])
+
+        gallery.gate!!.countDown()
+        await("the proof") { vm.state.value.phoneCopies["A"] == StandInGallery.PICKED }
+
+        // The next screen asks again. The proof stands, and the permission is looked at.
+        val looks = gallery.opened
+        vm.findPhoneCopy("A")
+        settle()
+        assertEquals(StandInGallery.PICKED, vm.state.value.phoneCopies["A"])
+        assertEquals("the whole match is not read again", looks + 1, gallery.opened)
+        gallery.permitted = false
+        vm.findPhoneCopy("A")
+        await("the end of the permission") { vm.state.value.phoneCopies["A"] == null }
+    }
+
+    @Test fun aGalleryVideoThatChangedPlaysFromTheServerWhileThePhoneReadsItAgain() {
+        val gallery = StandInGallery.open()
+        val file = recording("gallery.mp4").also { it.setLastModified(1_700_000_000_000) }
+        gallery.file = file
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.phoneCopy = PhoneCopy(context.contentResolver, changedAt = { file.lastModified() / 1000 })
+        vm.findPhoneCopy("A")
+        await("the proof") { vm.state.value.phoneCopies["A"] == StandInGallery.PICKED }
+
+        // Holds the phone up at its look at the file, and then a second time where it opens the file to read it.
+        fun lookAgain(): CountDownLatch {
+            val look = CountDownLatch(1)
+            val looks = gallery.opened
+            gallery.gate = look
+            vm.findPhoneCopy("A")
+            await("the look at the file") { gallery.opened == looks + 1 }
+            assertEquals("a clip that plays goes on while the phone only looks", StandInGallery.PICKED, vm.state.value.phoneCopies["A"])
+            return CountDownLatch(1).also { gallery.gate = it; look.countDown() }
+        }
+        val unchanged = gallery.opened + 1
+        lookAgain()
+        settle()
+        assertEquals("the file is the one from before", unchanged, gallery.opened)
+        assertEquals(StandInGallery.PICKED, vm.state.value.phoneCopies["A"])
+
+        // Another app writes another video of the same length into the file.
+        file.writeBytes(videoBytes.copyOf().also { it[4_999] = 1 })
+        file.setLastModified(1_700_000_100_000)
+        val changed = gallery.opened + 2
+        val read = lookAgain()
+        await("the second read") { gallery.opened == changed }
+        settle()
+        assertTrue("A" in vm.state.value.phoneCopies)
+        assertNull("nothing says yet that this is the server's video", vm.state.value.phoneCopies["A"])
+        read.countDown()
+        settle()
+        assertNull("it is not", vm.state.value.phoneCopies["A"])
+    }
+
+    @Test fun aProofThatArrivesAfterAPlayerFailedOnTheCopyDoesNotBringItBack() {
+        val gallery = StandInGallery.open()
+        gallery.file = recording("gallery.mp4")
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.findPhoneCopy("A")
+        await("the proof") { vm.state.value.phoneCopies["A"] == StandInGallery.PICKED }
+        // The next screen has the phone look at the file once more, and meanwhile its player fails on it.
+        gallery.gate = CountDownLatch(1)
+        vm.findPhoneCopy("A")
+        vm.phoneCopyFailed("A")
+        gallery.gate!!.countDown()
+        settle()
+        assertNull(vm.state.value.phoneCopies["A"])
+    }
+
+    @Test fun theLookAtAGalleryVideoEndsWithTheSession() {
+        val gallery = StandInGallery.open()
+        gallery.file = recording("gallery.mp4")
+        gallery.gate = CountDownLatch(1)
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.findPhoneCopy("A")
+        await("the look at the file") { gallery.opened == 1 }
+        logout(vm)
+        gallery.gate!!.countDown()
+        settle()
+        assertEquals("the next account hears nothing of the video", emptyMap<String, String?>(), vm.state.value.phoneCopies)
+    }
+
+    @Test fun anotherVideoOfTheSameLengthIsNeverShownInThePlaceOfTheServers() {
+        val gallery = StandInGallery.open()
+        gallery.file = recording("gallery.mp4").apply { writeBytes(videoBytes.copyOf().also { it[4_999] = 1 }) }
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.findPhoneCopy("A")
+        await("the look at the file") { gallery.opened > 0 }
+        settle()
+        assertNull(vm.state.value.phoneCopies["A"])
+
+        val looks = gallery.opened
+        vm.findPhoneCopy("A")
+        settle()
+        assertEquals("a file that failed the comparison is not read again", looks, gallery.opened)
+    }
+
+    @Test fun aMatchTheServerHasNotAcceptedHasNoCopyToPlay() {
+        val file = recording()
+        val open = played(file.path, VideoSource.CAMERA)
+        val vm = viewModel(StoredState(matches = listOf(open.copy(check = null), open.copy(localId = "Q", check = open.check!!.copy(status = VideoCheck.QUARANTINED)))))
+        listOf("A", "Q").forEach { id ->
+            vm.findPhoneCopy(id)
+            assertNull(id, vm.state.value.phoneCopies[id])
+        }
     }
 
     @Test fun removingAMatchDeletesTheWholeMatchOnTheServerAndForgetsItOnlyThen() {
@@ -714,6 +1607,104 @@ class AppViewModelTest {
 
         // A moved start reopens no question. The review shows the rally the user corrected, not the first open card.
         assertEquals("c2", vm.analysis.value.card!!.id)
+    }
+
+    @Test fun aCorrectionMadeFromTheOldCardsGoesOnWithoutTheRallyTheReviewWasOpenedFor() {
+        // The review was opened for rally 2, its first read failed, and the person corrects rally 3 from the card that was still there.
+        listOf(true, false).forEach { cardsComeAfterIt ->
+            val vm = withRallyList { rallies(3, rally("rally-c1", 1, 2_000, 9_000), rally("rally-c2", 2, 15_000, 24_000), rally("rally-c3", 3, 30_000, 41_000)) }
+            var down = false
+            on("GET /analyses/J/review-cards") { if (down) refuse(503, "INTERNAL") else ok(deck(card("c1", 1, "HOME"), card("c2", 2, "UNSURE"), card("c3", 3))) }
+            on("POST /rallies/rally-c3/move") { down = !cardsComeAfterIt; ok(corrected(job("J", "video-A", "NEEDS_REVIEW"), rally("rally-c3", 3, 30_000, 38_000))) }
+            vm.loadReview()
+            await("the cards") { vm.analysis.value.card?.id == "c3" }
+            down = true
+            vm.loadReview(atRally = "rally-c2", screen = "second")
+            await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            assertEquals(ReviewGoal("second", atRally = "rally-c2"), vm.analysis.value.reviewGoal)
+            var done = false
+            vm.moveRally("rally-c3", 30_000, 38_000, "editor") { done = true }
+            await("the correction") { done }
+            assertNull("cards after the correction: $cardsComeAfterIt", vm.analysis.value.reviewGoal)
+            assertEquals("the review counts as opened, though its first cards never came", "second", vm.analysis.value.reviewOpenedOn)
+
+            down = false
+            vm.retryReview("A")
+            await("the cards of now") { !vm.analysis.value.cardReads.failed && !vm.analysis.value.readingCards && vm.analysis.value.reviewProblem == null }
+            assertEquals("cards after the correction: $cardsComeAfterIt", "c3", vm.analysis.value.card?.id)
+        }
+    }
+
+    @Test fun cardsThatLeftTheServerBeforeACorrectionDoNotTakeThePlaceOfTheOnesAfterIt() {
+        val vm = withRallyList { rallies(3, rally("rally-c1", 1, 2_000, 9_000), rally("rally-c2", 2, 15_000, 24_000)) }
+        val slow = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("GET /analyses/J/review-cards") {
+            when (reads.incrementAndGet()) {
+                1 -> ok(deck(card("c1", 1), card("c2", 2)))
+                2 -> { slow.await(8, TimeUnit.SECONDS); ok(deck(card("c1", 1), card("c2", 2))) }
+                else -> ok(deck(card("c1", 1), card("c2", 2), card("c-new", 3)))
+            }
+        }
+        on("POST /rallies/rally-c2/split") { ok(corrected(job("J", "video-A", "NEEDS_REVIEW"), rally("rally-c2", 2, 15_000, 20_000))) }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        vm.loadReview(keepCursor = true)
+        await("the slow read") { reads.get() == 2 }
+        var done = false
+        vm.splitRally("rally-c2", 20_000) { done = true }
+        await("the correction") { done }
+        assertEquals("c2", vm.analysis.value.card!!.id)
+        slow.countDown()
+        settle()
+        assertEquals("the two halves of the rally stay two questions", listOf("c1", "c2", "c-new"), vm.analysis.value.deck!!.cards.map { it.id })
+        assertFalse(vm.analysis.value.readingCards)
+    }
+
+    @Test fun theCardsOfACorrectionMadeWithTheOldChoiceLeaveTheScreenToTheReadAfterTheSwitch() {
+        val vm = withRallyList { rallies(3, rally("rally-c1", 1, 2_000, 9_000), rally("rally-c2", 2, 15_000, 24_000)) }
+        val afterTheCorrection = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("GET /analyses/J/review-cards") {
+            when (reads.incrementAndGet()) {
+                1 -> ok(deck(card("c1", 1, "HOME"), card("c2", 2)))
+                2 -> { afterTheCorrection.await(8, TimeUnit.SECONDS); ok(deck(card("c1", 1, "HOME"), card("c2", 2))) }
+                else -> ok(deck(card("c1", 1, "HOME"), detailCard("c1t", "c1", 1, "TERMINAL_ACTION"), card("c2", 2)))
+            }
+        }
+        on("POST /rallies/rally-c2/split") { ok(corrected(job("J", "video-A", "NEEDS_REVIEW"), rally("rally-c2", 2, 15_000, 20_000))) }
+        vm.loadReview()
+        await("the cards") { vm.analysis.value.deck != null }
+        var done = false
+        vm.splitRally("rally-c2", 20_000) { done = true }
+        await("the read after the correction") { reads.get() == 2 }
+        vm.setDetailQuestions(true)
+        await("the detail questions") { vm.analysis.value.deck!!.cards.size == 3 }
+        afterTheCorrection.countDown()
+        await("the correction") { done }
+        assertEquals(listOf("c1", "c1t", "c2"), vm.analysis.value.deck!!.cards.map { it.id })
+        assertEquals("c2", vm.analysis.value.card!!.id)
+        assertFalse(vm.analysis.value.readingCards)
+    }
+
+    @Test fun theGoalOfAReviewThatWasLeftBeforeItsCardsCameDoesNotMoveTheReviewBelowIt() {
+        var down = false
+        val vm = reviewing { _, _ -> if (down) refuse(503, "INTERNAL") else ok(deck(card("A1", 1, "HOME"), card("A2", 2, "UNSURE"), card("A3", 3))) }
+        assertEquals("A3", vm.analysis.value.card?.id)
+        // From the rally list the person opened rally 2 in a second review, which got no cards, and went back to the first one.
+        down = true
+        vm.loadReview(atRally = "rally-A2", screen = "second")
+        await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+        assertNull(vm.analysis.value.reviewOpenedOn)
+        down = false
+        vm.loadReview(keepCursor = true, screen = "first")
+        await("the cards") { vm.analysis.value.reviewProblem == null && !vm.analysis.value.readingCards }
+        assertEquals("A3", vm.analysis.value.card?.id)
+
+        // The second review again, this time with its cards: it has shown its rally, and says so to its screen.
+        vm.loadReview(atRally = "rally-A2", screen = "second")
+        await("its rally") { vm.analysis.value.card?.id == "A2" }
+        assertEquals("second", vm.analysis.value.reviewOpenedOn)
     }
 
     @Test fun confirmingTheListLeavesTheReviewOnTheCardItShowed() {

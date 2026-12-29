@@ -37,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,7 +63,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.voleybolveveleybol.volleystat.R
@@ -138,6 +141,22 @@ fun ChoiceCard(
                 }
                 if (!stacked) label()
             }
+        }
+    }
+}
+
+/**
+ * True when every one of [texts] shows whole in [width]: in at most [lines] lines, and no line ends inside a word. Two names
+ * that differ in their last letter must not lose it, and a name broken in the middle of a word is hard to read from a bench.
+ */
+@Composable
+fun showWhole(texts: List<String>, style: TextStyle, width: Dp, lines: Int = 2): Boolean {
+    val measurer = rememberTextMeasurer()
+    val room = with(LocalDensity.current) { width.roundToPx() }
+    return remember(measurer, texts, style, room, lines) {
+        room > 0 && texts.all { text ->
+            text.split(' ').all { word -> measurer.measure(word, style, softWrap = false).size.width <= room } &&
+                measurer.measure(text, style, constraints = Constraints(maxWidth = room)).lineCount <= lines
         }
     }
 }
@@ -277,6 +296,72 @@ fun TeamBadge(home: Boolean, modifier: Modifier = Modifier, size: Dp = 40.dp) {
     }
 }
 
+/**
+ * The names of both teams once above the numbers of [TeamRow]: the home team on the left, the away team on the right. They
+ * stand side by side where each shows whole in its half, and else one under the other, each still on the side of its numbers.
+ * A name is never cut, because two teams of one club often differ in their last letter only.
+ */
+@Composable
+fun TeamNames(home: String, away: String, modifier: Modifier = Modifier) {
+    val style = MaterialTheme.typography.titleSmall
+    val name: @Composable (Boolean, Modifier) -> Unit = { left, place ->
+        Row(
+            place.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, if (left) Alignment.Start else Alignment.End),
+        ) {
+            if (left) TeamBadge(home = true, size = 20.dp)
+            Text(if (left) home else away, style = style, color = MaterialTheme.colorScheme.onSurface, textAlign = if (left) TextAlign.Start else TextAlign.End, modifier = Modifier.weight(1f, fill = false))
+            if (!left) TeamBadge(home = false, size = 20.dp)
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        if (showWhole(listOf(home, away), style, (maxWidth - 16.dp) / 2 - 28.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                name(true, Modifier.weight(1f))
+                name(false, Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                name(true, Modifier.fillMaxWidth())
+                name(false, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+/**
+ * What two numbers are, and the numbers under the names of [TeamNames]. One stop for a screen reader. The label comes first in
+ * the layout, so it is read before the numbers, and each number says its team: [teamNumber] writes that.
+ */
+@Composable
+fun TeamRow(
+    label: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    /** The width each number keeps free of the label. */
+    column: Dp = 64.dp,
+    home: @Composable () -> Unit,
+    away: @Composable () -> Unit,
+) {
+    Box(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, contentAlignment = Alignment.Center) {
+        Text(label, style = style, color = color, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = column))
+        Box(Modifier.align(Alignment.CenterStart)) { home() }
+        Box(Modifier.align(Alignment.CenterEnd)) { away() }
+    }
+}
+
+/** A number of a team as a screen reader says it: "A Takımı: 25", "A Takımı: en az 11" for a lower bound, "A Takımı: Ölçüm yok" for null. */
+@Composable
+fun teamNumber(team: String, value: Int?, atLeast: Boolean = false): String = stringResource(
+    R.string.team_number, team,
+    when {
+        value == null -> stringResource(R.string.value_not_measured)
+        atLeast -> stringResource(R.string.value_at_least, value)
+        else -> value.toString()
+    },
+)
+
 @Composable
 fun Notice(text: String, tone: Tone, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
@@ -379,27 +464,33 @@ fun SelectCard(selected: Boolean, icon: Int, title: String, subtitle: String, on
 @Composable
 fun SegmentedChoice(options: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, disabled: Set<Int> = emptySet()) {
     val scheme = MaterialTheme.colorScheme
-    Row(
+    val segment: @Composable (Int, Modifier) -> Unit = { index, place ->
+        val selected = index == selectedIndex
+        val enabled = index !in disabled
+        Box(
+            place.heightIn(min = Dimens.touchTarget)
+                .background(if (selected) scheme.primary else scheme.surface)
+                .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = { onSelect(index) }),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                options[index], style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                color = when {
+                    selected -> scheme.onPrimary
+                    enabled -> scheme.onSurface
+                    else -> scheme.onSurface.copy(alpha = 0.38f)
+                },
+            )
+        }
+    }
+    BoxWithConstraints(
         modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).border(1.dp, scheme.outline, MaterialTheme.shapes.medium).selectableGroup(),
     ) {
-        options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            val enabled = index !in disabled
-            Box(
-                Modifier.weight(1f).heightIn(min = Dimens.touchTarget)
-                    .background(if (selected) scheme.primary else scheme.surface)
-                    .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = { onSelect(index) }),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = when {
-                        selected -> scheme.onPrimary
-                        enabled -> scheme.onSurface
-                        else -> scheme.onSurface.copy(alpha = 0.38f)
-                    },
-                )
-            }
+        // Below each other where one of them does not show whole in its share: two choices that are cut alike read the same.
+        if (showWhole(options, MaterialTheme.typography.labelLarge, maxWidth / options.size - 8.dp)) {
+            Row(Modifier.height(IntrinsicSize.Min)) { options.indices.forEach { segment(it, Modifier.weight(1f).fillMaxHeight()) } }
+        } else {
+            Column { options.indices.forEach { segment(it, Modifier.fillMaxWidth()) } }
         }
     }
 }

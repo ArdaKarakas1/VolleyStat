@@ -95,6 +95,8 @@ class RallyFixE2eTest {
             TestAccounts.seed(
                 ApplicationProvider.getApplicationContext(),
                 StoredState(
+                    // This phone was asked before which questions the review shall ask, so the review opens on its card.
+                    detailQuestions = false,
                     matches = listOf(
                         MatchRecord(
                             "m1", HOME_TEAM, AWAY_TEAM, System.currentTimeMillis(),

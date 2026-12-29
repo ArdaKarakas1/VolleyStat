@@ -3,6 +3,8 @@ package com.voleybolveveleybol.volleystat
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.data.CopyResult
 import com.voleybolveveleybol.volleystat.data.FakeServer
 import com.voleybolveveleybol.volleystat.data.StoredState
 import com.voleybolveveleybol.volleystat.data.UploadPhase
@@ -92,6 +94,9 @@ class MatchDayTest {
         assertTrue("the camera needs it whatever the upload does", screenNeeded(filming = true, running.copy(connectionLost = true, waitingLong = true)))
         assertFalse("nothing runs", screenNeeded(filming = false, upload = null))
         assertFalse("a paused or failed upload", screenNeeded(filming = false, running.copy(running = false)))
+        val copy = RecordingCopy("kayit-1.mp4", sizeBytes = 100)
+        assertTrue("the copy of a recording", screenNeeded(filming = false, upload = null, copy))
+        assertFalse("a copy that ended", screenNeeded(filming = false, upload = null, copy.copy(result = CopyResult(CopyEnd.DONE))))
     }
 
     // ----- A lost connection -----

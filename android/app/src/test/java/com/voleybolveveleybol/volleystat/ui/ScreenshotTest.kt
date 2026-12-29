@@ -1,5 +1,17 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingsSection
+import com.voleybolveveleybol.volleystat.ui.screens.RecordingActions
+import com.voleybolveveleybol.volleystat.data.HalfFile
+import com.voleybolveveleybol.volleystat.data.CopyResult
+import com.voleybolveveleybol.volleystat.data.CopyEnd
+import com.voleybolveveleybol.volleystat.RecordingFile
+import com.voleybolveveleybol.volleystat.RecordingCopy
+import com.voleybolveveleybol.volleystat.ui.screens.ScoreCheckDialog
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -205,7 +217,7 @@ class ScreenshotTest {
         away = TeamStats(StatValue(25, "PARTIAL"), StatValue(9, "PARTIAL"), StatValue(null, "UNKNOWN"), StatValue(1, "PARTIAL"), StatValue(4, "PARTIAL")),
         players = listOf(PlayerLine(true, 4, 6, 5, 1, 0), PlayerLine(true, 7, 4, 2, 1, 1), PlayerLine(true, 9, 3, 3, 0, 0), PlayerLine(false, 3, 5, 4, 0, 1)),
         unattributedHome = 15, unattributedAway = 20,
-        coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 30, 22), Coverage("SCORER", 18, 13)),
+        coverage = listOf(Coverage("RALLY_WINNER", 40, 30), Coverage("TERMINAL_ACTION", 40, 22), Coverage("SCORER", 36, 18)),
         rules = MatchRules.FIVB,
     )
 
@@ -292,6 +304,36 @@ class ScreenshotTest {
         shot("profil") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
         // The privacy lines sit below the first screen; a tall window keeps all of them in one picture.
         shotOn("profil_gizlilik", "+w411dp-h2600dp-port") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
+    }
+
+    /** The recordings of the app's camera: free, in a setup, with a match, unreadable, and a copy on its way or at its end. */
+    @Test fun recordings() {
+        fun file(number: Int, bytes: Long) = RecordingFile("kayit-179600000000$number.mp4", "/files/recordings/$number.mp4", bytes, 1_796_000_000_000 - number * 90_000_000L)
+        val files = listOf(file(1, 3_110_000_000), file(2, 2_480_000_000), file(3, 2_900_000_000), file(4, 640_000_000))
+        val lengths = mapOf(files[0].path to 5_400_000L, files[1].path to 4_300_000L, files[2].path to 5_060_000L, files[3].path to null)
+        val recorded = state.copy(
+            recordings = files, recordingLengths = lengths, earlyEnds = mapOf(files[0].name to EarlyEnd.SPACE),
+            matches = listOf(finished.copy(video = finished.video.copy(location = files[2].path))), draft = Draft(homeTeam = "A Takımı", video = video.copy(location = files[1].path)),
+        )
+        val half = RecordingCopy(files[0].name, files[0].sizeBytes, files[0].sizeBytes * 42 / 100)
+        val section: @Composable (AppUiState) -> Unit = { shown -> Column(Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp)) { RecordingsSection(shown, RecordingActions(), {}) } }
+        listOf(false, true).forEach { dark ->
+            val suffix = if (dark) "_koyu" else ""
+            shotOn("kayitlar$suffix", "+w411dp-h1100dp-port", dark = dark) { section(recorded) }
+            shotOn("kayitlar_kopya$suffix", "+w411dp-h1200dp-port", dark = dark) { section(recorded.copy(recordingCopy = half)) }
+        }
+        shotOn("kayitlar_kopya_yarim", "+w411dp-h1200dp-port") { section(recorded.copy(recordingCopy = half.copy(result = CopyResult(CopyEnd.FAILED, HalfFile.LEFT)))) }
+        shotOn("kucuk_buyuk_yazi_kayitlar_kopya", "+w320dp-h1800dp-port", fontScale = 1.5f) { section(recorded.copy(recordings = files.take(2), recordingCopy = half)) }
+        shot("02_ana_ekran_yarim_kurulum") { HomeScreen(AppUiState(draft = Draft(homeTeam = "A Takımı", awayTeam = "B Takımı", video = video)), {}, {}, {}, {}, {}) }
+        val large = video.copy(sizeBytes = 4_400_000_000)
+        listOf(false, true).forEach { dark ->
+            shotOn("05_video_kontrol_cok_buyuk" + if (dark) "_koyu" else "", "+w411dp-h1100dp-port", dark = dark) {
+                VideoCheckScreen(
+                    large, rightsAccepted = false, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {},
+                    copy = RecordingCopy(large.fileName, large.sizeBytes, large.sizeBytes / 5),
+                )
+            }
+        }
     }
 
     /**
@@ -494,7 +536,7 @@ class ScreenshotTest {
     @Test fun smallPhoneAndLargeText() {
         val review: @Composable () -> Unit = {
             val deck = ReviewDeck(List(18) { card(ReviewCard.RALLY_WINNER, winnerOptions, null, it + 1) }, 0, 18)
-            ReviewScreen(reviewing, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 7), players, {}, {}, {}, {}, {}) { ClipPlaceholder() }
+            ReviewScreen(reviewing, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 7), false, players, {}, {}, {}, {}, {}) { ClipPlaceholder() }
         }
         shotOn("kucuk_02_ana_ekran", "+w320dp-h568dp-port") { HomeScreen(state, {}, {}, {}, {}, {}) }
         shotOn("kucuk_08_dogrulama", "+w320dp-h568dp-port", content = review)
@@ -552,11 +594,95 @@ class ScreenshotTest {
     @Test fun s08_review() {
         fun screen(card: ReviewCard, detail: Boolean = false): @Composable () -> Unit = {
             val deck = ReviewDeck(List(7) { card("RALLY_WINNER", winnerOptions, "HOME", it + 1) } + card + List(10) { card("RALLY_WINNER", winnerOptions, null, it + 9) }, 7, 18)
-            ReviewScreen(reviewing, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 7, detail = detail), players, {}, {}, {}, {}, {}) { ClipPlaceholder() }
+            ReviewScreen(reviewing, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW), deck, cursor = 7), detail, players, {}, {}, {}, {}, {}) { ClipPlaceholder() }
         }
         shot("08_dogrulama_kazanan", content = screen(card(ReviewCard.RALLY_WINNER, winnerOptions)))
         shot("08_dogrulama_aksiyon", content = screen(card(ReviewCard.TERMINAL_ACTION, listOf("ATTACK", "BLOCK", "ACE", "OPPONENT_ERROR", "UNSURE"), answer = "ATTACK"), detail = true))
         shot("08_dogrulama_oyuncu", content = screen(card(ReviewCard.SCORER, listOf("UNKNOWN_PLAYER")), detail = true))
+    }
+
+    /** Who scored: with a roster, without one, and with numbers typed earlier in the match. The open field is in SmallScreenTest. */
+    @Test fun s08_review_who_scored() {
+        val jerseys = (1..99).map { ReviewCard.jersey(it) } + ReviewCard.UNKNOWN_PLAYER
+        fun screen(roster: List<Player>, earlier: List<Int>, answer: String? = null): @Composable () -> Unit = {
+            val before = earlier.flatMapIndexed { index, number -> listOf(card(ReviewCard.RALLY_WINNER, winnerOptions, "AWAY", index + 1), card(ReviewCard.SCORER, jerseys, ReviewCard.jersey(number), index + 1)) }
+            val cards = before + card(ReviewCard.RALLY_WINNER, winnerOptions, "AWAY") + card(ReviewCard.SCORER, jerseys, answer) + List(6) { card(ReviewCard.RALLY_WINNER, winnerOptions, null, it + 9) }
+            val deck = ReviewDeck(cards, cards.count { !it.open }, cards.size)
+            ReviewScreen(reviewing, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW, mock = false), deck, cursor = before.size + 1), true, roster, {}, {}, {}, {}, {}) { ClipPlaceholder() }
+        }
+        val full = players + listOf(Player("n1", "Zeynep Naz", 1), Player("n2", "", 5), Player("n3", "Ayşe Karamanoğlu", 11), Player("n4", "Ece", 18), Player("n5", "Selin", 21))
+        listOf(false to "", true to "_koyu").forEach { (dark, ending) ->
+            shot("08_dogrulama_oyuncu_kadrosuz$ending", dark = dark, content = screen(emptyList(), emptyList()))
+            shot("08_dogrulama_oyuncu_yazilan_numaralar$ending", dark = dark, content = screen(emptyList(), listOf(14, 3, 8, 14, 10), answer = ReviewCard.jersey(8)))
+            shot("08_dogrulama_oyuncu_kadro$ending", dark = dark, content = screen(full, listOf(14, 7)))
+            shotOn("kucuk_buyuk_yazi_08_dogrulama_oyuncu$ending", "+w320dp-h568dp-port", fontScale = 1.5f, dark = dark, content = screen(full, listOf(14)))
+        }
+        shotOn("yatay_08_dogrulama_oyuncu", "+w891dp-h411dp-land", content = screen(full, listOf(14)))
+    }
+
+    /** The question before the first card, and the end of the review in each of its states. */
+    @Test fun s08_review_first_question_and_end() {
+        fun winner(sequence: Int, answer: String?) = card(ReviewCard.RALLY_WINNER, winnerOptions, answer, sequence)
+        fun type(sequence: Int, answer: String?) = card(ReviewCard.TERMINAL_ACTION, listOf("ATTACK", "UNSURE"), answer, sequence)
+        fun screen(cards: List<ReviewCard>, detail: Boolean?, cursor: Int = cards.size): @Composable () -> Unit = {
+            val deck = ReviewDeck(cards, cards.count { !it.open }, cards.size)
+            ReviewScreen(finished, AnalysisUi("m3", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW, mock = false), deck, cursor = cursor), detail, players, {}, {}, {}, {}, {}) { ClipPlaceholder() }
+        }
+        val first = screen(List(18) { winner(it + 1, null) }, detail = null, cursor = 0)
+        val decided = List(6) { winner(it + 1, "HOME") }
+        // Rally 3 stops the score, rally 5 was skipped, two detail questions are open and one type is unsure.
+        val mixed = screen(
+            listOf(winner(1, "HOME"), type(1, null), winner(2, "AWAY"), type(2, "UNSURE"), winner(3, "UNSURE"), winner(4, "HOME"), type(4, null), winner(5, null), winner(6, "AWAY"), type(6, "ATTACK")), detail = true,
+        )
+        val details = screen(decided + listOf(type(5, null), type(6, null)), detail = true)
+        listOf(false to "", true to "_koyu").forEach { (dark, ending) ->
+            shot("08_dogrulama_ilk_soru$ending", dark = dark, content = first)
+            shot("08_dogrulama_sonu$ending", dark = dark, content = screen(decided, detail = false))
+            shot("08_dogrulama_sonu_karisik$ending", dark = dark, content = mixed)
+            shot("08_dogrulama_sonu_ayrintilar$ending", dark = dark, content = details)
+            shotOn("kucuk_buyuk_yazi_08_dogrulama_ilk_soru$ending", "+w320dp-h568dp-port", fontScale = 1.5f, dark = dark, content = first)
+            shotOn("kucuk_buyuk_yazi_08_dogrulama_sonu_karisik$ending", "+w320dp-h568dp-port", fontScale = 1.5f, dark = dark, content = mixed)
+        }
+        // The whole end screen of a small phone with large text, below its fold.
+        shotOn("kucuk_buyuk_yazi_08_dogrulama_sonu_karisik_tamami", "+w320dp-h1500dp-port", fontScale = 1.5f, content = mixed)
+    }
+
+    /** Two teams of one club that differ in their last letter: the head of the report, its cards, the question about the set scores and the players. */
+    @Test fun s09_s11_long_team_names() {
+        val clubs = finished.copy(homeTeam = "Karşıyaka Gençlik A", awayTeam = "Karşıyaka Gençlik B")
+        val video = report.copy(
+            matches = listOf(
+                part(SetScore(1, 25, 20, true), SetScore(2, 25, 18, true), SetScore(3, 25, 10, true), kind = MatchPart.MATCH, winner = "HOME"),
+                part(SetScore(1, 25, 22, true), SetScore(2, 24, 23, false), number = 2, kind = MatchPart.STOPPED),
+            ),
+            scoreStoppedAtRally = 131,
+        )
+        fun question(match: MatchRecord, parts: List<MatchPart>): @Composable () -> Unit = { ScoreCheckDialog(match, parts, MatchRules.FIVB, {}, {}, {}) }
+        val sets = listOf(part(SetScore(1, 25, 21, true), SetScore(2, 23, 25, true), SetScore(3, 3, 1, false)))
+        listOf(false to "", true to "_koyu").forEach { (dark, ending) ->
+            shotOn("09_mac_raporu_uzun_adlar$ending", "+w411dp-h1200dp-port", dark = dark) { ReportScreen(clubs, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+            shotOn("kucuk_buyuk_yazi_09_mac_raporu_uzun_adlar$ending", "+w320dp-h2600dp-port", fontScale = 1.5f, dark = dark) { ReportScreen(clubs, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+            shotOn("kucuk_buyuk_yazi_09_mac_raporu_uzun_adlar_coklu_mac$ending", "+w320dp-h2600dp-port", fontScale = 1.5f, dark = dark) { ReportScreen(clubs, ReportLoad.READY, video, {}, {}, {}, {}, {}) }
+            shotOn("kucuk_buyuk_yazi_10_oyuncu_istatistik_uzun_adlar$ending", "+w320dp-h568dp-port", fontScale = 1.5f, dark = dark) { PlayersScreen(clubs, report, players, emptyList()) {} }
+            dialogShot("11_skor_sorusu$ending", dark = dark, content = question(finished, sets))
+            dialogShot("11_skor_sorusu_coklu_mac$ending", dark = dark, content = question(finished, video.matches))
+            dialogShot("kucuk_buyuk_yazi_11_skor_sorusu_uzun_adlar$ending", dark = dark, qualifiers = "+w320dp-h568dp-port", fontScale = 1.5f, content = question(clubs, sets))
+        }
+        shotOn("kucuk_09_mac_raporu_uzun_adlar", "+w320dp-h568dp-port") { ReportScreen(clubs, ReportLoad.READY, report, {}, {}, {}, {}, {}) }
+        shotOn("09_mac_raporu_yok_uzun_adlar", "+w411dp-h891dp-port") { ReportScreen(match("m4").copy(homeTeam = clubs.homeTeam, awayTeam = clubs.awayTeam), ReportLoad.NONE, null, {}, {}, {}, {}, {}) }
+    }
+
+    /** The report where it asks for something: the rally the score stops at, the confirmation of the list, the missing details. */
+    @Test fun s09_report_next_steps() {
+        val stopped = report.copy(scoreStoppedAtRally = 29)
+        // Every winner is chosen and the list waits for its confirmation. 22 points have a type and 18 a player.
+        val unconfirmed = report.copy(verificationStatus = "VERIFIED", ralliesOpen = 0, ralliesUnresolved = 0, ralliesVerified = 40, coverage = listOf(Coverage("RALLY_WINNER", 40, 40), Coverage("TERMINAL_ACTION", 40, 22), Coverage("SCORER", 36, 18)))
+        listOf(false to "", true to "_koyu").forEach { (dark, ending) ->
+            shot("09_mac_raporu_skor_duruyor$ending", dark = dark) { ReportScreen(finished, ReportLoad.READY, stopped, {}, {}, {}, {}, {}) }
+            shotOn("09_mac_raporu_ayrintilar_eksik$ending", "+w411dp-h1500dp-port", dark = dark) { ReportScreen(finished, ReportLoad.READY, unconfirmed, {}, {}, {}, {}, {}) }
+            shotOn("09_mac_raporu_ayrintilar_soruluyor$ending", "+w411dp-h1500dp-port", dark = dark) { ReportScreen(finished, ReportLoad.READY, unconfirmed, {}, {}, {}, {}, {}, detail = true) }
+            shotOn("kucuk_buyuk_yazi_09_mac_raporu_skor_duruyor$ending", "+w320dp-h2600dp-port", fontScale = 1.5f, dark = dark) { ReportScreen(finished, ReportLoad.READY, stopped, {}, {}, {}, {}, {}, detail = true) }
+        }
     }
 
     private fun rally(sequence: Int, startMs: Long, endMs: Long, winner: String? = "HOME", status: String = Rally.VERIFIED, after: SetPoint? = null, fromAnalyzer: Boolean = true) =

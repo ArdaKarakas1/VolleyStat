@@ -1,5 +1,6 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import androidx.compose.ui.test.hasContentDescription
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -233,6 +234,8 @@ class RallyListFlowTest {
             TestAccounts.seed(
                 ApplicationProvider.getApplicationContext(),
                 StoredState(
+                    // This phone was asked before which questions the review shall ask, so each review opens on its card.
+                    detailQuestions = false,
                     matches = listOf(
                         MatchRecord(
                             "m1", HOME_TEAM, AWAY_TEAM, 1L, LocalVideo("/none/m1.mp4", VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),
@@ -295,7 +298,8 @@ class RallyListFlowTest {
 
         waitFor(text(R.string.rallies_count, 3))
         tap(R.string.action_check_score)
-        app.onNodeWithText(text(R.string.score_check_set_open, 1, 2, 1)).assertIsDisplayed()
+        // The question names the teams of this match with their numbers.
+        app.onNode(hasText(text(R.string.score_check_set_open, 1)) and hasContentDescription("$HOME_TEAM: 2") and hasContentDescription("$AWAY_TEAM: 1")).assertIsDisplayed()
         tap(R.string.score_check_yes)
         waitFor(text(R.string.rallies_confirmed))
         assertEquals("the confirmation names the list the user was looking at", 7, bodies.single().getInt("expectedListVersion"))
@@ -562,6 +566,69 @@ class RallyListFlowTest {
 
         // Every rally has its answer. Without the rally this screen was opened for, it would open past the last card.
         waitFor(text(R.string.review_position, 2, 3))
+    }
+
+    private fun cardReads() = requests.count { it == "GET /analyses/j1/review-cards" }
+    /** The cards a screen asks for when it comes up are there. [before] is the number of reads from before that. */
+    private fun newCards(before: Int, reads: Int) = idleUntil("the cards") {
+        cardReads() == before + reads && !ViewModelProvider(app.activity)[AppViewModel::class.java].analysis.value.readingCards
+    }
+
+    @Test fun aRallyCorrectedFromTheOldCardStaysOnTheScreenAndTheReviewDoesNotJumpToWhatItWasOpenedFor() {
+        // Rally 2 was answered "not sure", rally 3 has no answer yet. The person looked at both and went back to the list.
+        winners = listOf("HOME", null, null)
+        unsure = setOf(1)
+        openTheRallyList()
+        tap(R.string.action_go_review)
+        waitFor(text(R.string.review_position, 2, 3))
+        tap(R.string.review_next)
+        waitFor(text(R.string.review_position, 3, 3))
+        back()
+        waitFor(text(R.string.rallies_count, 3))
+
+        // The list sends them to rally 2 once more. The cards do not come, so the card of rally 3 is still there.
+        failNextCardRead = true
+        tap(R.string.action_go_review)
+        waitFor(text(R.string.review_load_failed))
+        app.onNodeWithText(text(R.string.review_position, 3, 3)).assertIsDisplayed()
+
+        // That rally ends too late, and the person puts it right.
+        app.onNodeWithText(text(R.string.review_fix_rally)).performScrollTo().performClick()
+        waitFor(text(R.string.action_end_here))
+        app.runOnUiThread { control.positionMs = 52_000 }
+        app.waitForIdle()
+        val before = cardReads()
+        tap(R.string.action_end_here)
+        // One read belongs to the correction, and one to the review that comes back.
+        newCards(before, reads = 2)
+        assertEquals(1, requests.count { it == "POST /rallies/r3/move" })
+        app.onNodeWithText(text(R.string.review_position, 3, 3)).assertIsDisplayed()
+    }
+
+    @Test fun aReviewLeftBeforeItsCardsCameDoesNotMoveTheOneBelowIt() {
+        // Every rally has its winner. The review stands at its end, above the report.
+        openTheRallyList()
+        back()
+        waitFor(text(R.string.report_review_video))
+        app.onNodeWithText(text(R.string.report_review_video)).performScrollTo().performClick()
+        waitFor(text(R.string.review_empty_title))
+
+        // From there over the list to the question of rally 2, whose cards do not come.
+        tap(R.string.rallies_title)
+        waitFor(text(R.string.rallies_count, 3))
+        app.onNodeWithText("00:15 · 9 sn").performClick()
+        waitFor(text(R.string.action_choose_winner))
+        failNextCardRead = true
+        tap(R.string.action_choose_winner)
+        waitFor(text(R.string.review_load_failed))
+
+        // The person goes back twice. The first review stands where it was left.
+        back()
+        waitFor(text(R.string.rallies_count, 3))
+        val before = cardReads()
+        back()
+        newCards(before, reads = 1)
+        app.onNodeWithText(text(R.string.review_empty_title)).assertIsDisplayed()
     }
 
     @Test fun afterTheSystemEndedTheAppTheReviewOpensOnTheFirstOpenQuestionAndNotOnTheRallyItWasOpenedFor() {
