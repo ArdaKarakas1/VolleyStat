@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.semantics.SemanticsActions
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -39,6 +41,7 @@ import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.rallyTarget
 import com.voleybolveveleybol.volleystat.ui.formatClock
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -55,8 +58,8 @@ private const val AWAY_TEAM = "Cihaz Misafir"
  * The whole journey on a device, against a backend on the development computer that runs the
  * demo analyzer with VOLLEYSTAT_SIGNUP=open: open an account through the screens, create a
  * match, record a few seconds with the camera, upload, wait for the server's file check and the
- * demo job, watch the clip, move the end of a rally in the range editor, answer every rally and
- * read the report. The account is deleted at the end, and the server deletes its match with it.
+ * demo job, watch the clip from the recording, move the end of a rally in the range editor on the
+ * server's video, answer every rally and read the report. The account is deleted at the end, and the server deletes its match with it.
  *
  * Skipped when the device has no camera or the backend does not answer. The demo analyzer
  * invents its rally intervals, so this proves the plumbing and nothing about analysis quality.
@@ -206,14 +209,19 @@ class DeviceFlowE2eTest {
         waitForText(text(R.string.review_ask_title))
         app.onNodeWithText(text(R.string.review_ask_winner)).performClick()
 
-        // 08: the clip of the first rally must play from the server before any answer is given.
+        // 08: the clip of the first rally must play from the recording on this phone before any answer is given.
         waitForText(text(R.string.review_position, 1, job.rallies))
         try {
             app.waitUntil(8_000) { app.onAllNodesWithText(text(R.string.review_clip_failed)).fetchSemanticsNodes().isNotEmpty() }
-            fail("the player could not play the clip from the server")
+            fail("the player could not play the clip")
         } catch (stillPlaying: ComposeTimeoutException) {
             // No error within eight seconds of looping playback.
         }
+        // A copy that fails makes way for the server without a word on the screen, so the app is asked itself.
+        val copies = ViewModelProvider(app.activity)[AppViewModel::class.java].state.value.phoneCopies
+        assertEquals("The clip did not come from the recording. ${evidence()}", Uri.fromFile(File(match.video.location)).toString(), copies[match.localId])
+        // Without the recording everything from here on comes from the server, as on another phone of the same account.
+        assertTrue(File(match.video.location).delete())
 
         // The range editor, on the same player as the user gets. The video runs on its own from the start
         // of the rally, the bar moves the picture, and the mark is the moment the screen shows.

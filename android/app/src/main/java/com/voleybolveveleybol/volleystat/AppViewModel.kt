@@ -61,7 +61,9 @@ import com.voleybolveveleybol.volleystat.model.TeamDraft
 import com.voleybolveveleybol.volleystat.model.TeamInfo
 import com.voleybolveveleybol.volleystat.model.BlockedMember
 import com.voleybolveveleybol.volleystat.model.VideoCheck
+import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.data.LogoCodec
+import com.voleybolveveleybol.volleystat.data.PhoneCopy
 import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
 import com.voleybolveveleybol.volleystat.model.status
@@ -84,6 +86,7 @@ import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONException
 
 /**
@@ -394,6 +397,11 @@ data class AppUiState(
     val account: AccountUi = AccountUi(),
     /** The server's teams of the signed-in account (slice B4). [teams] are the local rosters of the personal flow. */
     val serverTeams: TeamsUi = TeamsUi(),
+    /**
+     * The address of this phone's own copy of a match's video, by match, for the players. Null: the server plays it. A match that
+     * is not here was not looked for yet ([AppViewModel.findPhoneCopy]).
+     */
+    val phoneCopies: Map<String, String?> = emptyMap(),
 ) {
     /**
      * The screen the app opens on (design 10.1): the welcome until it was seen; without a session
@@ -544,6 +552,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The read of a picked or recorded video on its way. It ends with the account whose draft waits for it. */
     @Volatile private var readJob: Job? = null
 
+    private val phoneCopy = PhoneCopy(application.contentResolver)
+    /** The comparison of a gallery video with the digest the server confirmed, and the match it is for. */
+    @Volatile private var copyCheck: Pair<String, Job>? = null
+    /** The matches whose gallery video has passed that comparison since the app started. */
+    private val provenCopies: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** The matches whose copy failed the comparison or a player. Their players ask the server until the app starts again. */
+    private val refusedCopies: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     private val _state: MutableStateFlow<AppUiState>
     val state: StateFlow<AppUiState>
 
@@ -613,6 +629,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The headers the video players send with every request: the session, when one is signed in (design 10.5). */
     fun playbackHeaders(): Map<String, String> = session?.let { mapOf("Authorization" to "Bearer ${it.token}") }.orEmpty()
+
+    /**
+     * Looks for this phone's own copy of the video of [matchId], for the players ([AppUiState.phoneCopies]). A screen with a player
+     * asks when it opens. A recording of the app answers at once. A gallery video has to be read to its end the first time, which
+     * can take longer than the first clip, so the players ask the server until it is proven.
+     */
+    fun findPhoneCopy(matchId: String) {
+        val match = _state.value.matches.firstOrNull { it.localId == matchId } ?: return
+        val sha256 = match.session.sha256
+        if (match.check?.status != VideoCheck.READY || matchId in refusedCopies) return setPhoneCopy(matchId, null)
+        if (match.video.source == VideoSource.CAMERA) return setPhoneCopy(matchId, phoneCopy.find(match.video, sha256)?.toString())
+        if (_state.value.phoneCopies[matchId] == null) setPhoneCopy(matchId, null)
+        copyCheck?.let { (id, job) -> if (id == matchId && job.isActive) return else job.cancel() }
+        copyCheck = matchId to viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256, proven = matchId in provenCopies) { !isActive } }
+            // A player may have failed on the copy meanwhile.
+            if (matchId in refusedCopies) return@launch
+            if (found != null) provenCopies += matchId else refusedCopies += matchId
+            setPhoneCopy(matchId, found?.toString())
+        }
+    }
+
+    /** A player could not read the phone's copy of the video. The app does not offer it again: the players go on with the server. */
+    fun phoneCopyFailed(matchId: String) {
+        refusedCopies += matchId
+        setPhoneCopy(matchId, null)
+    }
+
+    private fun setPhoneCopy(matchId: String, address: String?) = _state.update { it.copy(phoneCopies = it.phoneCopies + (matchId to address)) }
 
     /** Base address for streaming a video from the server (review clips). */
     fun serverBaseUrl(): String = baseUrl(_state.value.settings.serverTarget)
@@ -2563,6 +2608,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun switchAccount(next: Session?, nextSpace: AccountSpace?, account: (AccountUi) -> AccountUi) {
         uploadJob?.cancel()
         readJob?.cancel()
+        copyCheck?.second?.cancel()
+        provenCopies.clear()
+        refusedCopies.clear()
         watchJob?.cancel()
         refreshJob?.cancel()
         // The team calls of the account that leaves stop, and its pending Takım Kur id goes (plan D1).
@@ -2575,7 +2623,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, upload = null, readingVideo = false,
                     captureEnded = false, videoRead = false, sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
-                    serverTeams = TeamsUi(),
+                    serverTeams = TeamsUi(), phoneCopies = emptyMap(),
                 )
             }
         }

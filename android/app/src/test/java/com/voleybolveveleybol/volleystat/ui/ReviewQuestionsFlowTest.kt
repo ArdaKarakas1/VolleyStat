@@ -1,6 +1,8 @@
 package com.voleybolveveleybol.volleystat.ui
 
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
@@ -19,6 +21,7 @@ import com.voleybolveveleybol.volleystat.AppViewModel
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.TestAccounts
 import com.voleybolveveleybol.volleystat.VolleyStatApp
+import com.voleybolveveleybol.volleystat.data.StandInGallery
 import com.voleybolveveleybol.volleystat.data.StoredState
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.LocalVideo
@@ -45,8 +48,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 
 private const val HOME_TEAM = "Soru Ev"
 private const val AWAY_TEAM = "Soru Misafir"
@@ -66,6 +72,18 @@ class ReviewQuestionsFlowTest {
     private val answers = ConcurrentHashMap<String, String>()
     private val decisions = CopyOnWriteArrayList<Pair<String, String>>()
     private val scopes = CopyOnWriteArrayList<String?>()
+
+    /** The recording of the match. It is gone, unless a test writes it. */
+    private val recording get() = File(TestAccounts.space(ApplicationProvider.getApplicationContext()).recordings, "m1.mp4")
+
+    private val match get() = MatchRecord(
+        "m1", HOME_TEAM, AWAY_TEAM, 1L, LocalVideo(recording.path, VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),
+        session = UploadSession("sha", "server-1", "upload-1", 10),
+        check = VideoCheck("video-1", VideoCheck.READY, null, null, null, null, null, null, emptyList()),
+        analysis = AnalysisSummary("j1", AnalysisSummary.NEEDS_REVIEW, mock = false, reviewOpen = RALLIES, reviewTotal = RALLIES),
+    )
+
+    private fun seed(match: MatchRecord) = TestAccounts.seed(ApplicationProvider.getApplicationContext(), StoredState(matches = listOf(match)))
 
     private fun winner(rally: Int) = answers["w$rally"]
     private fun won(rally: Int) = winner(rally).let { it == "HOME" || it == "AWAY" }
@@ -92,6 +110,13 @@ class ReviewQuestionsFlowTest {
             .put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE")).put("mock", false)
             .put("counts", JSONObject().put("rallies", RALLIES).put("reviewOpen", open).put("reviewTotal", RALLIES))
     }
+
+    private fun rallies() = JSONObject().put("rallyListVersion", 1).put("listConfirmed", false).put("videoDurationMs", 60_000).put("matches", JSONArray())
+        .put("rules", JSONObject().put("setsToWin", 3).put("setTarget", 25).put("decidingSetTarget", 15).put("winBy", 2).put("decidingSetNumber", 5))
+        .put("rallies", JSONArray((1..RALLIES).map { rally ->
+            JSONObject().put("id", "r$rally").put("sequence", rally).put("startMs", rally * 10_000).put("endMs", rally * 10_000 + 5_000).put("origin", "ANALYZER")
+                .put("status", "PROPOSED").put("proposedWinner", "UNKNOWN").put("winner", JSONObject.NULL).put("scoreAfter", JSONObject.NULL)
+        }))
 
     private fun value(number: Int?) = JSONObject().put("value", number ?: JSONObject.NULL).put("status", if (number == null) "UNKNOWN" else "PARTIAL")
 
@@ -126,6 +151,7 @@ class ReviewQuestionsFlowTest {
                     return when {
                         path == "/matches/server-1/report" -> ok(report())
                         path == "/videos/video-1/analyses/latest" -> ok(job())
+                        path == "/analyses/j1/rallies" -> ok(rallies())
                         path == "/analyses/j1/review-cards" -> request.requestUrl!!.queryParameter("scope").let { scopes += it; ok(cards(it)) }
                         path.startsWith("/review-cards/") -> {
                             val id = path.removePrefix("/review-cards/").removeSuffix("/decisions")
@@ -139,19 +165,7 @@ class ReviewQuestionsFlowTest {
                 }
             }
             server.start()
-            TestAccounts.seed(
-                ApplicationProvider.getApplicationContext(),
-                StoredState(
-                    matches = listOf(
-                        MatchRecord(
-                            "m1", HOME_TEAM, AWAY_TEAM, 1L, LocalVideo("/none/m1.mp4", VideoSource.CAMERA, "m1.mp4", 10, "video/mp4", null, null, null, null),
-                            session = UploadSession("sha", "server-1", "upload-1", 10),
-                            check = VideoCheck("video-1", VideoCheck.READY, null, null, null, null, null, null, emptyList()),
-                            analysis = AnalysisSummary("j1", AnalysisSummary.NEEDS_REVIEW, mock = false, reviewOpen = RALLIES, reviewTotal = RALLIES),
-                        )
-                    ),
-                )
-            )
+            seed(match)
         }
 
         override fun after() = server.shutdown()
@@ -274,5 +288,102 @@ class ReviewQuestionsFlowTest {
         app.onNodeWithText(text(R.string.review_position, 2, 2 * RALLIES)).assertIsDisplayed()
         assertEquals(false, shown(text(R.string.review_ask_title)))
         assertEquals("ALL", scopes.last())
+    }
+
+    /** What the app gave the player of one question, and the player's way to say that it failed. */
+    private class Call(val question: String, val url: String, val headers: Map<String, String>, val fail: () -> Unit)
+
+    /** Opens the first question with players that show nothing and keep what they were given. The range editor's calls go to [edits]. */
+    private fun openTheFirstQuestion(edits: MutableList<Call> = mutableListOf()): MutableList<Call> {
+        val calls = CopyOnWriteArrayList<Call>()
+        ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = server.url("/v1").toString()
+        app.setContent {
+            VolleyStatTheme {
+                VolleyStatApp(
+                    editorVideo = { url, _, headers -> edits += Call(question, url, headers, onFailed); remember { FakeControl(10_000).video } },
+                    clipPlayer = { url, _, _, headers -> calls += Call(question, url, headers, onFailed) },
+                )
+            }
+        }
+        app.onAllNodesWithText("$HOME_TEAM - $AWAY_TEAM", substring = true).onFirst().performClick()
+        waitFor(text(R.string.report_open_review, RALLIES))
+        tap(text(R.string.report_open_review, RALLIES))
+        waitFor(text(R.string.review_ask_title))
+        tap(text(R.string.review_ask_winner))
+        waitFor(text(R.string.review_position, 1, RALLIES))
+        app.waitForIdle()
+        return calls
+    }
+
+    private val session = mapOf("Authorization" to "Bearer ${TestAccounts.SESSION.token}")
+    private val onServer get() = server.url("/v1/videos/video-1/content").toString()
+
+    @Test fun aRecordingOnThePhonePlaysWithoutTheServerAndTheServerTakesOverOnceItFails() {
+        recording.apply { parentFile!!.mkdirs() }.writeBytes(ByteArray(10))
+        val onPhone = Uri.fromFile(recording).toString()
+        val calls = openTheFirstQuestion()
+        assertEquals("the clip never starts with the server", setOf(onPhone), calls.map { it.url }.toSet())
+        assertTrue("the session stays away from an address on the phone", calls.all { it.headers.isEmpty() })
+
+        app.runOnUiThread { calls.last().fail() }
+        app.waitForIdle()
+        assertEquals(onServer, calls.last().url)
+        assertEquals(session, calls.last().headers)
+        assertEquals("the same question goes on", "w1", calls.last().question)
+
+        // The server fails as well. The app does not go back to the file, and the next question does not try it either.
+        val before = calls.size
+        app.runOnUiThread { calls.last().fail() }
+        app.waitForIdle()
+        tap(HOME_TEAM)
+        waitFor(text(R.string.review_position, 2, RALLIES))
+        app.waitForIdle()
+        assertEquals(setOf(onServer), calls.drop(before).map { it.url }.toSet())
+        assertEquals("w2", calls.last().question)
+    }
+
+    @Test fun theRangeEditorReadsTheRecordingOnThePhoneToo() {
+        recording.apply { parentFile!!.mkdirs() }.writeBytes(ByteArray(10))
+        val edits = CopyOnWriteArrayList<Call>()
+        openTheFirstQuestion(edits)
+        app.onNodeWithText(text(R.string.review_fix_rally)).performScrollTo().performClick()
+        waitFor(text(R.string.action_end_here))
+        assertEquals(setOf(Uri.fromFile(recording).toString()), edits.map { it.url }.toSet())
+        assertTrue(edits.all { it.headers.isEmpty() })
+
+        app.runOnUiThread { edits.last().fail() }
+        app.waitForIdle()
+        assertEquals(onServer, edits.last().url)
+        assertEquals(session, edits.last().headers)
+    }
+
+    @Test fun aGalleryVideoTakesOverWithTheQuestionAfterItsProof() {
+        val bytes = ByteArray(5_000) { (it % 251).toByte() }
+        val gallery = StandInGallery.open()
+        gallery.file = File(recording.parentFile!!.apply { mkdirs() }, "gallery.mp4").apply { writeBytes(bytes) }
+        gallery.gate = CountDownLatch(1)
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        seed(
+            match.copy(
+                video = match.video.copy(location = StandInGallery.PICKED, source = VideoSource.GALLERY, sizeBytes = bytes.size.toLong()),
+                session = match.session.copy(sha256 = digest),
+            )
+        )
+        val calls = openTheFirstQuestion()
+        val vm = ViewModelProvider(app.activity)[AppViewModel::class.java]
+        assertEquals(setOf(onServer), calls.map { it.url }.toSet())
+
+        gallery.gate!!.countDown()
+        // The proof lands on the main thread, which a condition that reads only memory would never let run.
+        app.waitUntil(20_000) { app.waitForIdle(); vm.state.value.phoneCopies["m1"] != null }
+        app.waitForIdle()
+        assertEquals("the clip on the screen is not interrupted", onServer, calls.last().url)
+
+        tap(HOME_TEAM)
+        waitFor(text(R.string.review_position, 2, RALLIES))
+        app.waitForIdle()
+        assertEquals("w2", calls.last().question)
+        assertEquals(StandInGallery.PICKED, calls.last().url)
+        assertTrue(calls.last().headers.isEmpty())
     }
 }

@@ -26,7 +26,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -274,11 +273,8 @@ fun RallyEditorScreen(
             contentAlignment = Alignment.Center,
         ) {
             if (control.failed) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                    Text(stringResource(R.string.editor_video_failed), style = MaterialTheme.typography.bodyMedium, color = Color.White, textAlign = TextAlign.Center)
-                    // A short loss of the connection ends playback for good unless somebody asks for the video again.
-                    TextButton(onClick = { control.retry() }) { Text(stringResource(R.string.action_retry), color = Color.White) }
-                }
+                // A short loss of the connection ends playback for good unless somebody asks for the video again.
+                PlaybackFailed(stringResource(R.string.editor_video_failed), onRetry = { control.retry() })
             } else {
                 video.picture()
                 if (slowPicture) {

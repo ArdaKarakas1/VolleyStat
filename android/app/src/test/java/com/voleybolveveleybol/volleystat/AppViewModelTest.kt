@@ -3,6 +3,7 @@ package com.voleybolveveleybol.volleystat
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.voleybolveveleybol.volleystat.data.StandInGallery
 import com.voleybolveveleybol.volleystat.data.StoredState
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
@@ -378,6 +379,88 @@ class AppViewModelTest {
         vm.discardDraft()
         vm.deleteRecording(ofDraft.path)
         assertFalse(ofDraft.exists())
+    }
+
+    private val videoBytes = ByteArray(5_000) { (it % 251).toByte() }
+
+    private fun digest(of: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(of).joinToString("") { "%02x".format(it) }
+
+    /** A match whose video of [videoBytes] the server holds and has accepted. */
+    private fun played(location: String, source: VideoSource) = accepted("A").copy(
+        video = LocalVideo(location, source, "mac.mp4", videoBytes.size.toLong(), "video/mp4", null, null, null, null),
+        session = UploadSession(digest(videoBytes), "server-A", "upload-A", videoBytes.size.toLong()),
+    )
+
+    private fun recording(name: String = "kayit-1.mp4") = File(TestAccounts.space(context).recordings.apply { mkdirs() }, name).apply { writeBytes(videoBytes) }
+
+    @Test fun aRecordingOnThisPhoneIsWhatThePlayersReadUntilOneOfThemFails() {
+        val file = recording()
+        val vm = viewModel(StoredState(matches = listOf(played(file.path, VideoSource.CAMERA))))
+        assertFalse("nobody has looked yet", "A" in vm.state.value.phoneCopies)
+
+        vm.findPhoneCopy("A")
+        assertEquals(android.net.Uri.fromFile(file).toString(), vm.state.value.phoneCopies["A"])
+
+        vm.phoneCopyFailed("A")
+        assertNull(vm.state.value.phoneCopies["A"])
+        vm.findPhoneCopy("A")
+        assertNull("the next screen does not try the same file again", vm.state.value.phoneCopies["A"])
+    }
+
+    @Test fun aRecordingDeletedInProfilLeavesThePlayersToTheServer() {
+        val file = recording()
+        val vm = viewModel(StoredState(matches = listOf(played(file.path, VideoSource.CAMERA))))
+        vm.findPhoneCopy("A")
+        vm.deleteRecording(file.path)
+        vm.findPhoneCopy("A")
+        assertTrue("A" in vm.state.value.phoneCopies)
+        assertNull(vm.state.value.phoneCopies["A"])
+    }
+
+    @Test fun aGalleryVideoIsReadOnceBeforeThePlayersMayHaveIt() {
+        val gallery = StandInGallery.open()
+        gallery.file = recording("gallery.mp4")
+        gallery.gate = CountDownLatch(1)
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.findPhoneCopy("A")
+        assertTrue("the players start with the server meanwhile", "A" in vm.state.value.phoneCopies)
+        assertNull(vm.state.value.phoneCopies["A"])
+
+        gallery.gate!!.countDown()
+        await("the proof") { vm.state.value.phoneCopies["A"] == StandInGallery.PICKED }
+
+        // The next screen asks again. The proof stands, and the permission is looked at.
+        vm.findPhoneCopy("A")
+        settle()
+        assertEquals(StandInGallery.PICKED, vm.state.value.phoneCopies["A"])
+        gallery.permitted = false
+        vm.findPhoneCopy("A")
+        await("the end of the permission") { vm.state.value.phoneCopies["A"] == null }
+    }
+
+    @Test fun anotherVideoOfTheSameLengthIsNeverShownInThePlaceOfTheServers() {
+        val gallery = StandInGallery.open()
+        gallery.file = recording("gallery.mp4").apply { writeBytes(videoBytes.copyOf().also { it[4_999] = 1 }) }
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.findPhoneCopy("A")
+        await("the look at the file") { gallery.opened > 0 }
+        settle()
+        assertNull(vm.state.value.phoneCopies["A"])
+
+        val looks = gallery.opened
+        vm.findPhoneCopy("A")
+        settle()
+        assertEquals("a file that failed the comparison is not read again", looks, gallery.opened)
+    }
+
+    @Test fun aMatchTheServerHasNotAcceptedHasNoCopyToPlay() {
+        val file = recording()
+        val open = played(file.path, VideoSource.CAMERA)
+        val vm = viewModel(StoredState(matches = listOf(open.copy(check = null), open.copy(localId = "Q", check = open.check!!.copy(status = VideoCheck.QUARANTINED)))))
+        listOf("A", "Q").forEach { id ->
+            vm.findPhoneCopy(id)
+            assertNull(id, vm.state.value.phoneCopies[id])
+        }
     }
 
     @Test fun removingAMatchDeletesTheWholeMatchOnTheServerAndForgetsItOnlyThen() {
