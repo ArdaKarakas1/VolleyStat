@@ -2137,6 +2137,8 @@ class ScreenStatesTest {
             compose.onNodeWithText(text(R.string.status_marking)).assertIsDisplayed()
             compose.onNodeWithText(text(R.string.analysis_marking_body, 2, text(R.string.mark_resume))).assertIsDisplayed()
             compose.onNodeWithText(text(R.string.stage_rallies_by_hand, 2)).performScrollTo().assertIsDisplayed()
+            // Both lines count the same thing: an interval that the person took back is in it, and it is no rally.
+            listOf(text(R.string.analysis_marking_body, 2, ""), text(R.string.stage_rallies_by_hand, 2)).forEach { line -> assertTrue(line, "2 ralli aralığı" in line) }
             listOf(R.string.analysis_complete_title, R.string.analysis_review_title, R.string.stage_review_done).forEach { wrong -> assertFalse(text(wrong), shown(text(wrong))) }
             assertTrue("the way on is the main button in $it", top(R.string.mark_resume) < top(R.string.action_open_report))
             assertNotEquals("a report of a part of the match is no report in $it", stageColor(R.string.stage_upload), stageColor(R.string.stage_report))

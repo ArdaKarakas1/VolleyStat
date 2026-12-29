@@ -1330,9 +1330,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "NOT_A_MEMBER" -> JobLoad.NO_ACCESS
             else -> return null
         }
-        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
         // The job is gone, and with it what belonged to it: a list without a job can not be corrected.
         _analysis.update { if (it.matchId == matchId) it.withJob(null).copy(jobLoad = refusal) else it }
+        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
         return refusal
     }
 
@@ -1856,9 +1856,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     continue
                 }
                 say { it.copy(sendingMarks = true) }
-                // What woke the queue up to here gets its answer from the request that leaves now. A wake that comes while the request is
-                // on its way stays: the answer can be older than it.
-                if (markWake.tryReceive().isSuccess) ask = true
                 val end = sendMark(matchId, ask)
                 // A question that got lost is still open.
                 if (end != MarkEnd.NO_ANSWER) ask = false
@@ -1887,7 +1884,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         say { it.copy(sendingMarks = false, markTrouble = trouble) }
                         if (_analysis.value.job?.running != true) {
-                            // Asking again gets the same answer until something happens, so the queue stands and lets no time tick.
+                            // Asking again gets the same answer until something happens, so the queue stands and lets no time tick. A wake that
+                            // came while the answer was on its way is waiting already: that answer can be older than it.
                             ask = somethingChanged(matchId)
                         } else if (withTimeoutOrNull(markWaitsMs.first()) { somethingChanged(matchId) } == null) {
                             // A run ends without a tap, and no screen but the status follows it. The queue looks for itself.

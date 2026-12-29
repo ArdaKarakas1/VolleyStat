@@ -439,8 +439,8 @@ fun MarkRalliesScreen(
     val stepsAndRare: @Composable (Dp, IntRange) -> Unit = { room, rows ->
         val place = when {
             !dropNamed || stepRows(room) == 1 -> rows.last + 1
-            rows.first > 0 || state.step == MarkStep.OPEN -> rows.last
-            else -> 1
+            state.step == MarkStep.OPEN -> rows.last
+            else -> maxOf(1, rows.first)
         }
         var rareAt by remember { mutableIntStateOf(place) }
         LaunchedEffect(place) {

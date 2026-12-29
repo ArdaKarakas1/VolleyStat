@@ -1025,6 +1025,11 @@ class SmallScreenTest {
             on(side, bar = bar, content = { Marks(clash, 420_000, plays = false) }) {
                 assertEquals("'${text(R.string.mark_drop_serve)}' without a scroll, bar $bar", 1f, word(text(R.string.mark_drop_serve)).let { shows(it) / tall(it) }, 0.05f)
             }
+            // After a return the line asks for the video first, and its button is on.
+            on(side, bar = bar, content = { Marks(open, 645_000, plays = false) }) {
+                val play = compose.onNodeWithContentDescription(text(R.string.editor_play)).fetchSemanticsNode().positionInRoot.y / density
+                assertTrue("the video before the serve, bar $bar", play < top(R.string.mark_drop_serve) && order())
+            }
         }
     }
 
@@ -1037,6 +1042,7 @@ class SmallScreenTest {
             MarkRalliesScreen(match(), marking, quiet, control.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {})
         }) {
             compose.mainClock.autoAdvance = false
+            val step = button(text(R.string.mark_forward_10)).fetchSemanticsNode().id
             control.positionMs = 420_000
             compose.mainClock.advanceTimeBy(100)
             drop()
@@ -1045,6 +1051,7 @@ class SmallScreenTest {
             drop()
             compose.mainClock.advanceTimeBy(100)
             assertEquals("a thumb that taps the step once a second", 410_000L, marking.openServeMs)
+            assertEquals("the focus of a screen reader goes with the step", step, button(text(R.string.mark_forward_10)).fetchSemanticsNode().id)
             compose.mainClock.advanceTimeBy(500)
             drop()
             assertEquals("whoever has read the line", null, marking.openServeMs)
