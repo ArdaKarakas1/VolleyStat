@@ -285,7 +285,7 @@ private fun DetailQuestionsChoice(onChoose: (Boolean) -> Unit) {
 private fun EndRow(title: String, body: String, first: ReviewCard? = null, onGo: (ReviewCard) -> Unit = {}) = VsCard {
     Text(title, style = MaterialTheme.typography.titleSmall)
     Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (first != null) SecondaryButton(stringResource(R.string.action_go_to_rally, first.rallySequence), onClick = { onGo(first) })
+    if (first != null) SecondaryButton(stringResource(R.string.action_go_to_rally, first.rallySequence), onClick = { onGo(first) }, modifier = Modifier.padding(top = 12.dp))
 }
 
 /**
