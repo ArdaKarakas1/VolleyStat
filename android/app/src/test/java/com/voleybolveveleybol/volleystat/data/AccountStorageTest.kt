@@ -3,12 +3,14 @@ package com.voleybolveveleybol.volleystat.data
 import com.voleybolveveleybol.volleystat.model.Draft
 import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.ServerTarget
 import com.voleybolveveleybol.volleystat.model.Settings
 import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoSource
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -202,8 +204,8 @@ class AccountStorageTest {
 
         val moved = space.store.load()
         val match = moved.matches.single()
-        assertEquals(File(space.recordings, "kayit-1.mp4").path, match.video.location)
-        assertEquals(File(space.thumbnails, "thumb-1.jpg").path, match.video.thumbnailPath)
+        assertEquals(File(space.recordings, "kayit-1.mp4").path, match.video?.location)
+        assertEquals(File(space.thumbnails, "thumb-1.jpg").path, match.video?.thumbnailPath)
         assertEquals(File(space.recordings, "kayit-2.mp4").path, moved.draft.video!!.location)
         assertEquals(File(space.recordings, "kayit-3.mp4").path, moved.draft.pendingCapturePath)
         assertEquals(listOf(Team("t1", "A Takımı", listOf(Player("p1", "Ayşe", 7)))), moved.teams)
@@ -245,7 +247,33 @@ class AccountStorageTest {
         assertEquals("and so does what it answered the review", true, merged.detailQuestions)
         assertEquals("and how its recordings ended", mapOf("kayit-9.mp4" to EarlyEnd.SPACE), merged.earlyEnds)
         // A gallery video stays where it is: only the app's own folders move.
-        assertEquals("/elsewhere/b.mp4", merged.matches[1].video.location)
+        assertEquals("/elsewhere/b.mp4", merged.matches[1].video?.location)
+    }
+
+    /** The operator gave the old matches to an account, and its list was read before the old data moved. */
+    @Test fun anOldRecordTakesThePlaceOfTheCopyOfItsMatchAndKeepsTheMarksOfBoth() {
+        LocalStore(legacyFile).save(
+            StoredState(matches = listOf(MatchRecord("m1", "Ev", "Konuk", 10, camera("/elsewhere/a.mp4"), homeTeamId = "t1", session = UploadSession("abc", "srv-1", "up", 10))))
+        )
+        val folders = AccountFiles(files)
+        val space = folders.of("user-a")
+        val marking = Marking(openServeMs = 5_000)
+        space.store.save(
+            StoredState(
+                matches = listOf(
+                    MatchRecord("srv-1", "Ev", "Konuk", 20, null, session = UploadSession(serverMatchId = "srv-1"), marking = marking),
+                    MatchRecord("srv-2", "Bir", "İki", 15, null, session = UploadSession(serverMatchId = "srv-2")),
+                )
+            )
+        )
+        folders.moveLegacyInto(space)
+        val merged = space.store.load().matches
+        assertEquals("one record for each match", setOf("m1", "srv-2"), merged.map { it.localId }.toSet())
+        assertEquals(2, merged.size)
+        val old = merged.single { it.localId == "m1" }
+        assertEquals("/elsewhere/a.mp4", old.video?.location)
+        assertEquals("t1", old.homeTeamId)
+        assertEquals("nobody loses a rally that was marked on the copy", marking, old.marking)
     }
 
     @Test fun aRecordingWhoseNameIsTakenInTheAccountIsMovedUnderAnotherName() {
@@ -257,7 +285,7 @@ class AccountStorageTest {
         space.recordings.mkdirs()
         File(space.recordings, "kayit-1.mp4").writeBytes(ByteArray(9) { 9 })
         folders.moveLegacyInto(space)
-        val location = space.store.load().matches.single().video.location
+        val location = space.store.load().matches.single().video!!.location
         assertTrue(location.startsWith(space.recordings.path))
         assertEquals(4, File(location).length())
         assertEquals("the account's own recording is untouched", 9, File(space.recordings, "kayit-1.mp4").length())

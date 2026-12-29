@@ -525,7 +525,7 @@ class ReviewQuestionsFlowTest {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         seed(
             match.copy(
-                video = match.video.copy(location = StandInGallery.PICKED, source = VideoSource.GALLERY, sizeBytes = bytes.size.toLong()),
+                video = match.video!!.copy(location = StandInGallery.PICKED, source = VideoSource.GALLERY, sizeBytes = bytes.size.toLong()),
                 session = match.session.copy(sha256 = digest),
             )
         )

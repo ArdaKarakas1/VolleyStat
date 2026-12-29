@@ -83,6 +83,9 @@
     <!-- A person is making the list of the match: rallies wait on the phone, a serve has no end yet, or nobody has seen the end of the video. -->
     <string name="status_marking">İşaretleme sürüyor</string>
     <string name="status_no_access">Erişim yok</string>
+    <string name="status_gone">Sunucuda artık yok</string>
+    <string name="status_upload_unfinished">Yükleme bitmedi</string>
+    <string name="status_no_server_video">Sunucuda video yok</string>
     <string name="status_demo">DEMO</string>
     <string name="kind_training">Antrenman</string>
     <string name="kind_official">Resmi</string>

@@ -15,6 +15,7 @@ import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.model.placed
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -34,7 +35,7 @@ data class StoredState(
 ) {
     /** The marks, with those that a version without the list kept on the videos, and on the recording the setup still waits for. */
     fun knownEarlyEnds(): Map<String, EarlyEnd> {
-        val videos = (matches.map { it.video } + listOfNotNull(draft.video)).filter { it.source == VideoSource.CAMERA }.mapNotNull { video -> video.earlyEnd?.let { video.fileName to it } }
+        val videos = (matches.mapNotNull { it.video } + listOfNotNull(draft.video)).filter { it.source == VideoSource.CAMERA }.mapNotNull { video -> video.earlyEnd?.let { video.fileName to it } }
         val pending = draft.pendingCapturePath?.let { path -> draft.pendingEarlyEnd?.let { File(path).name to it } }
         return (videos + listOfNotNull(pending)).toMap() + earlyEnds
     }
@@ -47,6 +48,9 @@ data class StoredState(
  *
  * Version 3. Version 2 was the single file of app 0.7, which also held the settings; this store
  * still reads it (for the move of the first login) and ignores its settings.
+ *
+ * A match without a video on this phone stands under a key of its own. App 0.10 reads a video for every match and sets the whole
+ * file aside when one has none, so it finds the others where it looks for them and passes over a key it does not know.
  */
 class LocalStore(private val file: File) {
 
@@ -88,19 +92,27 @@ class LocalStore(private val file: File) {
             JSONObject().put("id", team.id).put("name", team.name)
                 .put("players", JSONArray(team.players.map { JSONObject().put("id", it.id).put("name", it.name).putOpt("jersey", it.jersey) }))
         }))
-        .put("matches", JSONArray(state.matches.map { match ->
+        .put("matches", encodeMatches(state.matches.filter { it.video != null }))
+        .putOpt("serverMatches", state.matches.filter { it.video == null }.takeIf { it.isNotEmpty() }?.let(::encodeMatches))
+        // No key until the account answered: a file without it, as every older one is, leaves the question to be asked.
+        .putOpt("detailQuestions", state.detailQuestions)
+        .putOpt("earlyEnds", state.earlyEnds.takeIf { it.isNotEmpty() }?.let { ends -> JSONObject().apply { ends.forEach { (name, end) -> put(name, end.name) } } })
+
+    private fun encodeMatches(matches: List<MatchRecord>) = JSONArray(
+        matches.map { match ->
             JSONObject()
                 .put("localId", match.localId).put("homeTeam", match.homeTeam).put("awayTeam", match.awayTeam)
                 .put("createdAtMs", match.createdAtMs)
                 .putOpt("name", match.name).putOpt("playedOn", match.playedOn).putOpt("venue", match.venue)
                 .put("kind", match.kind.name)
                 .putOpt("homeTeamId", match.homeTeamId).putOpt("awayTeamId", match.awayTeamId)
-                .put("video", encodeVideo(match.video))
+                .putOpt("video", match.video?.let(::encodeVideo))
                 .put("session", JSONObject()
                     .putOpt("sha256", match.session.sha256)
                     .putOpt("serverMatchId", match.session.serverMatchId)
                     .putOpt("uploadId", match.session.uploadId)
-                    .put("sentBytes", match.session.sentBytes))
+                    .put("sentBytes", match.session.sentBytes)
+                    .apply { if (match.session.matchConfirmed) put("matchConfirmed", true) })
                 .putOpt("check", match.check?.let(::encodeCheck))
                 .putOpt("checkedAtMs", match.checkedAtMs)
                 .putOpt("analysis", match.analysis?.let {
@@ -110,11 +122,10 @@ class LocalStore(private val file: File) {
                 })
                 .put("rules", encodeRules(match.rules))
                 .apply { if (match.noAccess) put("noAccess", true) }
+                .apply { if (match.gone) put("gone", true) }
                 .putOpt("marking", match.marking?.let(::encodeMarking))
-        }))
-        // No key until the account answered: a file without it, as every older one is, leaves the question to be asked.
-        .putOpt("detailQuestions", state.detailQuestions)
-        .putOpt("earlyEnds", state.earlyEnds.takeIf { it.isNotEmpty() }?.let { ends -> JSONObject().apply { ends.forEach { (name, end) -> put(name, end.name) } } })
+        }
+    )
 
     /** An interval is [start, end], and [start, end, true] when it is no rally: a whole match has about two hundred of them. */
     private fun encodeMarking(marking: Marking) = JSONObject()
@@ -173,11 +184,11 @@ class LocalStore(private val file: File) {
         .putOpt("fps", check.fps).putOpt("durationMs", check.durationMs)
         .putOpt("codec", check.codec)
         .put("warnings", JSONArray(check.warnings))
+        .putOpt("sizeBytes", check.sizeBytes)
 
     private fun decode(json: JSONObject): StoredState {
         val draft = json.optJSONObject("draft") ?: JSONObject()
         val teams = json.optJSONArray("teams") ?: JSONArray()
-        val matches = json.optJSONArray("matches") ?: JSONArray()
         return StoredState(
             draft = Draft(
                 name = draft.optString("name"), playedOn = draft.optString("playedOn"), venue = draft.optString("venue"),
@@ -200,43 +211,49 @@ class LocalStore(private val file: File) {
                     },
                 )
             },
-            matches = List(matches.length()) { index ->
-                val match = matches.getJSONObject(index)
-                val session = match.optJSONObject("session") ?: JSONObject()
-                MatchRecord(
-                    localId = match.getString("localId"),
-                    homeTeam = match.getString("homeTeam"),
-                    awayTeam = match.getString("awayTeam"),
-                    createdAtMs = match.getLong("createdAtMs"),
-                    video = decodeVideo(match.getJSONObject("video")),
-                    name = match.string("name"), playedOn = match.string("playedOn"), venue = match.string("venue"),
-                    kind = enumOr(match.optString("kind"), MatchKind.TRAINING),
-                    homeTeamId = match.string("homeTeamId"), awayTeamId = match.string("awayTeamId"),
-                    session = UploadSession(
-                        sha256 = session.string("sha256"),
-                        serverMatchId = session.string("serverMatchId"),
-                        uploadId = session.string("uploadId"),
-                        sentBytes = session.optLong("sentBytes", 0),
-                    ),
-                    check = match.optJSONObject("check")?.let(::decodeCheck),
-                    checkedAtMs = match.long("checkedAtMs"),
-                    analysis = match.optJSONObject("analysis")?.let {
-                        AnalysisSummary(
-                            jobId = it.getString("jobId"), state = it.getString("state"), mock = it.optBoolean("mock", false),
-                            reviewOpen = it.optInt("reviewOpen", 0), reviewTotal = it.optInt("reviewTotal", 0), failureCode = it.string("failureCode"),
-                            listConfirmed = it.optBoolean("listConfirmed", false),
-                        )
-                    },
-                    rules = decodeRules(match.optJSONObject("rules")),
-                    noAccess = match.optBoolean("noAccess", false),
-                    // Marks this version can not read cost no match of the file.
-                    marking = match.optJSONObject("marking")?.let { runCatching { decodeMarking(it) }.getOrNull() },
-                )
-            },
+            matches = decodeMatches(json.optJSONArray("serverMatches"), video = false).fold(decodeMatches(json.optJSONArray("matches"), video = true)) { all, copy -> all.placed(copy) },
             // Anything but a plain yes or no is no answer, and costs no match of the file.
             detailQuestions = json.opt("detailQuestions") as? Boolean,
             earlyEnds = json.optJSONObject("earlyEnds")?.let { ends -> ends.keys().asSequence().associateWith { decodeEarlyEnd(ends.optString(it))!! } }.orEmpty(),
         )
+    }
+
+    private fun decodeMatches(json: JSONArray?, video: Boolean): List<MatchRecord> = (json ?: JSONArray()).let { matches ->
+        List(matches.length()) { index ->
+            val match = matches.getJSONObject(index)
+            val session = match.optJSONObject("session") ?: JSONObject()
+            MatchRecord(
+                localId = match.getString("localId"),
+                homeTeam = match.getString("homeTeam"),
+                awayTeam = match.getString("awayTeam"),
+                createdAtMs = match.getLong("createdAtMs"),
+                video = if (video) decodeVideo(match.getJSONObject("video")) else null,
+                name = match.string("name"), playedOn = match.string("playedOn"), venue = match.string("venue"),
+                kind = enumOr(match.optString("kind"), MatchKind.TRAINING),
+                homeTeamId = match.string("homeTeamId"), awayTeamId = match.string("awayTeamId"),
+                session = UploadSession(
+                    sha256 = session.string("sha256"),
+                    serverMatchId = session.string("serverMatchId"),
+                    uploadId = session.string("uploadId"),
+                    sentBytes = session.optLong("sentBytes", 0),
+                    matchConfirmed = session.optBoolean("matchConfirmed", false),
+                ),
+                check = match.optJSONObject("check")?.let(::decodeCheck),
+                checkedAtMs = match.long("checkedAtMs"),
+                analysis = match.optJSONObject("analysis")?.let {
+                    AnalysisSummary(
+                        jobId = it.getString("jobId"), state = it.getString("state"), mock = it.optBoolean("mock", false),
+                        reviewOpen = it.optInt("reviewOpen", 0), reviewTotal = it.optInt("reviewTotal", 0), failureCode = it.string("failureCode"),
+                        listConfirmed = it.optBoolean("listConfirmed", false),
+                    )
+                },
+                rules = decodeRules(match.optJSONObject("rules")),
+                noAccess = match.optBoolean("noAccess", false),
+                gone = match.optBoolean("gone", false),
+                // Marks this version can not read cost no match of the file.
+                marking = match.optJSONObject("marking")?.let { runCatching { decodeMarking(it) }.getOrNull() },
+            )
+        }
     }
 
     private fun decodeVideo(json: JSONObject) = LocalVideo(
@@ -267,6 +284,7 @@ class LocalStore(private val file: File) {
             durationMs = json.long("durationMs"),
             codec = json.string("codec"),
             warnings = List(warnings.length()) { warnings.getString(it) },
+            sizeBytes = json.long("sizeBytes"),
         )
     }
 

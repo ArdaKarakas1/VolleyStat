@@ -273,7 +273,8 @@ fun MarkRalliesScreen(
     val nothingComes = fromServer && (match.noAccess || analysis.marksBarred == MarkTrouble.VIDEO_GONE)
     // At a rally in the way and at the end of the video the player can not start, so the way on from there comes before the source.
     val source = fromServer && !watched && !nothingComes && !over && state.step != MarkStep.CLASH
-    val size = stringResource(R.string.mark_no_copy_size, formatBytesInText(match.video.sizeBytes))
+    // The phone knows the size of its own video. Without one it knows what the server's check said.
+    val size = (match.video?.sizeBytes ?: match.check?.sizeBytes)?.let { stringResource(R.string.mark_no_copy_size, formatBytesInText(it)) }
     val stillOpen = !begun && state.step == MarkStep.OPEN
     val free = state.step == MarkStep.FIRST || state.step == MarkStep.BETWEEN
     // The rallies before the picture are on the server, and no mark says which one was the last. Where nothing plays, the number of
@@ -283,7 +284,7 @@ fun MarkRalliesScreen(
         checkingCopy -> stringResource(R.string.mark_checking_copy)
         // The size comes first: the video costs mobile data, and on a small phone the second line may need a scroll. Only a rally
         // that is still open comes before it.
-        source && marking.openServeMs == null -> size
+        source && marking.openServeMs == null && size != null -> size
         said == News.DROPPED -> stringResource(R.string.mark_dropped)
         said == News.UNDONE && state.number != null -> stringResource(R.string.mark_undone, state.number)
         stillOpen -> stringResource(R.string.mark_still_open, state.number ?: 0)
@@ -295,7 +296,7 @@ fun MarkRalliesScreen(
     val more = when {
         saveFailed -> stringResource(R.string.store_save_failed)
         checkingCopy -> null
-        source && marking.openServeMs != null -> size
+        source && marking.openServeMs != null && size != null -> size
         // How the marks stand asks for no tap, and a match that does not play leaves nothing to ask for.
         failed && state.step != MarkStep.ENDED -> marksLine(marking, analysis, position, waits, waitedLong)
         source -> stringResource(R.string.mark_no_copy)

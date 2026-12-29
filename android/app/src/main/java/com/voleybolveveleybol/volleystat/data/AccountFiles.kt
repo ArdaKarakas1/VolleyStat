@@ -1,6 +1,7 @@
 package com.voleybolveveleybol.volleystat.data
 
 import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.foldCopies
 import java.io.File
 
 /** The files of one account: filesDir/accounts/<userId>/. The app reads only the signed-in account's folder. */
@@ -50,14 +51,15 @@ class AccountFiles(private val filesDir: File) {
     /**
      * Moves the old matches, rosters, draft, recordings and thumbnails into [space] and points every
      * path at its new place. What the account already holds stays: an old record joins only when
-     * the account has none with its id, and the old draft only when the account has no started one.
+     * the account has none with its id, and the old draft only when the account has no started one. A
+     * copy of the server's match gives way to the old record of that match, which has the video and the names.
      * The old files are gone afterwards, so no other account can find them.
      */
     fun moveLegacyInto(space: AccountSpace) {
         val old = if (legacyStore.isFile) LocalStore(legacyStore).load() else StoredState()
         val moved = moveFiles(legacyRecordings, space.recordings) + moveFiles(legacyThumbnails, space.thumbnails)
         fun place(path: String?) = path?.let { moved[File(it).absolutePath] ?: relocated(it, space) }
-        fun relocate(match: MatchRecord) = match.copy(video = match.video.copy(location = place(match.video.location)!!, thumbnailPath = place(match.video.thumbnailPath)))
+        fun relocate(match: MatchRecord) = match.copy(video = match.video?.let { it.copy(location = place(it.location)!!, thumbnailPath = place(it.thumbnailPath)) })
         val draft = old.draft.copy(
             video = old.draft.video?.let { it.copy(location = place(it.location)!!, thumbnailPath = place(it.thumbnailPath)) },
             pendingCapturePath = place(old.draft.pendingCapturePath),
@@ -65,7 +67,7 @@ class AccountFiles(private val filesDir: File) {
         val own = space.store.load()
         space.store.save(
             StoredState(
-                matches = own.matches + old.matches.filter { match -> own.matches.none { it.localId == match.localId } }.map(::relocate),
+                matches = (own.matches + old.matches.filter { match -> own.matches.none { it.localId == match.localId } }.map(::relocate)).foldCopies(),
                 teams = own.teams + old.teams.filter { team -> own.teams.none { it.id == team.id } },
                 draft = if (own.draft.started) own.draft else draft,
                 // The old files are from before the review asked this, so only the account can have an answer.

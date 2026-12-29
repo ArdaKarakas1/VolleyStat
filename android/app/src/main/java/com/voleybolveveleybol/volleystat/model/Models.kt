@@ -35,6 +35,8 @@ data class VideoCheck(
     val durationMs: Long?,
     val codec: String?,
     val warnings: List<String>,
+    /** The size of the file on the server, for a match without a video on this phone. Null for a check from before the app kept it. */
+    val sizeBytes: Long? = null,
 ) {
     companion object {
         const val READY = "READY"
@@ -49,6 +51,11 @@ data class UploadSession(
     val serverMatchId: String? = null,
     val uploadId: String? = null,
     val sentBytes: Long = 0,
+    /**
+     * The server has answered that it holds [serverMatchId]. The phone picks that id and saves it before its first request, so the
+     * id alone says nothing about the server.
+     */
+    val matchConfirmed: Boolean = false,
 )
 
 /** Only a label. The app and the server never treat a match as an official record. */
@@ -109,7 +116,11 @@ data class MatchRecord(
     val homeTeam: String,
     val awayTeam: String,
     val createdAtMs: Long,
-    val video: LocalVideo,
+    /**
+     * The video as this phone has it. Null for a match the phone knows from the server's list alone: such a record is a copy of the
+     * server's match, and its [localId] is the server's id (ADR-0126).
+     */
+    val video: LocalVideo?,
     val name: String? = null,
     /** ISO date (YYYY-MM-DD). */
     val playedOn: String? = null,
@@ -129,16 +140,33 @@ data class MatchRecord(
      * remembered before it.
      */
     val noAccess: Boolean = false,
+    /**
+     * The server has answered that it no longer holds the match, or the upload of its video, which another phone of the account can
+     * delete. The app does not make it again by itself: only a tap of the person does, and an answer that shows the match clears the mark.
+     */
+    val gone: Boolean = false,
     /** The rallies a person marks while watching this match, as far as the server does not have them, and where they stopped. */
     val marking: Marking? = null,
 ) {
     val title: String get() = name?.takeIf { it.isNotBlank() } ?: "$homeTeam - $awayTeam"
+
+    /** The server once held this match. An id that no answer has confirmed can be one the server never heard of. */
+    val onServer: Boolean get() = session.serverMatchId != null && (session.matchConfirmed || session.uploadId != null || check != null)
+
+    /** What becomes of the record when the server says that the match or its upload is gone. No byte of the video is there any more. */
+    fun lost() = copy(gone = true, noAccess = false, session = session.copy(uploadId = null, sentBytes = 0, matchConfirmed = false))
 }
 
-/** Where a match stands, from the least to the most advanced step. NO_ACCESS stands before every step. */
+/** Where a match stands, from the least to the most advanced step. NO_ACCESS and GONE stand before every step. */
 enum class MatchStatus {
     /** The server does not show the match to this account (MatchRecord.noAccess). */
     NO_ACCESS,
+    /** The server no longer holds the match (MatchRecord.gone), and this phone has nothing to send again. */
+    GONE,
+    /** An upload has begun, and this phone does not have the video. */
+    UPLOAD_UNFINISHED,
+    /** The server has neither a video nor an upload of the match, and nor does this phone. */
+    NO_SERVER_VIDEO,
     UPLOAD_PENDING, FILE_REJECTED, FILE_UNVERIFIED,
     /** The file is fine and no analysis job exists (none requested, or the server has no analyzer). */
     FILE_ACCEPTED,
@@ -148,8 +176,8 @@ enum class MatchStatus {
 }
 
 val MatchRecord.status: MatchStatus
-    get() = if (noAccess) MatchStatus.NO_ACCESS else when (check?.status) {
-        null -> MatchStatus.UPLOAD_PENDING
+    get() = if (noAccess) MatchStatus.NO_ACCESS else if (gone && (video == null || check != null)) MatchStatus.GONE else when (check?.status) {
+        null -> if (video != null) MatchStatus.UPLOAD_PENDING else if (session.uploadId != null) MatchStatus.UPLOAD_UNFINISHED else MatchStatus.NO_SERVER_VIDEO
         VideoCheck.QUARANTINED -> MatchStatus.FILE_REJECTED
         VideoCheck.READY -> when (analysis?.state) {
             AnalysisSummary.QUEUED, AnalysisSummary.PROCESSING -> MatchStatus.ANALYZING

@@ -112,7 +112,7 @@ class DeviceFlowE2eTest {
     /** What the app stored and what the screen shows, on one line: the only evidence a CI log keeps. */
     private fun evidence(): String {
         val stored = runCatching { storedMatch() }.getOrNull()
-        val state = if (stored == null) "no stored match" else "check=${stored.check} session=${stored.session} analysis=${stored.analysis} video=${stored.video.sizeBytes} bytes ${stored.video.mimeType}"
+        val state = if (stored == null) "no stored match" else "check=${stored.check} session=${stored.session} analysis=${stored.analysis} video=${stored.video?.sizeBytes} bytes ${stored.video?.mimeType}"
         val screen = runCatching { app.onAllNodes(isRoot()).fetchSemanticsNodes().flatMap(::textsOf).take(40).joinToString(" | ") }.getOrElse { "unreadable: $it" }
         return "Stored: $state. ${display()}. On screen: $screen"
     }
@@ -219,9 +219,9 @@ class DeviceFlowE2eTest {
         }
         // A copy that fails makes way for the server without a word on the screen, so the app is asked itself.
         val copies = ViewModelProvider(app.activity)[AppViewModel::class.java].state.value.phoneCopies
-        assertEquals("The clip did not come from the recording. ${evidence()}", Uri.fromFile(File(match.video.location)).toString(), copies[match.localId])
+        assertEquals("The clip did not come from the recording. ${evidence()}", Uri.fromFile(File(match.video!!.location)).toString(), copies[match.localId])
         // Without the recording everything from here on comes from the server, as on another phone of the same account.
-        assertTrue(File(match.video.location).delete())
+        assertTrue(File(match.video!!.location).delete())
 
         // The range editor, on the same player as the user gets. The video runs on its own from the start
         // of the rally, the bar moves the picture, and the mark is the moment the screen shows.

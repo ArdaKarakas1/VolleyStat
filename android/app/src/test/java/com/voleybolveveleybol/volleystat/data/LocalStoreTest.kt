@@ -84,6 +84,53 @@ class LocalStoreTest {
         listed = listOf(Span(0, 9_000), Span(10_000, 22_000, rejected = true)), finished = true,
     )
 
+    /** A match of the account that this phone knows from the server's list alone. */
+    private val copy = MatchRecord(
+        "srv-9", "Yedi", "Sekiz", 15, null, playedOn = "2026-12-01", session = UploadSession(serverMatchId = "srv-9", matchConfirmed = true),
+        check = check(VideoCheck.READY).copy(sizeBytes = 5_000_000_000), marking = marking,
+        analysis = AnalysisSummary("job-9", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 0, listConfirmed = true), rules = MatchRules(2, 21, 15),
+    )
+
+    /** What a person can lose: rosters with names, an unfinished setup, answers, and matches with their videos and marks. */
+    private val ofThePerson = StoredState(
+        draft = Draft("Hazırlık", "2026-11-12", "Salon", MatchKind.OFFICIAL, "A Takımı", "B Takımı", "t1", null, unknownVideo, rules = MatchRules(2, 21, 15)),
+        teams = listOf(Team("t1", "A Takımı", listOf(Player("p1", "Birinci Oyuncu", 7)))), detailQuestions = false, earlyEnds = mapOf("rec.mp4" to EarlyEnd.SPACE),
+        matches = listOf(
+            MatchRecord("m1", "Ev", "Konuk", 30, knownVideo, "Final", "2026-11-01", "Salon", MatchKind.OFFICIAL, "t1", "t2", UploadSession("abc", "srv", "up", 77), marking = marking),
+            MatchRecord("m2", "Bir", "İki", 10, unknownVideo, session = UploadSession("def", "srv-2", "up-2", 1234), check = check(VideoCheck.READY), checkedAtMs = 5, noAccess = true,
+                analysis = AnalysisSummary("job", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 3, reviewTotal = 9)),
+        ),
+    )
+
+    @Test fun aMatchWithoutAVideoOnThePhoneSurvivesARestartAtItsPlace() {
+        val file = File(folder.root, "state.json")
+        val state = ofThePerson.copy(matches = listOf(ofThePerson.matches[0], copy, ofThePerson.matches[1]))
+        LocalStore(file).save(state)
+        assertEquals("the newest first, as before the restart", state, LocalStore(file).load())
+    }
+
+    @Test fun whatTheServerSaidAboutAMatchSurvivesARestart() {
+        val file = File(folder.root, "state.json")
+        val lost = MatchRecord("m1", "Ev", "Konuk", 30, knownVideo, session = UploadSession("abc", "srv"), gone = true)
+        val refused = MatchRecord("m2", "Bir", "İki", 20, unknownVideo, session = UploadSession("def", "srv-2", matchConfirmed = true))
+        LocalStore(file).save(StoredState(matches = listOf(lost, refused)))
+        assertEquals(listOf(lost, refused), LocalStore(file).load().matches)
+    }
+
+    @Test fun anAccountFileOfApp0103LoadsEqual() {
+        val file = File(folder.root, "state.json")
+        LocalStoreOf0103(file).save(ofThePerson)
+        assertEquals(ofThePerson, LocalStore(file).load())
+    }
+
+    /** An older app sets a file aside whose matches it can not read, and with it every roster and every mark. */
+    @Test fun app0103ReadsWhatThisAppWritesWithEverythingOfThePersonInIt() {
+        val file = File(folder.root, "state.json")
+        LocalStore(file).save(ofThePerson.copy(matches = listOf(ofThePerson.matches[0], copy.copy(marking = null), ofThePerson.matches[1])))
+        assertEquals("it knows no match without a video, and loses nothing else", ofThePerson, LocalStoreOf0103(file).load())
+        assertEquals("nothing was set aside", 0, folder.root.listFiles { f -> f.name.contains(".unreadable-") }!!.size)
+    }
+
     @Test fun aMarkThatWaitsForThePersonWaitsForNobodyAfterARestart() {
         val file = File(folder.root, "state.json")
         val held = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME", held = true)))
@@ -219,6 +266,21 @@ class LocalStoreTest {
         assertEquals(MatchStatus.ANALYSIS_FAILED, status("READY", "FAILED"))
         assertEquals("a cancelled job started and stopped", MatchStatus.ANALYSIS_FAILED, status("READY", "CANCELLED"))
         assertEquals("a job never upgrades a rejected file", MatchStatus.FILE_REJECTED, status("QUARANTINED", "COMPLETE"))
+    }
+
+    @Test fun aMatchWithoutAVideoOnThePhoneWaitsForNoUploadHere() {
+        val known = MatchRecord("srv", "A1", "B1", 0, null, session = UploadSession(serverMatchId = "srv"))
+        assertEquals("another phone has begun an upload", MatchStatus.UPLOAD_UNFINISHED, known.copy(session = known.session.copy(uploadId = "up")).status)
+        assertEquals("the server has neither a video nor an upload", MatchStatus.NO_SERVER_VIDEO, known.status)
+        assertEquals("with a video on the server it is a match as any other", MatchStatus.FILE_ACCEPTED, known.copy(check = check(VideoCheck.READY)).status)
+    }
+
+    @Test fun aMatchTheServerNoLongerHasSaysSoUnlessItsVideoWaitsOnThePhone() {
+        val sent = MatchRecord("m", "A1", "B1", 0, unknownVideo, check = check(VideoCheck.READY), gone = true,
+            analysis = AnalysisSummary("j", AnalysisSummary.COMPLETE, false, 0, 0))
+        assertEquals(MatchStatus.GONE, sent.status)
+        assertEquals(MatchStatus.GONE, sent.copy(video = null).status)
+        assertEquals("the video is here and can be sent again", MatchStatus.UPLOAD_PENDING, sent.copy(check = null).status)
     }
 
     @Test fun matchTitleFallsBackToTheTeams() {

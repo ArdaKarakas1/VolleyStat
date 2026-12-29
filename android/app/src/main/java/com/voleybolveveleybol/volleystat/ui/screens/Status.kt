@@ -117,7 +117,7 @@ fun StatusScreen(
     val uploading = own?.running == true
     val connectionLost = uploading && own?.connectionLost == true
     val busyElsewhere = upload?.running == true && own == null
-    val total = match.video.sizeBytes
+    val total = match.video?.sizeBytes ?: 0
     val sent = when {
         check != null || own?.phase == UploadPhase.VERIFYING -> total
         uploading && own?.phase == UploadPhase.SENDING -> maxOf(own.doneBytes, match.session.sentBytes)

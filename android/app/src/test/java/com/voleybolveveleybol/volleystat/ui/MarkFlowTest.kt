@@ -413,7 +413,7 @@ class MarkFlowTest {
         button(text(R.string.mark_open_gap)).performScrollTo().performClick()
         // The open rally says why the screen does not stand at the pause. The size of the video stands below it.
         waitFor(text(R.string.mark_still_open, 1))
-        waitFor(text(R.string.mark_no_copy_size, formatBytesInText(seededMatch.video.sizeBytes)))
+        waitFor(text(R.string.mark_no_copy_size, formatBytesInText(seededMatch.video!!.sizeBytes)))
         assertEquals(1_000L to false, players.last())
         app.runOnIdle { control.play() }
         waitFor(text(R.string.mark_open_rally, 1))

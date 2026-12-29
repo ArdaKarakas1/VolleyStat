@@ -110,6 +110,9 @@ fun matchChips(match: MatchRecord, upload: UploadProgress?): List<Pair<String, T
     val chips = mutableListOf<Pair<String, Tone>>()
     chips += if (match.marksOpen) stringResource(R.string.status_marking) to Tone.CAUTION else when (match.status) {
         MatchStatus.NO_ACCESS -> stringResource(R.string.status_no_access) to Tone.CAUTION
+        MatchStatus.GONE -> stringResource(R.string.status_gone) to Tone.CAUTION
+        MatchStatus.UPLOAD_UNFINISHED -> stringResource(R.string.status_upload_unfinished) to Tone.NEUTRAL
+        MatchStatus.NO_SERVER_VIDEO -> stringResource(R.string.status_no_server_video) to Tone.NEUTRAL
         MatchStatus.UPLOAD_PENDING -> when {
             own?.running == true && own.connectionLost -> stringResource(R.string.status_no_connection) to Tone.CAUTION
             own?.running == true -> stringResource(R.string.status_uploading) to Tone.ACTIVE
@@ -148,13 +151,14 @@ fun MatchCard(match: MatchRecord, upload: UploadProgress?, onClick: () -> Unit, 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             matchChips(match, upload).forEach { (text, tone) -> StatusChip(text, tone) }
         }
-        if (match.status == MatchStatus.UPLOAD_PENDING) {
+        val video = match.video
+        if (match.status == MatchStatus.UPLOAD_PENDING && video != null) {
             val sent = if (own?.running == true && own.phase == UploadPhase.SENDING) maxOf(own.doneBytes, match.session.sentBytes) else match.session.sentBytes
             Spacer(Modifier.height(12.dp))
-            LinearProgressIndicator(progress = { percentOf(sent, match.video.sizeBytes) / 100f }, modifier = Modifier.fillMaxWidth(), drawStopIndicator = {})
+            LinearProgressIndicator(progress = { percentOf(sent, video.sizeBytes) / 100f }, modifier = Modifier.fillMaxWidth(), drawStopIndicator = {})
             Spacer(Modifier.height(6.dp))
             Text(
-                stringResource(R.string.upload_amount, formatBytes(sent), formatBytes(match.video.sizeBytes)) + "  ·  " + stringResource(R.string.percent, percentOf(sent, match.video.sizeBytes)),
+                stringResource(R.string.upload_amount, formatBytes(sent), formatBytes(video.sizeBytes)) + "  ·  " + stringResource(R.string.percent, percentOf(sent, video.sizeBytes)),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

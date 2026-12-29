@@ -321,7 +321,7 @@ class ScreenshotTest {
         val lengths = mapOf(files[0].path to 5_400_000L, files[1].path to 4_300_000L, files[2].path to 5_060_000L, files[3].path to null)
         val recorded = state.copy(
             recordings = files, recordingLengths = lengths, earlyEnds = mapOf(files[0].name to EarlyEnd.SPACE),
-            matches = listOf(finished.copy(video = finished.video.copy(location = files[2].path))), draft = Draft(homeTeam = "A Takımı", video = video.copy(location = files[1].path)),
+            matches = listOf(finished.copy(video = finished.video!!.copy(location = files[2].path))), draft = Draft(homeTeam = "A Takımı", video = video.copy(location = files[1].path)),
         )
         val half = RecordingCopy(files[0].name, files[0].sizeBytes, files[0].sizeBytes * 42 / 100)
         val section: @Composable (AppUiState) -> Unit = { shown -> Column(Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp)) { RecordingsSection(shown, RecordingActions(), {}) } }

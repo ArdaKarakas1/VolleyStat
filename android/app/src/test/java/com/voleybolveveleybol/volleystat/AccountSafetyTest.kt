@@ -942,7 +942,7 @@ class AccountSafetyTest {
         restarted.answerLegacy(move = true)
         await("the move") { restarted.state.value.account.legacy == null }
         assertEquals(listOf("old"), restarted.state.value.matches.map { it.localId })
-        assertTrue(restarted.state.value.matches.single().video.location.startsWith(File(files, "accounts/user-ali").path))
+        assertTrue(restarted.state.value.matches.single().video!!.location.startsWith(File(files, "accounts/user-ali").path))
     }
 
     @Test fun aQuestionPutBeforeThePhoneRememberedWhomItWasPutToBelongsToTheSignedInAccount() {

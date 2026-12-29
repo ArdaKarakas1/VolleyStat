@@ -77,6 +77,7 @@ import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.uploadFormat
+import com.voleybolveveleybol.volleystat.model.withAnalysis
 import com.voleybolveveleybol.volleystat.model.tally
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -453,7 +454,7 @@ data class AppUiState(
     }
 
     fun recordingUse(path: String): RecordingUse {
-        val users = matches.filter { it.video.location == path }
+        val users = matches.filter { it.video?.location == path }
         return when {
             draft.video?.location == path -> RecordingUse.SETUP
             users.any { it.check == null } -> RecordingUse.UPLOAD
@@ -746,13 +747,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun findPhoneCopy(matchId: String) {
         val match = _state.value.matches.firstOrNull { it.localId == matchId } ?: return
         val sha256 = match.session.sha256
-        if (match.check?.status != VideoCheck.READY || matchId in refusedCopies) return setPhoneCopy(matchId, null)
-        if (match.video.source == VideoSource.CAMERA) return setPhoneCopy(matchId, phoneCopy.find(match.video, sha256)?.toString())
+        val video = match.video
+        if (video == null || match.check?.status != VideoCheck.READY || matchId in refusedCopies) return setPhoneCopy(matchId, null)
+        if (video.source == VideoSource.CAMERA) return setPhoneCopy(matchId, phoneCopy.find(video, sha256)?.toString())
         if (_state.value.phoneCopies[matchId] == null) setPhoneCopy(matchId, null)
         copyCheck?.let { (id, job) -> if (id == matchId && job.isActive) return else job.cancel() }
         _state.update { it.copy(checkingCopy = matchId) }
         copyCheck = matchId to viewModelScope.launch {
-            val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256, onRead = { withdrawPhoneCopy(matchId) }) { !isActive } }
+            val found = withContext(Dispatchers.IO) { phoneCopy.find(video, sha256, onRead = { withdrawPhoneCopy(matchId) }) { !isActive } }
             _state.update { if (it.checkingCopy == matchId) it.copy(checkingCopy = null) else it }
             // A player may have failed on the copy meanwhile.
             if (matchId in refusedCopies) return@launch
@@ -937,9 +939,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeUpload(matchId: String) {
         if (uploadJob?.isActive == true) return
         val match = _state.value.matches.firstOrNull { it.localId == matchId } ?: return
+        // A match without a video on this phone has nothing to send.
+        val video = match.video ?: return
         if (match.check != null) return
-        val format = uploadFormat(match.video.mimeType, match.video.fileName)
-        val total = match.video.sizeBytes
+        val format = uploadFormat(video.mimeType, video.fileName)
+        val total = video.sizeBytes
         _state.update { it.copy(upload = UploadProgress(matchId, UploadPhase.CONNECTING, match.session.sentBytes, total, running = true)) }
         // Every request of this upload carries the session it began with, whoever is signed in when it leaves.
         val api = api()
@@ -952,7 +956,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         initial = match.session,
                         match = MatchInfo(match.homeTeam, match.awayTeam, match.name, match.playedOn, match.venue, match.kind.name, match.rules),
                         fileName = "video.${format.extension}", mimeType = format.mimeType,
-                        bytes = VideoBytes(total) { inspector.open(match.video) },
+                        bytes = VideoBytes(total) { inspector.open(video) },
                         onSession = { session -> change { state -> state.copy(matches = state.matches.map { m -> if (m.localId == matchId) m.copy(session = session) else m }) } },
                         onProgress = { phase, done, all ->
                             // The engine sends or verifies only once the server opened or resumed this match's upload
@@ -1078,7 +1082,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun forget(match: MatchRecord) {
         // The thumbnail is the app's own derived file. The user's recording stays on the phone.
-        match.video.thumbnailPath?.let { File(it).delete() }
+        match.video?.thumbnailPath?.let { File(it).delete() }
         change { state ->
             state.copy(
                 matches = state.matches.filterNot { it.localId == match.localId },
@@ -1173,10 +1177,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun rememberAnalysis(matchId: String, summary: AnalysisSummary?) = change { state ->
         state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.withAnalysis(summary) else it })
     }
-
-    /** Whoever confirms a list is through with marking. A later correction takes the confirmation back, and it does not take that back. */
-    private fun MatchRecord.withAnalysis(summary: AnalysisSummary?) =
-        copy(analysis = summary, marking = if (summary?.listConfirmed == true) marking?.copy(finished = true) else marking)
 
     /** The round of [refreshMatches] that runs. */
     @Volatile private var refreshJob: Job? = null

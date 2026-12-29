@@ -88,7 +88,7 @@ fun RecordingsSection(state: AppUiState, actions: RecordingActions, onDelete: (S
 
     state.recordings.firstOrNull { it.path == toDelete }?.let { recording ->
         // Without the file the clips of its match come over the connection.
-        val played = state.matches.firstOrNull { it.video.location == recording.path && it.check?.status == VideoCheck.READY }
+        val played = state.matches.firstOrNull { it.video?.location == recording.path && it.check?.status == VideoCheck.READY }
         AlertDialog(
             onDismissRequest = { toDelete = null },
             title = { Text(stringResource(R.string.recording_delete_title)) },
@@ -147,7 +147,7 @@ private fun RecordingRow(
         val note = when (use) {
             RecordingUse.SETUP -> stringResource(R.string.recording_in_setup)
             RecordingUse.UPLOAD -> stringResource(R.string.recordings_in_use)
-            RecordingUse.MATCH -> state.matches.firstOrNull { it.video.location == recording.path }?.let { stringResource(R.string.recording_of_match, it.title) }
+            RecordingUse.MATCH -> state.matches.firstOrNull { it.video?.location == recording.path }?.let { stringResource(R.string.recording_of_match, it.title) }
             RecordingUse.FREE -> null
         }
         if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = quiet)

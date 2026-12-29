@@ -1364,7 +1364,7 @@ class AppViewModelAccountTest {
         assertEquals(listOf("Eski Takım"), vm.state.value.teams.map { it.name })
         assertTrue(vm.state.value.settings.legacyHandled)
         assertEquals(Entry.HOME, vm.state.value.entry)
-        val moved = vm.state.value.matches.single().video.location
+        val moved = vm.state.value.matches.single().video!!.location
         assertTrue(moved.startsWith(File(files, "accounts/user-ali/recordings").path))
         assertFalse(recording.exists())
         assertEquals(listOf(moved), vm.state.value.recordings.map { it.path })
