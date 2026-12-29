@@ -127,6 +127,8 @@ data class MatchRecord(
      * remembered before it.
      */
     val noAccess: Boolean = false,
+    /** The rallies a person marks while watching this match, as far as the server does not have them, and where they stopped. */
+    val marking: Marking? = null,
 ) {
     val title: String get() = name?.takeIf { it.isNotBlank() } ?: "$homeTeam - $awayTeam"
 }

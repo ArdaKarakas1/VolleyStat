@@ -1,0 +1,388 @@
+package com.voleybolveveleybol.volleystat
+
+import android.app.Application
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.voleybolveveleybol.volleystat.data.StoredState
+import com.voleybolveveleybol.volleystat.model.AnalysisSummary
+import com.voleybolveveleybol.volleystat.model.LocalVideo
+import com.voleybolveveleybol.volleystat.model.Marking
+import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.MatchStatus
+import com.voleybolveveleybol.volleystat.model.ReviewCard
+import com.voleybolveveleybol.volleystat.model.Span
+import com.voleybolveveleybol.volleystat.model.UploadSession
+import com.voleybolveveleybol.volleystat.model.VideoCheck
+import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.model.status
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+private const val HOME = ReviewCard.HOME
+private const val AWAY = ReviewCard.AWAY
+
+/** How the marks of the marking screen reach the server: in their order, once each, and through every way a connection can fail. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MarkQueueTest {
+    private val context get() = ApplicationProvider.getApplicationContext<Application>()
+    private val server = MarkServer()
+
+    @After fun stop() = server.close()
+
+    private fun match(id: String = "A") = MatchRecord(
+        id, "Ev", "Misafir", 1L, LocalVideo("/none/$id.mp4", VideoSource.CAMERA, "$id.mp4", 10, "video/mp4", null, null, null, null),
+        session = UploadSession("sha", "server-1", "upload-1", 10),
+        check = VideoCheck("video-1", VideoCheck.READY, null, null, null, null, 600_000, null, emptyList()),
+    )
+
+    /** The app on a phone that holds [stored], or, without it, on the phone as the last app left it. */
+    private fun app(stored: StoredState? = StoredState(matches = listOf(match()))): AppViewModel {
+        if (stored != null) TestAccounts.seed(context, stored)
+        return AppViewModel(context).also { it.baseUrlOverride = server.url }
+    }
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun await(what: String, seconds: Long = 10, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + seconds * 1_000
+        while (!condition()) {
+            check(System.currentTimeMillis() < end) { "timed out waiting for: $what; the server saw ${server.requests}" }
+            idle()
+            Thread.sleep(5)
+        }
+    }
+
+    private fun settle() = repeat(30) {
+        idle()
+        Thread.sleep(10)
+    }
+
+    /** The phone waits [seconds] without anything happening on it. */
+    private fun pass(seconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
+
+    private val AppViewModel.marking get() = state.value.matches.single().marking!!
+
+    /** The marking screen as the app opens it. */
+    private fun AppViewModel.open(): AppViewModel = apply {
+        watchAnalysis("A", startIfMissing = false)
+        await("the job") { analysis.value.job != null }
+        openMarking("A")
+        marksMayGo("A", marking = true)
+        loadRallies("A")
+        await("the list") { analysis.value.rallies != null }
+        server.requests.clear()
+    }
+
+    /** Two taps: a rally from [start] to [end]. */
+    private fun AppViewModel.rally(start: Long, end: Long, winner: String?) {
+        checkNotNull(mark("A") { it.serve(start) }) { "no serve at $start" }
+        checkNotNull(mark("A") { it.finish(end, winner) }) { "no end at $end" }
+        sendMarks("A")
+    }
+
+    /** The person leaves the marking screen for the rally list. */
+    private fun AppViewModel.leave() {
+        marksMayGo("A")
+        mark("A") { it.released() }
+        marksRest("A", marking = true)
+        sendMarks("A")
+    }
+
+    private val rallies get() = server.listed.map { Triple(it.start, it.end, it.winner) }
+
+    @Test fun aRallyGoesInFourRequestsAndTheLastOneWaitsForThePerson() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, HOME)
+        settle()
+        assertEquals("the person can still take it back", emptyList<String>(), server.requests.toList())
+        assertEquals(1, vm.marking.marks.size)
+
+        vm.rally(40_000, 55_000, AWAY)
+        await("the first rally") { vm.marking.marks.size == 1 }
+        settle()
+        assertEquals(
+            listOf("POST /analyses/j1/rallies", "GET /analyses/j1/rallies", "GET /analyses/j1/review-cards", "POST /review-cards/card-r1/decisions"),
+            server.requests.toList(),
+        )
+        assertEquals(listOf(Triple(10_000L, 22_000L, HOME)), rallies)
+        assertEquals("the failed analysis now has a list", MatchStatus.REPORT_READY, vm.state.value.matches.single().status)
+        assertTrue(vm.state.value.matches.single().analysis!!.byHand)
+
+        vm.leave()
+        await("the last rally") { vm.marking.marks.isEmpty() }
+        assertEquals(listOf(Triple(10_000L, 22_000L, HOME), Triple(40_000L, 55_000L, AWAY)), rallies)
+        assertEquals("a decision's answer names the version, so no read is needed between two marks", listOf(0, 2), server.versions.toList())
+        assertEquals(listOf(Span(10_000, 22_000), Span(40_000, 55_000)), vm.marking.listed)
+        assertTrue("${server.unnamed}", server.unnamed.isEmpty())
+        await("the list of now") { vm.analysis.value.run { !sendingMarks && !correcting && currentRallies?.rallies?.lastOrNull()?.scoreAfter != null } }
+    }
+
+    @Test fun aRallyWithoutAWinnerNeedsTwoRequests() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, null)
+        vm.rally(40_000, 55_000, AWAY)
+        await("the first rally") { vm.marking.marks.size == 1 }
+        settle()
+        assertEquals(listOf("POST /analyses/j1/rallies", "GET /analyses/j1/rallies"), server.requests.toList())
+        assertEquals("the review asks for it", MatchStatus.NEEDS_REVIEW, vm.state.value.matches.single().status)
+    }
+
+    @Test fun aLostAnswerMakesNoSecondRallyAndNoSecondDecision() {
+        listOf("POST /analyses/j1/rallies", "POST /review-cards/card-r1/decisions", "GET /analyses/j1/rallies", "GET /analyses/j1/review-cards").forEach { lost ->
+            MarkServer().use { fresh ->
+                TestAccounts.seed(context, StoredState(matches = listOf(match())))
+                val vm = AppViewModel(context).also { it.baseUrlOverride = fresh.url }
+                vm.watchAnalysis("A", startIfMissing = false)
+                await("the job") { vm.analysis.value.job != null }
+                vm.openMarking("A")
+                vm.marksMayGo("A")
+                var losses = 1
+                fresh.loseAnswer = { it == lost && losses-- > 0 }
+                vm.rally(10_000, 22_000, HOME)
+                vm.mark("A") { it.released() }
+                vm.sendMarks("A")
+                // A GET whose connection breaks goes out a second time by itself, so the queue may never hear of it.
+                await("the rally after a lost answer to $lost") { pass(1); vm.marking.marks.isEmpty() }
+                assertEquals(lost, listOf(Triple(10_000L, 22_000L, HOME)), fresh.listed.map { Triple(it.start, it.end, it.winner) })
+                assertEquals("$lost: ${fresh.requests}", 1, fresh.requests.count { it.endsWith("/decisions") })
+                await("the job of now") { vm.analysis.value.job!!.rallyListVersion == fresh.version }
+            }
+        }
+    }
+
+    @Test fun withoutAConnectionTheMarksWaitAndThenGoInTheirOrder() {
+        val vm = app().open()
+        server.offline = { true }
+        repeat(100) { vm.rally(5_000L * it, 5_000L * it + 3_000, if (it % 3 == 0) AWAY else HOME) }
+        await("the first try") { vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
+        assertEquals("all but the last wait", 99, vm.marking.waiting)
+        assertEquals("one request has left the phone, for the first of them", 1, vm.marking.marks.count { it.asked })
+        repeat(6) { pass(600); settle() }
+        assertEquals(99, vm.marking.waiting)
+        assertFalse("nothing stands in the way of a correction while the marks wait", vm.analysis.value.correcting)
+
+        server.offline = { false }
+        vm.leave()
+        await("all of them", seconds = 90) { pass(1); vm.marking.marks.isEmpty() }
+        assertEquals(List(100) { Triple(5_000L * it, 5_000L * it + 3_000, if (it % 3 == 0) AWAY else HOME) }, rallies)
+        assertNull(vm.analysis.value.markTrouble)
+    }
+
+    @Test fun theAppTriesAgainByItselfAfterTenThenThirtySeconds() {
+        val vm = app().open()
+        var tries = 0
+        server.offline = { key -> (key == "POST /analyses/j1/rallies").also { if (it) tries++ } }
+        vm.rally(10_000, 22_000, HOME)
+        vm.rally(40_000, 55_000, AWAY)
+        await("the first try") { vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
+        assertEquals(1, tries)
+        pass(9); settle()
+        assertEquals("not yet", 1, tries)
+        pass(2)
+        await("the second try") { tries == 2 && !vm.analysis.value.sendingMarks }
+        pass(28); settle()
+        assertEquals(2, tries)
+        // A new mark is a reason to try at once.
+        server.offline = { false }
+        vm.rally(60_000, 70_000, HOME)
+        await("both") { vm.marking.marks.size == 1 }
+        assertEquals(listOf(HOME, AWAY), server.listed.map { it.winner })
+    }
+
+    @Test fun aListThatMovedOnElsewhereTakesTheMarkWithItsNewVersion() {
+        val vm = app().open()
+        server.put(100_000, 110_000, byUser = true, winner = HOME)
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the rally") { vm.marking.marks.isEmpty() }
+        assertEquals(listOf(0, 1), server.versions.toList())
+        assertEquals(listOf(Triple(10_000L, 22_000L, AWAY), Triple(100_000L, 110_000L, HOME)), rallies)
+        assertTrue("the list of now stands on the phone", Span(100_000, 110_000) in vm.marking.listed)
+    }
+
+    @Test fun aMarkInTheWayOfAListedRallyIsRefusedAndHoldsNoOtherUp() {
+        val vm = app().open()
+        server.put(20_000, 30_000)
+        vm.rally(10_000, 22_000, AWAY)
+        vm.rally(40_000, 55_000, HOME)
+        vm.leave()
+        await("the other rally") { vm.marking.waiting == 0 }
+        val refused = vm.marking.refused.single()
+        assertEquals("RALLY_OVERLAP", refused.refused)
+        assertEquals(1, vm.marking.blockerOf(refused))
+        assertEquals(listOf(Triple(20_000L, 30_000L, null), Triple(40_000L, 55_000L, HOME)), rallies)
+        // It belongs to the marking screen, and no other screen reports a correction that nobody made there.
+        assertNull(vm.analysis.value.correctionProblem)
+        settle()
+        assertEquals("it is not sent again", 2, server.requests.count { it == "POST /analyses/j1/rallies" } - 1)
+        vm.mark("A") { it.deleteRefused(refused) }
+        assertTrue(vm.marking.marks.isEmpty())
+    }
+
+    @Test fun aNewAnalysisOfTheVideoTakesTheMarks() {
+        val vm = app().open()
+        server.jobId = "j2"
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the rally on the new job") { vm.marking.marks.isEmpty() }
+        assertEquals("j2", vm.analysis.value.job!!.id)
+        assertEquals(listOf(Triple(10_000L, 22_000L, AWAY)), rallies)
+    }
+
+    @Test fun aServerThatTakesNoRallyNowGetsNoSecondRequestUntilTheJobChanges() {
+        val vm = app().open()
+        server.state = "PROCESSING"
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the refusal") { vm.analysis.value.markTrouble == MarkTrouble.NOT_TAKEN && !vm.analysis.value.sendingMarks }
+        repeat(5) { pass(120); settle() }
+        assertEquals(1, server.versions.size)
+        server.state = "FAILED"
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the rally") { vm.marking.marks.isEmpty() }
+        assertNull(vm.analysis.value.markTrouble)
+        assertEquals(1, rallies.size)
+    }
+
+    @Test fun aProcessThatDiesBetweenTheRequestAndItsAnswerMakesNoSecondRally() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, HOME)
+        val reached = CountDownLatch(1)
+        val died = CountDownLatch(1)
+        // The server has the rally, and the phone dies before it hears of it.
+        server.loseAnswer = { it == "POST /analyses/j1/rallies" }
+        server.before = { if (it == "GET /analyses/j1/rallies") { reached.countDown(); died.await(10, TimeUnit.SECONDS) } }
+        vm.mark("A") { it.released() }
+        vm.sendMarks("A")
+        await("the lost answer") { reached.count == 0L }
+        assertTrue("the phone wrote it down before the request left", vm.marking.marks.single().asked)
+        val stored = TestAccounts.space(context).store.load()
+        server.before = {}
+        server.loseAnswer = { false }
+
+        // The next start finds the file as the dead process left it, and the first screen of the match sends the mark.
+        val next = app(stored)
+        next.marksMayGo("A")
+        await("the rally") { next.marking.marks.isEmpty() }
+        died.countDown()
+        assertEquals(listOf(Triple(10_000L, 22_000L, HOME)), rallies)
+    }
+
+    @Test fun aMarkHeldForThePersonGoesAfterTheAppWasClosed() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, HOME)
+        vm.mark("A") { it.serve(30_000) }
+        settle()
+        val next = app(TestAccounts.space(context).store.load())
+        assertEquals("the serve is still open", 30_000L, next.marking.openServeMs)
+        next.marksMayGo("A")
+        await("the rally") { next.marking.marks.isEmpty() }
+        assertEquals(30_000L, next.marking.openServeMs)
+        assertEquals(1, rallies.size)
+    }
+
+    @Test fun theQueueRestsWhileNoScreenOfTheMatchIsOpenThatItMayRunOn() {
+        val vm = app().open()
+        vm.rally(10_000, 22_000, HOME)
+        vm.rally(40_000, 55_000, AWAY)
+        await("the first rally") { vm.marking.marks.size == 1 }
+        // The range editor opens over the rally list: the list it shows is the one it corrects.
+        vm.marksRest("A", marking = true)
+        vm.mark("A") { it.released() }
+        vm.sendMarks("A")
+        settle()
+        assertEquals(1, rallies.size)
+        vm.loadRallies("A")
+        await("the list") { vm.analysis.value.currentRallies != null }
+        vm.moveRally("r1", 9_000, 22_000, "editor")
+        await("the correction") { vm.analysis.value.correctedOn == "editor" }
+        assertEquals("it was not refused for a mark", listOf(Triple(9_000L, 22_000L, HOME)), rallies)
+        vm.marksMayGo("A")
+        await("the second rally") { vm.marking.marks.isEmpty() }
+        assertEquals(2, rallies.size)
+    }
+
+    @Test fun aCorrectionThatIsOnItsWayComesBeforeTheMarks() {
+        val vm = app().open()
+        server.put(100_000, 110_000, winner = HOME)
+        vm.loadRallies("A")
+        await("the list") { vm.analysis.value.rallies!!.rallies.isNotEmpty() }
+        val hold = CountDownLatch(1)
+        server.before = { if (it.endsWith("/move")) hold.await(10, TimeUnit.SECONDS) }
+        vm.moveRally("r1", 99_000, 110_000, "editor")
+        assertTrue(vm.analysis.value.ownCorrection)
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        settle()
+        assertEquals(1, vm.marking.waiting)
+        hold.countDown()
+        await("both") { vm.marking.marks.isEmpty() }
+        assertEquals("editor", vm.analysis.value.correctedOn)
+        assertEquals(listOf(Triple(10_000L, 22_000L, AWAY), Triple(99_000L, 110_000L, HOME)), rallies)
+    }
+
+    @Test fun aCardThatChangedMeanwhileIsReadAgain() {
+        val vm = app().open()
+        var stale = 1
+        server.refuse = { if (it.endsWith("/decisions") && stale-- > 0) Triple(409, "REVIEW_STALE_VERSION", JSONObject()) else null }
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the winner") { vm.marking.marks.isEmpty() }
+        assertEquals(listOf(Triple(10_000L, 22_000L, AWAY)), rallies)
+
+        // Somebody answered it on another phone first: their answer stands.
+        server.before = { if (it == "GET /analyses/j1/review-cards") server.listed.firstOrNull { rally -> rally.start == 40_000L && rally.winner == null }?.winner = HOME }
+        vm.rally(40_000, 55_000, AWAY)
+        vm.mark("A") { it.released() }
+        vm.sendMarks("A")
+        await("the second mark") { vm.marking.marks.isEmpty() }
+        assertEquals(HOME, server.listed.last().winner)
+    }
+
+    @Test fun aRefusedWinnerIsAskedInTheReview() {
+        val vm = app().open()
+        server.refuse = { if (it.endsWith("/decisions")) Triple(422, "VALIDATION_ERROR", JSONObject()) else null }
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the interval") { vm.marking.marks.isEmpty() }
+        assertEquals(listOf(Triple(10_000L, 22_000L, null)), rallies)
+        assertEquals(AnalysisSummary.NEEDS_REVIEW, vm.state.value.matches.single().analysis!!.state)
+    }
+
+    @Test fun aMatchTheServerNoLongerShowsKeepsItsMarks() {
+        val vm = app().open()
+        server.refuse = { if (it.startsWith("POST")) Triple(403, "NOT_A_MEMBER", JSONObject()) else null }
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the refusal") { vm.state.value.matches.single().noAccess }
+        settle()
+        assertEquals(1, server.versions.size + server.requests.count { it.startsWith("POST") })
+        assertEquals(1, vm.marking.waiting)
+        assertFalse(vm.analysis.value.correcting || vm.analysis.value.sendingMarks)
+    }
+
+    @Test fun aTapThatTheRulesRefuseWritesNothing() {
+        val vm = app()
+        assertNull("nobody opened the screen", vm.mark("A") { it.serve(1_000) })
+        vm.openMarking("A", atMs = 90_000)
+        assertEquals(Marking(atMs = 90_000, durationMs = 600_000), vm.marking)
+        assertNull(vm.mark("A") { it.finish(95_000, HOME) })
+        vm.openMarking("A")
+        assertEquals("the person comes back to where they stopped", 90_000L, vm.marking.atMs)
+        vm.mark("A") { it.serve(95_000) }
+        assertEquals(95_000L, TestAccounts.space(context).store.load().matches.single().marking!!.openServeMs)
+    }
+}
