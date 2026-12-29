@@ -238,7 +238,7 @@
     <string name="source_gallery_body">Mevcut bir video yükle</string>
     <string name="source_recommended">Önerilen Video Ayarları</string>
     <string name="source_tip_1">Sabit ve geniş açılı çekim</string>
-    <string name="source_tip_2">En az 1080p (Full HD)</string>
+    <string name="source_tip_2">1080p (Full HD) önerilir</string>
     <string name="source_tip_3">Telefon destekliyorsa 60 FPS</string>
     <string name="source_tip_4">Sahanın tamamı kadrajda olsun</string>
     <string name="source_app_camera">Uygulama en çok 1080p çeker ve ses kaydetmez.</string>
