@@ -764,6 +764,7 @@
     <string name="feature_analysis">Otomatik analiz modeli</string>
     <string name="profile_privacy">Gizlilik</string>
     <string name="privacy_server">Uygulama videoyu, maç bilgilerini, takım bilgilerini, takım logosunu ve hesap bilgilerini yalnızca geliştirme bilgisayarındaki yerel sunucuya gönderir.</string>
+    <string name="privacy_copy">Sen bir kaydın kopyasını kaydedersen uygulama dosyayı seçtiğin yere yazar. Orası bir bulut hizmetiyse video internete çıkar. Sen kaydı ya da hesabını silince bu kopya seçtiğin yerde kalır.</string>
     <string name="privacy_picker">Uygulama yalnızca senin seçtiğin videoyu ve logo için seçtiğin resmi okur ve depolama izni istemez.</string>
     <string name="privacy_training">Uygulama videoyu model eğitimi için göndermez.</string>
     <!-- What the users, sessions and login_devices tables of the server hold. -->

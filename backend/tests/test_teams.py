@@ -105,7 +105,8 @@ def test_a_repeat_by_another_account_answers_409_team_id_taken_and_shows_nothing
 
 
 @pytest.mark.parametrize("team_id", [
-    "not-a-uuid", str(uuid.uuid4()).upper(), uuid.uuid4().hex, "{" + str(uuid.uuid4()) + "}", " " + str(uuid.uuid4())])
+    "not-a-uuid", str(uuid.uuid4()).upper(), uuid.uuid4().hex, "{" + str(uuid.uuid4()) + "}", " " + str(uuid.uuid4())],
+    ids=["no uuid", "upper case", "no dashes", "in braces", "a space before it"])
 def test_a_team_id_that_is_not_a_lowercase_uuid_answers_422_team_id_invalid(client, storage, team_id):
     before = snapshot(storage)
     refused_as(put_team(client, {"name": "Kuzey Spor"}, team_id), 422, "TEAM_ID_INVALID")

@@ -16,11 +16,11 @@ import pytest
 
 from app import accounts, teams
 from tests.helpers import (
-    OWNER, STRANGER, as_account, claim, create_team, execute, invite_of, rows, seed_member, session_for, user_id_of,
+    OWNER, STRANGER, as_account, claim, create_team, database_bytes, execute, invite_of, rows, seed_member, session_for, user_id_of,
 )
 from tests.test_access import refused_as, snapshot
 from tests.test_match_delete import (  # noqa: F401 (cheap_hashing is a fixture)
-    DELETED_NAME, DELETED_USER, cheap_hashing, database_bytes, delete_account, deleting_account,
+    DELETED_NAME, DELETED_USER, cheap_hashing, delete_account, deleting_account,
 )
 
 

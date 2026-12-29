@@ -14,7 +14,7 @@ dependencies = ["numpy>=1.26"]
 test = ["pytest>=8,<10"]
 
 [tool.setuptools]
-packages = ["volleystat_ml", "volleystat_ml.schemas"]
+packages = ["volleystat_ml", "volleystat_ml.fixed_camera", "volleystat_ml.schemas"]
 
 # The annotation schema and the CSV templates stay in ml/schemas so they can be compared with
 # the handover package file by file, and ship inside the wheel as volleystat_ml.schemas.

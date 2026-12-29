@@ -1978,6 +1978,12 @@ class ScreenStatesTest {
         assertTrue(hint, hint.contains("Takım arkadaşların da bu adı görür."))
     }
 
+    /** A copy of a recording is the one way a video leaves the phone for another place than the server. */
+    @Test fun thePrivacyCardSaysWhereACopyOfARecordingGoes() {
+        show { ProfileScreen(AppUiState(), "0.10.0", {}, {}, {}, { true }) }
+        compose.onNodeWithText(text(R.string.privacy_copy)).performScrollTo().assertIsDisplayed()
+    }
+
     /** The lists show the server's refusal, not the analysis state the phone remembered before it. */
     @Test fun aMatchTheServerDoesNotShowSaysSoOnItsCardAndCountsAsNoReport() {
         val reported = match.copy(analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 3), noAccess = true)

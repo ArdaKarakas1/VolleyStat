@@ -368,7 +368,7 @@ fun VolleyStatApp(
         val url = remember(videoId, state.settings.serverTarget) { viewModel.api().videoContentUrl(videoId) }
         val now = remember(match.localId, key) { Playing() }
         if (match.localId !in state.phoneCopies) return null
-        // The session goes with every request of the player to the server, in a header (design 10.5).
+        // The session goes with every request of the player to the server, in a header.
         val chosen = playbackSource(state.phoneCopies[match.localId], url, viewModel.playbackHeaders())
         val source = keepPlaying(now.source.takeUnless { now.failed }, chosen)
         SideEffect { now.source = source }

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "1",
+  "videoId": "FIXED1",
+  "videoHoldsWholeMatch": false,
+  "rules": {"setsToWin": 1, "setTarget": 25, "decidingSetTarget": 25},
+  "source": {"url": "https://archive.org/details/PartidoContraLicorsArta1", "retrievedOn": "2026-12-23"},
+  "sets": [
+    {"home": 22, "away": 25, "points": null, "startMs": 4992900, "endMs": 6592650}
+  ]
+}

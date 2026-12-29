@@ -20,8 +20,7 @@ from fastapi import HTTPException
 from app import accounts, links, sweep
 from app.db import connector, migrate, new_id
 from app.deletion import MediaFiles
-from tests.helpers import execute, rows, seed_link, seed_open_match, serve, session_for, user_id_of
-from tests.test_match_delete import database_bytes
+from tests.helpers import database_bytes, execute, rows, seed_link, seed_open_match, serve, session_for, user_id_of
 
 DAY = 24 * 3600
 NOW = datetime(2026, 11, 17, 12, 0, tzinfo=timezone.utc).timestamp()

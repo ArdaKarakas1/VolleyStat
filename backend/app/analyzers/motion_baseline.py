@@ -1,8 +1,9 @@
 """Rally proposals from motion energy (kind BASELINE). See docs/API_V1.md, section 2.
 
-The algorithm lives in the volleystat_ml package (ml/ in this repository). Its only
-measurement used two old television recordings and labels an AI wrote and no person
-confirmed (ml/README.md); its accuracy on video from a fixed phone is not measured.
+The algorithm lives in the volleystat_ml package (ml/ in this repository). It was measured
+on two old television recordings, against labels an AI wrote and no person confirmed
+(ml/README.md). On one match from a camera that stands still behind the end line it proposed
+nothing (status NO_SEPARATION). Its accuracy on video from a phone is not measured.
 It proposes intervals only: it has no evidence about who won a rally, so the winner
 stays UNKNOWN and the confidence stays None.
 

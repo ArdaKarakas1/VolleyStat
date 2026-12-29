@@ -13,10 +13,10 @@ import pytest
 
 from app import logo
 from app.bodylimit import MAX_JSON_BODY_BYTES
-from tests.helpers import as_account, create_team, rows, seed_member
+from tests.helpers import as_account, create_team, database_bytes, rows, seed_member
 from tests.test_access import refused_as, snapshot
 from tests.test_match_delete import (  # noqa: F401 (cheap_hashing is a fixture)
-    DELETED_NAME, cheap_hashing, database_bytes, delete_account, deleting_account,
+    DELETED_NAME, cheap_hashing, delete_account, deleting_account,
 )
 from tests.webp_fixtures import (
     KIB, LARGE, SMALL, SOLID_16, SOLID_128, SOLID_256, animated, b64, chunk, first_chunk, frame_tag, header_of_size,

@@ -381,6 +381,19 @@ def rows(storage, query, *parameters):
         return [dict(row) for row in db.execute(query, parameters)]
 
 
+def database_bytes(storage) -> bytes:
+    """Every byte of the database, its write-ahead log included, also while the server works on it.
+
+    The sweep and the worker open and close connections of their own, and SQLite removes the log and its
+    index with the last one: a file could go away between its name and its bytes. The connection held here
+    is open meanwhile, so theirs is never the last. The database file comes after its log, because closing
+    it lets go of the locks this process holds on it.
+    """
+    with closing(sqlite3.connect(storage / "volleystat.sqlite3")) as held:
+        held.execute("SELECT 1 FROM sqlite_master").fetchall()
+        return b"".join(path.read_bytes() for path in sorted(storage.glob("volleystat.sqlite3*"), reverse=True))
+
+
 def execute(storage, statement, *parameters):
     with sqlite3.connect(storage / "volleystat.sqlite3") as db:
         db.execute(statement, parameters)
