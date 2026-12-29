@@ -1823,6 +1823,45 @@ class AppViewModelAccountTest {
         assertTrue(seen.none { it.key.startsWith("PUT /uploads/upload-U") || it.key == "POST /uploads/upload-U/complete" })
     }
 
+    /** The upload of the account that left gets the answer it waited for, and it still says so once: its connection is back. */
+    @Test fun whatTheUploadOfTheAccountThatLeftStillSaysReachesNoOtherUpload() {
+        fun unfinished(id: String, account: String): StoredState {
+            val file = File(TestAccounts.space(context, account).recordings.apply { mkdirs() }, "kayit-$id.mp4").apply { writeBytes(ByteArray(10)) }
+            return StoredState(matches = listOf(MatchRecord(id, "Ev", "Konuk", 1L, video(file.path), session = com.voleybolveveleybol.volleystat.model.UploadSession("sha", "server-$id", "upload-$id", 4))))
+        }
+        TestAccounts.seed(context, unfinished("U", TestAccounts.SESSION.userId))
+        TestAccounts.space(context, "user-veli").store.save(unfinished("V", "user-veli"))
+        val held = CountDownLatch(1)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        on("GET /uploads/upload-U") {
+            if (asked.incrementAndGet() == 1) return@on MockResponse().setResponseCode(503)
+            held.await(8, TimeUnit.SECONDS)
+            ok(JSONObject().put("uploadId", "upload-U").put("nextOffset", 4).put("status", "UPLOADING").put("videoId", JSONObject.NULL))
+        }
+        on("GET /uploads/upload-V") { MockResponse().setResponseCode(503) }
+        val vm = viewModel()
+        vm.uploadClock = com.voleybolveveleybol.volleystat.data.WaitClock(sleep = {})
+        vm.resumeUpload("U")
+        await("the second question of the first upload") { asked.get() == 2 }
+        vm.logoutAndWait()
+        vm.loginAndWait("veli")
+        // The second upload stands in its first wait until the end of this test.
+        val end = CountDownLatch(1)
+        vm.uploadClock = com.voleybolveveleybol.volleystat.data.WaitClock(sleep = { end.await(8, TimeUnit.SECONDS) })
+        vm.resumeUpload("V")
+        await("the lost connection of the second upload") { vm.state.value.upload?.connectionLost == true }
+        try {
+            held.countDown()
+            Thread.sleep(300)
+            settle()
+            assertEquals("V" to true, vm.state.value.upload!!.run { matchId to connectionLost })
+        } finally {
+            vm.pauseUpload()
+            end.countDown()
+        }
+        await("the pause") { vm.state.value.upload?.running == false }
+    }
+
     @Test fun aFollowedAnalysisOfTheAccountThatLeftIsNotAskedForAgainWithTheNextAccountsSession() {
         TestAccounts.seed(context, StoredState(matches = listOf(accepted("A"))))
         on("GET /videos/video-A/analyses/latest") { ok(processing("video-A")) }

@@ -15,14 +15,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +46,7 @@ import com.voleybolveveleybol.volleystat.ui.components.StageList
 import com.voleybolveveleybol.volleystat.ui.components.StageState
 import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.components.VsCard
+import com.voleybolveveleybol.volleystat.ui.components.announced
 import com.voleybolveveleybol.volleystat.ui.formatBytes
 import com.voleybolveveleybol.volleystat.ui.formatBytesInText
 import com.voleybolveveleybol.volleystat.ui.percentOf
@@ -113,6 +112,7 @@ fun StatusScreen(
     val own = upload?.takeIf { it.matchId == match.localId }
     val check = match.check
     val uploading = own?.running == true
+    val connectionLost = uploading && own?.connectionLost == true
     val busyElsewhere = upload?.running == true && own == null
     val total = match.video.sizeBytes
     val sent = when {
@@ -128,13 +128,6 @@ fun StatusScreen(
     val noAccess = own?.refusal == UploadRefusal.NoAccess || jobLoad == JobLoad.NO_ACCESS || removalFailure == RemovalFailure.NO_ACCESS
     var confirmPhoneRemoval by rememberSaveable { mutableStateOf(false) }
 
-    // The upload runs inside the app's process, so the screen stays awake while it runs.
-    val view = LocalView.current
-    DisposableEffect(uploading) {
-        view.keepScreenOn = uploading
-        onDispose { view.keepScreenOn = false }
-    }
-
     // ----- What the ring and the headline say -----
     val headline: String
     val detail: String?
@@ -149,6 +142,15 @@ fun StatusScreen(
             detail = null
             fraction = 0f
             ringIcon = R.drawable.ic_lock
+        }
+        // The app does not know why it gets no answer, so it names no cause. The ring keeps what the server already has.
+        check == null && connectionLost -> {
+            headline = stringResource(R.string.upload_connection_lost)
+            // The display goes dark after a long wait, and the person then finds the app asleep.
+            detail = stringResource(R.string.upload_connection_lost_body) + if (own?.waitingLong == true) " " + stringResource(R.string.upload_connection_lost_long) else ""
+            fraction = percentOf(sent, total) / 100f
+            ringText = stringResource(R.string.percent, percentOf(sent, total))
+            ringIcon = R.drawable.ic_wifi_off
         }
         check == null && uploading -> {
             headline = stringResource(when (own?.phase) {
@@ -298,7 +300,8 @@ fun StatusScreen(
                     if (ringText != null) Text(ringText, style = MaterialTheme.typography.headlineMedium)
                 }
             }
-            Text(headline, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            // The loss comes by itself while nobody touches the phone, so a screen reader says it.
+            Text(headline, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = if (check == null && connectionLost && !noAccess) Modifier.announced() else Modifier)
             if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             Text(match.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -351,6 +354,7 @@ fun StatusScreen(
                         if (check != null) stringResource(R.string.stage_upload_done) else stringResource(R.string.upload_amount, formatBytes(sent), formatBytes(total)),
                         when {
                             check != null || own?.phase == UploadPhase.VERIFYING -> StageState.DONE
+                            connectionLost -> StageState.CAUTION
                             uploading -> StageState.ACTIVE
                             own?.failure != null -> StageState.CAUTION
                             else -> StageState.WAITING
@@ -359,13 +363,18 @@ fun StatusScreen(
                     Stage(
                         stringResource(R.string.stage_check),
                         when (check?.status) {
-                            null -> if (own?.phase == UploadPhase.VERIFYING) stringResource(R.string.phase_verifying) else null
+                            // Without a connection the app can not say what the server does now.
+                            null -> if (own?.phase == UploadPhase.VERIFYING && !connectionLost) stringResource(R.string.phase_verifying) else null
                             VideoCheck.READY -> stringResource(R.string.stage_check_ok)
                             VideoCheck.QUARANTINED -> stringResource(R.string.stage_check_rejected)
                             else -> stringResource(R.string.stage_check_unverified)
                         },
                         when (check?.status) {
-                            null -> if (uploading && own?.phase == UploadPhase.VERIFYING) StageState.ACTIVE else StageState.WAITING
+                            null -> when {
+                                !uploading || own?.phase != UploadPhase.VERIFYING -> StageState.WAITING
+                                connectionLost -> StageState.CAUTION
+                                else -> StageState.ACTIVE
+                            }
                             VideoCheck.READY -> StageState.DONE
                             VideoCheck.QUARANTINED -> StageState.FAILED
                             else -> StageState.CAUTION

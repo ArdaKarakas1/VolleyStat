@@ -51,11 +51,11 @@ class Announcements(private val compose: ComposeTestRule) {
         mark = shadow.sentAccessibilityEvents.size
     }
 
-    /** The texts of the live regions that reported a change since the last [reset]. */
+    /** What the live regions that reported a change since the last [reset] say. A screen reader takes a description before the text. */
     fun heard(): List<String> {
         settle()
         val regions = compose.onAllNodes(live).fetchSemanticsNodes().associate { node ->
-            node.id to node.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
+            node.id to (node.config.getOrNull(SemanticsProperties.ContentDescription) ?: node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }).joinToString(" ")
         }
         return shadow.sentAccessibilityEvents.drop(mark)
             .filter { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }

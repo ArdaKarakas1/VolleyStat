@@ -108,6 +108,11 @@ class AppUploadFlowE2eTest {
         assertEquals(VideoCheck.READY, match.check!!.status)
         assertEquals(clip!!.length(), match.session.sentBytes)
         assertNotNull(match.session.serverMatchId)
-        assertNotNull(match.analysis)
+        // The match on the phone names the job the server has.
+        val job = ApiClient(url!!, token = account!!.token).latestAnalysis(match.check!!.videoId)!!
+        assertEquals(job.id, match.analysis!!.jobId)
+
+        app.onNodeWithText(text(R.string.action_start_review)).performClick()
+        app.waitUntil(30_000) { app.onAllNodesWithText(app.activity.getString(R.string.review_position, 1, job.rallies)).fetchSemanticsNodes().isNotEmpty() }
     }
 }
