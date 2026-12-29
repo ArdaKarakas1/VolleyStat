@@ -11,6 +11,7 @@ import com.voleybolveveleybol.volleystat.data.CopyEnd
 import com.voleybolveveleybol.volleystat.data.CopyMark
 import com.voleybolveveleybol.volleystat.data.CopyResult
 import com.voleybolveveleybol.volleystat.data.HalfFile
+import com.voleybolveveleybol.volleystat.data.PhoneCopy
 import com.voleybolveveleybol.volleystat.data.StandInGallery
 import com.voleybolveveleybol.volleystat.data.StandInStorage
 import com.voleybolveveleybol.volleystat.data.StoredState
@@ -365,6 +366,51 @@ class AppViewModelTest {
         afterTheAnswer.countDown()
         await("the question after it") { vm.analysis.value.card?.id == "A1t" }
         assertNull(vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun theCardsOfAnAnswerThatComeLateLeaveThePersonOnTheCardTheyWentTo() {
+        val afterTheAnswer = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, _ ->
+            reads.set(read)
+            if (read == 2) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            ok(if (read == 1) deck(card("A1", 1), card("A2", 2), card("A3", 3)) else deck(card("A1", 1, "HOME"), card("A2", 2), card("A3", 3)))
+        }
+        vm.answerReview("HOME")
+        await("the read after the answer") { reads.get() == 2 }
+        // The person goes back and opens the review on rally 3. Its cards come first.
+        vm.loadReview(atRally = "rally-A3", screen = "second")
+        await("rally 3") { vm.analysis.value.card?.id == "A3" }
+        assertTrue("the answer is still on its way", vm.analysis.value.saving)
+        afterTheAnswer.countDown()
+        await("the end of the answer") { !vm.analysis.value.saving }
+        assertEquals("the question after rally 1 is not where the person is", "A3", vm.analysis.value.card?.id)
+        assertNull(vm.analysis.value.reviewProblem)
+    }
+
+    @Test fun theEndOfAnAnswerDoesNotTakeAwayThatANewerReadFailed() {
+        val afterTheAnswer = CountDownLatch(1)
+        val reads = AtomicInteger()
+        on("POST /review-cards/A1/decisions") { decided() }
+        val vm = reviewing { read, _ ->
+            reads.set(read)
+            if (read == 2) afterTheAnswer.await(8, TimeUnit.SECONDS)
+            when (read) {
+                1 -> ok(deck(card("A1", 1), card("A2", 2)))
+                2 -> ok(deck(card("A1", 1, "HOME"), card("A2", 2)))
+                else -> refuse(503, "INTERNAL")
+            }
+        }
+        vm.answerReview("HOME")
+        await("the read after the answer") { reads.get() == 2 }
+        vm.loadReview(keepCursor = true)
+        await("the failure of the newer read") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+        afterTheAnswer.countDown()
+        await("the end of the answer") { !vm.analysis.value.saving }
+        assertEquals("the review goes on after the answered card", "A2", vm.analysis.value.card?.id)
+        assertEquals("with cards that are older than the ones the server has", ReviewProblem.LOAD_FAILED, vm.analysis.value.reviewProblem)
+        assertTrue(vm.analysis.value.cardReads.failed)
     }
 
     @Test fun theChoiceMadeBeforeTheFirstCardsCameStillBringsCards() {
@@ -920,6 +966,12 @@ class AppViewModelTest {
         copyMark().set(CopyMark.Running(storage.named("mac.mp4"), "kayit-7.mp4", opened = true))
         assertEquals(CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE), ended(viewModel(StoredState())))
         assertFalse(copy.exists())
+
+        // Nor is an empty document as long as a recording that is not there.
+        copyMark().set(CopyMark.Running(storage.named("mac.mp4"), "kayit-7.mp4", opened = true))
+        assertEquals(0L, copy.length())
+        assertEquals(CopyResult(CopyEnd.INTERRUPTED, HalfFile.GONE), ended(viewModel(StoredState())))
+        assertFalse(copy.exists())
     }
 
     @Test fun aSessionThatComesBackWhileItsCopyStillEndsHearsOfNoClosedApp() {
@@ -939,6 +991,31 @@ class AppViewModelTest {
         storage.gate = null
         vm.saveCopy(file.path, storage.named("mac.mp4"))
         assertEquals("the next copy can run", CopyResult(CopyEnd.DONE), ended(vm))
+    }
+
+    @Test fun aCopyThatHasToMakeWayForTheEndOfAnEarlierOneIsAnsweredWithAWord() {
+        val file = recording()
+        val storage = storage().apply { gate = CountDownLatch(1) }
+        val vm = viewModel(StoredState())
+        vm.saveCopy(file.path, storage.named("mac.mp4"))
+        await("the first byte") { storage.writes == 1 }
+        logout(vm)
+        login(vm)
+        // The storage still holds the first copy, which no screen shows any more, so the button is there to be tapped.
+        assertNull(vm.state.value.recordingCopy)
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals("kayit-1.mp4", vm.state.value.recordingCopy?.name)
+        assertEquals(CopyResult(CopyEnd.FAILED), ended(vm))
+        await("the end of the empty file") { !File(storage.folder, "ikinci.mp4").exists() }
+
+        storage.gate!!.countDown()
+        await("the end of the half file") { !File(storage.folder, "mac.mp4").exists() }
+        await("the end of the mark") { copyMark().read() == null }
+        settle()
+        assertEquals("the end of the first copy says nothing about the second", CopyResult(CopyEnd.FAILED), vm.state.value.recordingCopy?.result)
+        storage.gate = null
+        vm.saveCopy(file.path, storage.named("ikinci.mp4"))
+        assertEquals("the next try works", CopyResult(CopyEnd.DONE), ended(vm))
     }
 
     @Test fun aPlaceNamedAfterTheSessionEndedKeepsNoEmptyFile() {
@@ -989,6 +1066,45 @@ class AppViewModelTest {
         gallery.permitted = false
         vm.findPhoneCopy("A")
         await("the end of the permission") { vm.state.value.phoneCopies["A"] == null }
+    }
+
+    @Test fun aGalleryVideoThatChangedPlaysFromTheServerWhileThePhoneReadsItAgain() {
+        val gallery = StandInGallery.open()
+        val file = recording("gallery.mp4").also { it.setLastModified(1_700_000_000_000) }
+        gallery.file = file
+        val vm = viewModel(StoredState(matches = listOf(played(StandInGallery.PICKED, VideoSource.GALLERY))))
+        vm.phoneCopy = PhoneCopy(context.contentResolver, changedAt = { file.lastModified() / 1000 })
+        vm.findPhoneCopy("A")
+        await("the proof") { vm.state.value.phoneCopies["A"] == StandInGallery.PICKED }
+
+        // Holds the phone up at its look at the file, and then a second time where it opens the file to read it.
+        fun lookAgain(): CountDownLatch {
+            val look = CountDownLatch(1)
+            val looks = gallery.opened
+            gallery.gate = look
+            vm.findPhoneCopy("A")
+            await("the look at the file") { gallery.opened == looks + 1 }
+            assertEquals("a clip that plays goes on while the phone only looks", StandInGallery.PICKED, vm.state.value.phoneCopies["A"])
+            return CountDownLatch(1).also { gallery.gate = it; look.countDown() }
+        }
+        val unchanged = gallery.opened + 1
+        lookAgain()
+        settle()
+        assertEquals("the file is the one from before", unchanged, gallery.opened)
+        assertEquals(StandInGallery.PICKED, vm.state.value.phoneCopies["A"])
+
+        // Another app writes another video of the same length into the file.
+        file.writeBytes(videoBytes.copyOf().also { it[4_999] = 1 })
+        file.setLastModified(1_700_000_100_000)
+        val changed = gallery.opened + 2
+        val read = lookAgain()
+        await("the second read") { gallery.opened == changed }
+        settle()
+        assertTrue("A" in vm.state.value.phoneCopies)
+        assertNull("nothing says yet that this is the server's video", vm.state.value.phoneCopies["A"])
+        read.countDown()
+        settle()
+        assertNull("it is not", vm.state.value.phoneCopies["A"])
     }
 
     @Test fun aProofThatArrivesAfterAPlayerFailedOnTheCopyDoesNotBringItBack() {
@@ -1470,6 +1586,32 @@ class AppViewModelTest {
 
         // A moved start reopens no question. The review shows the rally the user corrected, not the first open card.
         assertEquals("c2", vm.analysis.value.card!!.id)
+    }
+
+    @Test fun aCorrectionMadeFromTheOldCardsGoesOnWithoutTheRallyTheReviewWasOpenedFor() {
+        // The review was opened for rally 2, its first read failed, and the person corrects rally 3 from the card that was still there.
+        listOf(true, false).forEach { cardsComeAfterIt ->
+            val vm = withRallyList { rallies(3, rally("rally-c1", 1, 2_000, 9_000), rally("rally-c2", 2, 15_000, 24_000), rally("rally-c3", 3, 30_000, 41_000)) }
+            var down = false
+            on("GET /analyses/J/review-cards") { if (down) refuse(503, "INTERNAL") else ok(deck(card("c1", 1, "HOME"), card("c2", 2, "UNSURE"), card("c3", 3))) }
+            on("POST /rallies/rally-c3/move") { down = !cardsComeAfterIt; ok(corrected(job("J", "video-A", "NEEDS_REVIEW"), rally("rally-c3", 3, 30_000, 38_000))) }
+            vm.loadReview()
+            await("the cards") { vm.analysis.value.card?.id == "c3" }
+            down = true
+            vm.loadReview(atRally = "rally-c2", screen = "second")
+            await("the failure") { vm.analysis.value.reviewProblem == ReviewProblem.LOAD_FAILED }
+            assertEquals(ReviewGoal("second", atRally = "rally-c2"), vm.analysis.value.reviewGoal)
+            var done = false
+            vm.moveRally("rally-c3", 30_000, 38_000, "editor") { done = true }
+            await("the correction") { done }
+            assertNull("cards after the correction: $cardsComeAfterIt", vm.analysis.value.reviewGoal)
+            assertEquals("the review counts as opened, though its first cards never came", "second", vm.analysis.value.reviewOpenedOn)
+
+            down = false
+            vm.retryReview("A")
+            await("the cards of now") { !vm.analysis.value.cardReads.failed && !vm.analysis.value.readingCards && vm.analysis.value.reviewProblem == null }
+            assertEquals("cards after the correction: $cardsComeAfterIt", "c3", vm.analysis.value.card?.id)
+        }
     }
 
     @Test fun cardsThatLeftTheServerBeforeACorrectionDoNotTakeThePlaceOfTheOnesAfterIt() {

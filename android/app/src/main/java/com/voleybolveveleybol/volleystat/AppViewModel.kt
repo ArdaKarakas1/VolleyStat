@@ -623,7 +623,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The person asked for the end of the copy. The job goes on until the half file is gone. */
     @Volatile private var stopCopy = false
 
-    private val phoneCopy = PhoneCopy(application.contentResolver)
+    /** Tests put one here that tells when a file changed last. The phone they run on does not. */
+    @Volatile internal var phoneCopy = PhoneCopy(application.contentResolver)
     /** The comparison of a gallery video with the digest the server confirmed, and the match it is for. */
     @Volatile private var copyCheck: Pair<String, Job>? = null
     /** The matches whose copy failed the comparison or a player. Their players ask the server until the app starts again. */
@@ -703,7 +704,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Looks for this phone's own copy of the video of [matchId], for the players ([AppUiState.phoneCopies]). A screen with a player
      * asks when it opens. A recording of the app answers at once. A gallery video has to be read to its end the first time, which
-     * can take longer than the first clip, so the players ask the server until it is proven.
+     * can take longer than the first clip, so the players ask the server until it is proven. A file that has changed since its proof
+     * has to be proven again: the players leave it before the phone starts to read, and a file that has not changed interrupts none.
      */
     fun findPhoneCopy(matchId: String) {
         val match = _state.value.matches.firstOrNull { it.localId == matchId } ?: return
@@ -713,7 +715,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.phoneCopies[matchId] == null) setPhoneCopy(matchId, null)
         copyCheck?.let { (id, job) -> if (id == matchId && job.isActive) return else job.cancel() }
         copyCheck = matchId to viewModelScope.launch {
-            val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256) { !isActive } }
+            val found = withContext(Dispatchers.IO) { phoneCopy.find(match.video, sha256, onRead = { withdrawPhoneCopy(matchId) }) { !isActive } }
             // A player may have failed on the copy meanwhile.
             if (matchId in refusedCopies) return@launch
             if (found == null) refusedCopies += matchId
@@ -728,6 +730,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun setPhoneCopy(matchId: String, address: String?) = _state.update { it.copy(phoneCopies = it.phoneCopies + (matchId to address)) }
+
+    /** Takes an address away and adds nothing, so a look that outlives its session leaves no trace in the next one. */
+    private fun withdrawPhoneCopy(matchId: String) =
+        _state.update { if (it.phoneCopies[matchId] == null) it else it.copy(phoneCopies = it.phoneCopies + (matchId to null)) }
 
     /** Base address for streaming a video from the server (review clips). */
     fun serverBaseUrl(): String = baseUrl(_state.value.settings.serverTarget)
@@ -1644,9 +1650,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ?: current.card?.let { shown -> indexOf { it.id == shown.id } }
                         ?: indexOf { it.open } ?: cards.size
                 }
+                // A person who corrects a rally from its card has gone on with that card, whether the new cards came or not.
+                val goneOn = applied && readsCards
                 // The job of the answer comes to the screen together with its list. A job that ran ahead of
                 // the list would make the list look old, and the editor would show "loading" over its video.
-                (if (deck == null) current else current.withoutGoal()).copy(
+                (if (goneOn) current.withoutGoal() else current).copy(
                     job = job ?: current.job, cardReads = reads,
                     rallies = rallies, ralliesLoad = if (reloaded == null) RalliesLoad.UNREACHABLE else RalliesLoad.READY,
                     deck = deck ?: current.deck, cursor = cursor ?: current.cursor,
@@ -1779,6 +1787,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (account == null || file.parentFile != account.recordings || file.length() <= 0 || copyJob?.isActive == true) {
             // The dialog has made an empty file by now, and nothing will come into it. The session can have ended while the dialog was open.
             viewModelScope.launch(Dispatchers.IO) { DocumentTarget(resolver, target).discard() }
+            // The storage can still hold a copy that ended with an earlier session, or the half file of an app that was closed. No screen
+            // shows that one, so the button was there, and the person who tapped it hears that this copy did not come about.
+            if (file.parentFile == account?.recordings && _state.value.recordingCopy?.running != true) {
+                _state.update { it.copy(recordingCopy = RecordingCopy(file.name, file.length(), result = CopyResult(CopyEnd.FAILED))) }
+            }
             return
         }
         stopCopy = false

@@ -85,6 +85,22 @@ class PhoneCopyTest {
         assertEquals("the same bytes under another time are proven again", Uri.parse(StandInGallery.PICKED), copies.find(picked(), digest))
     }
 
+    @Test fun theWholeFileIsAnnouncedBeforeItIsReadAndNotWhileTheProofStands() {
+        gallery.file = file()
+        val readsAt = mutableListOf<Int>()
+        fun find() = copies.find(picked(), digest, onRead = { readsAt += gallery.opened })
+        assertEquals(Uri.parse(StandInGallery.PICKED), find())
+        assertEquals("after the look and before the read", listOf(1), readsAt)
+        find()
+        assertEquals("nothing was read", listOf(1), readsAt)
+        changedAt = 1_796_000_100
+        find()
+        assertEquals("another time of the last change", listOf(1, 4), readsAt)
+        gallery.file = file(ByteArray(10))
+        assertNull(find())
+        assertEquals("a file of another length is not read", listOf(1, 4), readsAt)
+    }
+
     @Test fun aProofIsForOneDigestAndAPhoneThatTellsNoTimeKeepsIt() {
         changedAt = null
         gallery.file = file()
