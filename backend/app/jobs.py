@@ -2,6 +2,10 @@
 
 An analyzer only proposes rally intervals. This module stores them as PROPOSED rallies with one
 open RALLY_WINNER card each; nothing here writes a winner or a statistic.
+
+A run that fails leaves no list. A person may then start one by adding the first rally
+(corrections.py). Such a job has a list and keeps the failure of its run, so that everybody can
+tell that no analyzer found its rallies.
 """
 from __future__ import annotations
 
@@ -35,6 +39,8 @@ FAILED = "FAILED"
 CANCELLED = "CANCELLED"
 # States in which the analysis run itself is still pending. Only one such job may exist per video.
 ACTIVE_STATES = (QUEUED, PROCESSING)
+# States of a job that has a rally list: its run ended with rallies, or a person started the list.
+LIST_STATES = (NEEDS_REVIEW, COMPLETE)
 
 STAGES = ("PREPROCESSING", "DETECTING_RALLIES", "GENERATING_REVIEW")
 FAILURE_CODES = ("ANALYZER_ERROR", "VIDEO_UNREADABLE", "NO_RALLIES_FOUND", "JOB_TIMEOUT")
@@ -50,6 +56,9 @@ PROGRESS_WRITE_SECONDS = 0.5
 POLL_SECONDS = 2.0
 STOP_JOIN_SECONDS = 5.0
 MESSAGE_LIMIT = 300
+
+# An app names itself and its version here. The server reads only whether the name is there.
+APP_HEADER = "X-VolleyStat-App"
 
 CLIP_BEFORE_END_MS = 6_000
 CLIP_AFTER_END_MS = 2_000
@@ -137,8 +146,17 @@ def analyzer_payload(job) -> dict[str, str]:
     return {"id": job["analyzer_id"], "version": job["analyzer_version"], "kind": job["analyzer_kind"]}
 
 
+def by_hand(job) -> bool:
+    """True when a person started the list of this job after its run failed.
+
+    A run that ends with rallies has no failure code, so a failure beside a list tells the two apart.
+    """
+    return job["state"] in LIST_STATES and job["failure_code"] is not None
+
+
 def is_mock(job) -> bool:
-    return job["analyzer_kind"] == MOCK
+    """True while the rallies of the job are the invented ones of a demo. A demo whose run failed invented none."""
+    return job["analyzer_kind"] == MOCK and not by_hand(job)
 
 
 def find_job(db, job_id: str):
@@ -146,6 +164,22 @@ def find_job(db, job_id: str):
     if not job:
         fail("ANALYSIS_NOT_FOUND", "Analysis job does not exist", 404)
     return job
+
+
+def failure_payload(job) -> dict[str, str] | None:
+    if job["failure_code"] is None:
+        return None
+    return {"code": job["failure_code"], "message": job["failure_message"]}
+
+
+def proposed_count(db, job) -> int | None:
+    """How many rallies the analyzer proposed. The list changes with the user's corrections; this number does not.
+
+    None after a run that failed. Nobody knows what such a run would have found, and a missing number is never a 0.
+    """
+    if job["failure_code"] is not None:
+        return None
+    return db.execute("SELECT COUNT(*) FROM rally_proposals WHERE job_id=?", (job["id"],)).fetchone()[0]
 
 
 def list_confirmed(job) -> bool:
@@ -156,10 +190,32 @@ def list_confirmed(job) -> bool:
     return job["list_confirmed_version"] is not None and job["list_confirmed_version"] == job["rally_list_version"]
 
 
-def job_payload(db, job) -> dict[str, Any]:
+def first_rally_refusal(db, job, video_path: Callable[[Any], Path]) -> tuple[str, str, dict[str, Any]] | None:
+    """Why a person can not start the list of this FAILED job (code, message, details), or None when they can.
+
+    Which failure the run ended with makes no difference: it says why the analyzer stopped, not
+    whether a person can follow the match in the video. The length of the video is always known here,
+    because only a READY video gets a job.
+    """
+    # The app reads the newest job of a video, so a list on an older one would be lost to it. And the
+    # report follows the newest list, so a rally here would hide a list that somebody may have reviewed.
+    standing = db.execute(
+        "SELECT id, state FROM analysis_jobs WHERE video_id=? AND id != ? AND"
+        " (rowid > (SELECT rowid FROM analysis_jobs WHERE id=?) OR state IN (?,?)) ORDER BY rowid DESC LIMIT 1",
+        (job["video_id"], job["id"], job["id"], *LIST_STATES),
+    ).fetchone()
+    if standing:
+        return "JOB_NOT_CURRENT", "Another analysis job of this video stands before this one", {
+            "jobId": standing["id"], "state": standing["state"]}
+    if not video_path(find_video(db, job["video_id"])).is_file():
+        return "VIDEO_FILE_MISSING", "Stored bytes for this video are missing", {}
+    return None
+
+
+def job_payload(db, job, video_path: Callable[[Any], Path] | None = None) -> dict[str, Any]:
+    """The job as the API answers it. `video_path` is needed for a job that may be FAILED: whether a person
+    can start its list depends on the stored file. A route that changes a list always holds a job with one."""
     rallies = db.execute("SELECT COUNT(*) FROM rallies WHERE job_id=?", (job["id"],)).fetchone()[0]
-    # The list changes with the user's corrections. What the analyzer proposed does not.
-    proposed = db.execute("SELECT COUNT(*) FROM rally_proposals WHERE job_id=?", (job["id"],)).fetchone()[0]
     # Only SCORE cards are counted: they alone decide between NEEDS_REVIEW and COMPLETE.
     total, still_open = db.execute(
         "SELECT COUNT(*), COALESCE(SUM(status='OPEN'), 0) FROM review_cards WHERE job_id=? AND question_type='RALLY_WINNER'",
@@ -168,16 +224,16 @@ def job_payload(db, job) -> dict[str, Any]:
     progress = None
     if job["progress_total"] is not None:
         progress = {"done": job["progress_done"], "total": job["progress_total"], "unit": job["progress_unit"]}
-    failure = None
-    if job["failure_code"]:
-        failure = {"code": job["failure_code"], "message": job["failure_message"]}
+    can_add = first_rally_refusal(db, job, video_path) is None if job["state"] == FAILED else job["state"] in LIST_STATES
     return {
         "id": job["id"], "videoId": job["video_id"], "matchId": job["match_id"],
         "state": job["state"], "stage": job["stage"], "progress": progress,
         "analyzer": analyzer_payload(job), "mock": is_mock(job),
-        "failure": failure,
-        "counts": {"rallies": rallies, "proposed": proposed, "reviewOpen": still_open, "reviewTotal": total},
+        "failure": failure_payload(job),
+        "counts": {"rallies": rallies, "proposed": proposed_count(db, job), "reviewOpen": still_open, "reviewTotal": total},
         "rallyListVersion": job["rally_list_version"], "listConfirmed": list_confirmed(job),
+        # Whether POST /v1/analyses/{id}/rallies takes a rally now, by the same rule that route uses.
+        "canAddRallies": can_add,
         "createdAt": job["created_at"], "startedAt": job["started_at"], "finishedAt": job["finished_at"],
     }
 
@@ -434,14 +490,32 @@ class JobWorker:
                 _close(db, run.job_id, NEEDS_REVIEW)
 
 
-def router(connect, analyzer: Analyzer | None, worker: JobWorker, current_user) -> APIRouter:
+def knows_lists_by_hand(app: str | None = Header(default=None, alias=APP_HEADER, description=(
+        "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the"
+        " list it is. Every other reader gets that job as its run ended."))) -> bool:
+    """Whether the reader is an app that can say who made a rally list.
+
+    An app up to 0.10.2 says of every job with a list that the server proposed its rallies, and it
+    can not read a report without a number of proposals. It does not name itself.
+    """
+    return app is not None
+
+
+def router(connect, analyzer: Analyzer | None, worker: JobWorker, current_user, video_path: Callable[[Any], Path]) -> APIRouter:
     api = APIRouter()
+
+    def answer(db, job, by_hand_known: bool) -> dict[str, Any]:
+        payload = job_payload(db, job, video_path)
+        if by_hand(job) and not by_hand_known:
+            # What an older app says of a failed run is true for this job. What it says of a list is not.
+            payload["state"] = FAILED
+        return payload
 
     @api.post("/v1/videos/{video_id}/analyses", responses={202: {"description": "A new job was queued"}})
     def request_analysis(
         video_id: str,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", min_length=1, max_length=128),
-        caller=Depends(current_user),
+        caller=Depends(current_user), by_hand_known: bool = Depends(knows_lists_by_hand),
     ):
         with connect(write=True) as db:
             access.session_user(db, caller)
@@ -460,13 +534,20 @@ def router(connect, analyzer: Analyzer | None, worker: JobWorker, current_user) 
                 ).fetchone()
             created = False
             if job is None:
-                # Only a request that would start or join a run needs an analyzer. A key that was
-                # already answered gets its job back even when the server was restarted without one.
-                if analyzer is None:
-                    fail("MODEL_NOT_CONFIGURED", "Volleyball computer vision pipeline is not installed. No statistics have been inferred.", 503)
+                # The list a person made on a failed run stands. A new run would put another job, and with it
+                # another list, before that work, and the person would not find it again.
                 job = db.execute(
-                    "SELECT * FROM analysis_jobs WHERE video_id=? AND state IN (?,?)", (video_id, *ACTIVE_STATES)
+                    "SELECT * FROM analysis_jobs WHERE video_id=? AND state IN (?,?) AND failure_code IS NOT NULL"
+                    " ORDER BY rowid DESC LIMIT 1", (video_id, *LIST_STATES)
                 ).fetchone()
+                if job is None:
+                    # Only a request that would start or join a run needs an analyzer. A key that was
+                    # already answered gets its job back even when the server was restarted without one.
+                    if analyzer is None:
+                        fail("MODEL_NOT_CONFIGURED", "Volleyball computer vision pipeline is not installed. No statistics have been inferred.", 503)
+                    job = db.execute(
+                        "SELECT * FROM analysis_jobs WHERE video_id=? AND state IN (?,?)", (video_id, *ACTIVE_STATES)
+                    ).fetchone()
                 if job is None:
                     job_id = new_id()
                     db.execute(
@@ -478,32 +559,32 @@ def router(connect, analyzer: Analyzer | None, worker: JobWorker, current_user) 
                     job = find_job(db, job_id)
                     created = True
                 if idempotency_key is not None:
-                    # Also for a request that only joined a pending job: its retry may arrive after that
-                    # run ended and must still get this job, not start a second analysis.
+                    # Also for a request that got a job which was there already: its retry may arrive after a
+                    # pending run ended and must still get this job, not start a second analysis.
                     db.execute(
                         "INSERT INTO analysis_request_keys(video_id, idempotency_key, job_id) VALUES(?,?,?)",
                         (video_id, idempotency_key, job["id"]),
                     )
-            payload = job_payload(db, job)
+            payload = answer(db, job, by_hand_known)
         if not created:
             return payload
         worker.wake()
         return JSONResponse(status_code=202, content=payload)
 
     @api.get("/v1/videos/{video_id}/analyses/latest")
-    def latest_analysis(video_id: str, caller=Depends(current_user)):
+    def latest_analysis(video_id: str, caller=Depends(current_user), by_hand_known: bool = Depends(knows_lists_by_hand)):
         with connect() as db:
             access.require(db, caller, "video", video_id, READ)
             job = db.execute("SELECT * FROM analysis_jobs WHERE video_id=? ORDER BY rowid DESC LIMIT 1", (video_id,)).fetchone()
             if not job:
                 fail("ANALYSIS_NOT_FOUND", "This video has no analysis job", 404)
-            return job_payload(db, job)
+            return answer(db, job, by_hand_known)
 
     @api.get("/v1/analyses/{job_id}")
-    def get_analysis(job_id: str, caller=Depends(current_user)):
+    def get_analysis(job_id: str, caller=Depends(current_user), by_hand_known: bool = Depends(knows_lists_by_hand)):
         with connect() as db:
             access.require(db, caller, "job", job_id, READ)
-            return job_payload(db, find_job(db, job_id))
+            return answer(db, find_job(db, job_id), by_hand_known)
 
     @api.post("/v1/analyses/{job_id}/cancel")
     def cancel_analysis(job_id: str, caller=Depends(current_user)):

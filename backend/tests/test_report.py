@@ -815,6 +815,8 @@ def test_the_rally_counts_tell_proposals_from_rallies_the_user_made():
     counts = build_report([won(HOME), made_by_user, OPEN], proposed=7)["rallies"]
     # Seven were proposed, three are in the list now, and one of the three is the user's own.
     assert counts == {"proposed": 7, "total": 3, "userCreated": 1, "verified": 2, "rejected": 0, "unresolved": 0, "open": 1}
+    # The run failed: how many it would have proposed is missing, and the rest is counted as ever.
+    assert build_report([won(HOME), made_by_user, OPEN], proposed=None)["rallies"] == {**counts, "proposed": None}
 
 
 def test_nothing_is_measured_while_the_analyzer_may_have_missed_rallies():
@@ -897,7 +899,7 @@ def test_report_route_names_its_job_and_follows_the_decisions(storage, make_clip
         draft = draft.json()
         assert (draft["matchId"], draft["jobId"], draft["revision"]) == (video["matchId"], job["id"], 0)
         assert draft["analyzer"] == {"id": "scripted", "version": "t1", "kind": "BASELINE"} and draft["mock"] is False
-        assert set(draft) == {"matchId", "jobId", "revision", "analyzer", "mock", "rallyList", "verificationStatus", "rallies",
+        assert set(draft) == {"matchId", "jobId", "revision", "analyzer", "mock", "failure", "rallyList", "verificationStatus", "rallies",
                               "ralliesMayBeMissing", "rules", "score", "teams", "players", "unattributed", "coverage"}
         # Nobody has confirmed the rally list, so the report says that rallies may be missing.
         assert draft["ralliesMayBeMissing"] is True and draft["rallyList"] == {"confirmed": False, "confirmedAt": None, "corrections": 0}

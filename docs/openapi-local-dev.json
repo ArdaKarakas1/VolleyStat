@@ -3,7 +3,7 @@
   "info": {
     "title": "VolleyStat Local Development API",
     "description": "LOCAL TEST DATA ONLY. Every route except health, register, login and resolve needs a session. No trained AI. Never expose to the internet.",
-    "version": "0.11.0"
+    "version": "0.12.0"
   },
   "paths": {
     "/v1/health": {
@@ -750,6 +750,24 @@
               ],
               "title": "Idempotency-Key"
             }
+          },
+          {
+            "name": "X-VolleyStat-App",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended.",
+              "title": "X-Volleystat-App"
+            },
+            "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended."
           }
         ],
         "responses": {
@@ -795,6 +813,24 @@
               "type": "string",
               "title": "Video Id"
             }
+          },
+          {
+            "name": "X-VolleyStat-App",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended.",
+              "title": "X-Volleystat-App"
+            },
+            "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended."
           }
         ],
         "responses": {
@@ -837,6 +873,24 @@
               "type": "string",
               "title": "Job Id"
             }
+          },
+          {
+            "name": "X-VolleyStat-App",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended.",
+              "title": "X-Volleystat-App"
+            },
+            "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended."
           }
         ],
         "responses": {
@@ -946,7 +1000,7 @@
       },
       "post": {
         "summary": "Add Rally",
-        "description": "Add a rally that the analyzer missed.",
+        "description": "Add a rally that the analyzer missed, or the first one of a list that its failed run left empty.",
         "operationId": "add_rally_v1_analyses__job_id__rallies_post",
         "security": [
           {
@@ -1175,6 +1229,24 @@
               "type": "string",
               "title": "Match Id"
             }
+          },
+          {
+            "name": "X-VolleyStat-App",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended.",
+              "title": "X-Volleystat-App"
+            },
+            "description": "The version of the app. An app that names itself reads a rally list that a person made on a failed run as the list it is. Every other reader gets that job as its run ended."
           }
         ],
         "responses": {

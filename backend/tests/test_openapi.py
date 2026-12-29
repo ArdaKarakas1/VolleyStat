@@ -76,9 +76,9 @@ def test_the_openapi_document_does_not_depend_on_the_analyzer(storage):
     assert create_app(storage, analyzer="demo").openapi() == create_app(storage, analyzer="none").openapi()
 
 
-def test_the_app_is_version_0_11_0_and_serves_every_route_of_the_contract(storage):
+def test_the_app_is_version_0_12_0_and_serves_every_route_of_the_contract(storage):
     spec = create_app(storage, analyzer="none").openapi()
-    assert spec["info"]["version"] == "0.11.0"
+    assert spec["info"]["version"] == "0.12.0"
     missing = [(path, method) for path, method in CONTRACT_ROUTES if method not in spec["paths"].get(path, {})]
     assert missing == []
 
@@ -96,6 +96,15 @@ def test_a_rule_change_names_the_rule_its_user_saw(storage):
     assert set(change["required"]) == {"setsToWin", "setTarget", "decidingSetTarget", "expectedRules"}
     assert change["properties"]["expectedRules"] == {"$ref": "#/components/schemas/MatchRulesInput"}
     assert change["additionalProperties"] is False
+
+
+def test_the_routes_that_answer_by_the_name_of_the_app_say_so(storage):
+    """A job whose list a person made reads differently for an app that does not name itself (ADR-0124)."""
+    paths = create_app(storage, analyzer="none").openapi()["paths"]
+    named = {(path, method): parameter["required"] for path, methods in paths.items() for method, operation in methods.items()
+             for parameter in operation.get("parameters", ()) if parameter["name"] == "X-VolleyStat-App"}
+    assert named == {("/v1/videos/{video_id}/analyses", "post"): False, ("/v1/videos/{video_id}/analyses/latest", "get"): False,
+                     ("/v1/analyses/{job_id}", "get"): False, ("/v1/matches/{match_id}/report", "get"): False}
 
 
 def test_the_routes_that_need_a_session_say_so_and_the_others_do_not(storage):
