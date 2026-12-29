@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1",
+  "videoId": "M2010",
+  "videoHoldsWholeMatch": true,
+  "rules": {"setsToWin": 3, "setTarget": 25, "decidingSetTarget": 15},
+  "source": {"url": "https://www.huntercollegeathletics.com/sports/womens-volleyball/schedule/2010", "retrievedOn": "2026-12-23"},
+  "sets": [
+    {"home": 25, "away": 15, "points": null, "startMs": 611040, "endMs": 1778480},
+    {"home": 14, "away": 25, "points": null, "startMs": 1921700, "endMs": 2924800},
+    {"home": 15, "away": 25, "points": null, "startMs": 3101500, "endMs": 4306500},
+    {"home": 18, "away": 25, "points": null, "startMs": 4530820, "endMs": 5815950}
+  ]
+}
