@@ -462,8 +462,11 @@ def test_seven_days_keep_one_copy_each(storage, folder, copies, fake_clock):
     assert [name[11:19] for name in kept] == [f"202611{day}" for day in range(20, 27)]
     assert kept == sorted(copy.name for copy in copies.known()[1])
     # Two more on one day, by hand: the newest one of the day stays.
-    made = [copies.keep(folder, at_once=True).made.name for _ in (fake_clock.advance(60), fake_clock.advance(60))]
-    assert names(folder)[-1] == made[-1] and len(names(folder)) == backup.KEEP_DAYS
+    made = []
+    for _ in range(2):
+        fake_clock.advance(60)
+        made.append(copies.keep(folder, at_once=True).made.name)
+    assert made[0] < made[1] == names(folder)[-1] and made[0] not in names(folder)
     assert len({name[11:19] for name in names(folder)}) == backup.KEEP_DAYS
 
 

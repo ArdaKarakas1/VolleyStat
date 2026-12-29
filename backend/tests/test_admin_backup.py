@@ -260,6 +260,8 @@ def test_the_status_of_a_server_in_trouble(storage, folder, command, monkeypatch
         f"  {folder}: 1",
         "Sunucu çalışırken ve bu klasörler yerindeyken yeni bir kopya alır ve eskilerini siler."]
     assert not [word for word in ("test.kisi", "Gizli", "media/", "/home/x") if word in "\n".join(out)]
+    # The file of the lock stays behind when a server stops.
+    assert command("status")[1][2] == "Bu klasörde şu anda hiçbir sunucu çalışmıyor."
 
 
 def test_the_status_of_a_setting_that_is_wrong(storage, command, monkeypatch):

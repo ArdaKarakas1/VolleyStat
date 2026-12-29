@@ -76,6 +76,9 @@ def test_a_new_server_goes_on_from_the_copy(storage, folder, after, make_clip):
 
     assert (found.accounts, found.matches, found.videos, found.missing_videos, found.unknown_files) == (1, 3, 2, 2, 0)
     assert found.copied_at == rows_of(copy, "SELECT copied_at FROM backup_state")[0][0] and found.newer is None
+    # The restored database is no copy any more: its file, kept by hand later, must not carry the time of this one.
+    assert rows(after, "SELECT copied_at, copied_from, server_version FROM backup_state") == [
+        {"copied_at": None, "copied_from": None, "server_version": None}]
     with serve(after, ScriptedAnalyzer(), user="test.kisi") as client:
         # Nobody is signed in by an old session, and the password still opens the account.
         assert client.get("/v1/me", headers=bearer(old_token)).status_code == 401
