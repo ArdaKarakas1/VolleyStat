@@ -48,6 +48,7 @@ import com.voleybolveveleybol.volleystat.AccountStandIn
 import com.voleybolveveleybol.volleystat.AppViewModel
 import com.voleybolveveleybol.volleystat.MainActivity
 import com.voleybolveveleybol.volleystat.MarkServer
+import com.voleybolveveleybol.volleystat.MatchList
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.TestAccounts
 import com.voleybolveveleybol.volleystat.VolleyStatApp
@@ -378,6 +379,62 @@ class RebuildFlowTest {
         answerWith("NEEDS_REVIEW")
         compose.onNodeWithText(text(R.string.nav_home)).performClick()
         waitFor(R.string.status_needs_review)
+    }
+
+    /** Another phone deleted the match, and the list that says so arrives while the person looks at it here. */
+    @Test fun aMatchStaysWhileThePersonLooksAtItAndLeavesTheListAfterwards() {
+        val answer = CountDownLatch(1).also { standIn.hold[question] = it }
+        launch(StoredState(matches = listOf(analysing.copy(video = null))))
+        firstQuestion()
+        compose.onNodeWithText("Ev - Misafir").performClick()
+        waitFor(R.string.status_title)
+        answer.countDown()
+        until("the list") { viewModel.state.value.matchList == MatchList.READ }
+        assertEquals("M", viewModel.state.value.matches.single().localId)
+        assertTrue("the screen stays", shown(text(R.string.status_title)))
+
+        // The round ends with a question about this one match. The next round begins when a list opens after that.
+        until("the end of the round") { count("GET /matches/server-1") == 1 }
+        Thread.sleep(300)
+        systemBack()
+        waitFor(R.string.home_no_matches)
+        assertTrue(viewModel.state.value.matches.isEmpty())
+    }
+
+    /** The server has no video of it any more, so there is no analysis to follow. */
+    @Test fun nothingAsksForTheAnalysisOfAMatchThatIsGone() {
+        launch(StoredState(matches = listOf(analysing.lost())))
+        firstQuestion()
+        until("the list") { viewModel.state.value.matchList == MatchList.READ }
+        compose.onNodeWithText("Ev - Misafir").performClick()
+        waitFor(R.string.match_gone_title)
+        Thread.sleep(300)
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), standIn.requests.map { it.first }.filter { "/videos/" in it || "/matches/" in it })
+    }
+
+    /** The unfinished upload can lie on a match of another phone. The app sends the person to the list once the list has such matches. */
+    @Test fun theRefusalOfASecondUploadNamesTheMatchListOnlyOnceTheAppHasReadIt() {
+        val file = File(context.filesDir, "mac.mp4").apply { writeBytes(ByteArray(10)) }
+        val notSent = MatchRecord("M", "Ev", "Misafir", 1L, LocalVideo(file.path, VideoSource.CAMERA, "mac.mp4", 10, "video/mp4", null, null, null, null))
+        standIn.answers[question] = { standIn.refuse(405, "METHOD_NOT_ALLOWED") }
+        standIn.answersLike[Regex("PUT /matches/[^/]+")] = { MockResponse().setHeader("Content-Type", "application/json").setBody("{}") }
+        standIn.answersLike[Regex("POST /matches/[^/]+/uploads")] = {
+            standIn.refuse(409, "QUOTA_EXCEEDED", JSONObject().put("scope", "PERSONAL").put("reason", "UNFINISHED_UPLOAD").put("usedBytes", 5).put("limitBytes", 100))
+        }
+        launch(StoredState(matches = listOf(notSent)))
+        until("the refused list") { viewModel.state.value.matchList == MatchList.FAILED }
+        compose.onNodeWithText("Ev - Misafir").performClick()
+        waitFor(R.string.action_resume)
+        button(R.string.action_resume).performClick()
+        waitFor(R.string.upload_one_unfinished)
+
+        standIn.answers.remove(question)
+        systemBack()
+        until("the list") { viewModel.state.value.matchList == MatchList.READ }
+        compose.onNodeWithText("Ev - Misafir").performClick()
+        waitFor(R.string.upload_one_unfinished_listed)
+        assertFalse(shown(text(R.string.upload_one_unfinished)))
     }
 
     // ----- A picked or a recorded video (A-RB-1, A-RB-2 and A-RB-5) -----

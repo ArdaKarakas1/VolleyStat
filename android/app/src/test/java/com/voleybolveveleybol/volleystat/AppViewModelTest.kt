@@ -2890,6 +2890,22 @@ class AppViewModelTest {
         assertEquals(MatchStatus.REPORT_READY, vm.stateOf("A"))
     }
 
+    /** The match's own screen read its job after the question left, so it knows more than the answer that comes late. */
+    @Test fun aLateAnswerAboutOneMatchDoesNotMarkARecordThatChangedMeanwhile() {
+        on(list) { matches() }
+        val answer = holding(find("A")) { refuse(404, "MATCH_NOT_FOUND") }
+        on(latest("A")) { ok(job("jA", "video-A", "NEEDS_REVIEW")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "COMPLETE"))))
+        vm.refreshMatches()
+        await("the question") { find("A") in requests }
+        vm.watchAnalysis("A")
+        await("the job") { vm.stateOf("A") == MatchStatus.NEEDS_REVIEW }
+        answer.countDown()
+        settle()
+        assertEquals(MatchStatus.NEEDS_REVIEW, vm.stateOf("A"))
+        assertFalse(vm.state.value.matches.single().gone)
+    }
+
     @Test fun aCopyLeavesTheListWithItsMatchButNotWhileItsScreenIsOpen() {
         on(list) { matches(entry("A", "COMPLETE"), entry("B", "COMPLETE")) }
         val vm = viewModel(StoredState())

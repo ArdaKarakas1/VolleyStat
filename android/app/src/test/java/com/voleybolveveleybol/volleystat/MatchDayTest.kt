@@ -424,6 +424,32 @@ class MatchDayTest {
         assertEquals(1, server.jobKeys.size)
     }
 
+    /** The list names the match without a video. An upload that runs goes on, and what a stopped one said stays on the screen. */
+    @Test fun aListWithoutTheVideoLeavesTheUploadAsItIs() {
+        val release = CountDownLatch(1)
+        val underway = CountDownLatch(1)
+        server.before = { if (isChunk(it)) { underway.countDown(); release.await(15, TimeUnit.SECONDS) } }
+        val vm = phone()
+        vm.resumeUpload("U")
+        await("a part on its way") { underway.count == 0L }
+        vm.refreshMatches()
+        await("the list") { vm.state.value.matchList == MatchList.READ }
+        assertTrue("the upload runs", vm.upload!!.running)
+
+        server.offline = isChunk
+        release.countDown()
+        await("the lost connection") { vm.upload?.connectionLost == true }
+        vm.pauseUpload()
+        await("the stop") { vm.upload?.running == false }
+        val stopped = vm.upload
+        val lists = server.requests.count { it == "GET /matches" }
+        vm.refreshMatches()
+        await("the next list") { server.requests.count { it == "GET /matches" } > lists }
+        settle()
+        assertNull(vm.match!!.check)
+        assertEquals(stopped, vm.upload)
+    }
+
     /** The question left while the upload ran. Its answer shows the match without the video that arrived meanwhile. */
     @Test fun aListThatWasAskedDuringTheUploadChangesNothingOfItsMatch() {
         val release = CountDownLatch(1)

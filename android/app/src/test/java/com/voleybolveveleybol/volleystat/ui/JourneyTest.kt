@@ -123,6 +123,16 @@ class JourneyTest {
         app.onNodeWithText(text(R.string.home_new_match_body)).assertIsDisplayed()
     }
 
+    @Test fun aListThatCouldNotBeReadIsReadAgainOnTheTap() {
+        standIn.answers["GET /matches"] = { standIn.refuse(500, "INTERNAL") }
+        passWelcome()
+        tap(R.string.nav_matches)
+        waitFor(text(R.string.matches_load_failed))
+        standIn.answers.remove("GET /matches")
+        tap(R.string.action_retry)
+        waitFor(text(R.string.matches_empty_title))
+    }
+
     /** The first phone is gone, or the app was installed again: the account brings its match, and the person can still give its place back. */
     @Test fun aLoginOnAnEmptyPhoneShowsTheMatchAndItsReportAndTheDeletionFreesIt() {
         fun ok(json: JSONObject) = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(json.toString())
