@@ -1162,11 +1162,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Marks a match the server does not show to this account (403 NOT_A_MEMBER), or clears the mark once the server
-     * shows the match again. The mark is saved, so the lists show the refusal and not an older analysis state.
+     * shows the match again. The mark is saved, so the lists show the refusal and not an older analysis state. A removal that
+     * was refused for the same reason is over with it.
      */
     private fun markAccess(matchId: String, noAccess: Boolean) {
         if (_state.value.matches.none { it.localId == matchId && it.noAccess != noAccess }) return
-        change { state -> state.copy(matches = state.matches.map { if (it.localId == matchId) it.copy(noAccess = noAccess) else it }) }
+        change { state ->
+            state.copy(
+                matches = state.matches.map { if (it.localId == matchId) it.copy(noAccess = noAccess) else it },
+                removalProblem = state.removalProblem?.takeUnless { !noAccess && it.matchId == matchId && it.failure == RemovalFailure.NO_ACCESS },
+            )
+        }
     }
 
     /** Remembers the last job state the analysis screens saw, so lists can show it offline. */
@@ -1830,8 +1836,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun runMarks(matchId: String) {
         fun here() = _analysis.value.matchId == matchId && matchId in markScreens
         fun say(change: (AnalysisUi) -> AnalysisUi) = _analysis.update { if (it.matchId == matchId) change(it) else it }
-        // What woke the queue that ran before this one is no news to this one.
-        markWake.tryReceive()
         var failures = 0
         var again = 0
         // Every reason that holds the marks back can end: an operator gives the match or its video back, somebody starts a new
@@ -2089,7 +2093,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val jobId = _analysis.value.job?.id ?: return
         if (_analysis.value.currentRallies == null) readList(matchId, jobId)
         if (_analysis.value.deck != null) readCards()
-        if (reportJob?.isActive == true || _analysis.value.report != null) loadReport(matchId)
+        // A report that the server refused comes back with the access that let the marks through.
+        if (reportJob?.isActive == true || _analysis.value.run { report != null || reportLoad == ReportLoad.NO_ACCESS }) loadReport(matchId)
     }
 
     private var reportJob: Job? = null

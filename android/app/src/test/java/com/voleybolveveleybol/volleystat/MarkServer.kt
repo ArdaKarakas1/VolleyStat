@@ -35,6 +35,8 @@ class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
     @Volatile var failure: String? = "NO_RALLIES_FOUND"
     @Volatile var version = 0
     @Volatile var confirmed = false
+    /** The file of the video is there. Without it the server starts no list on a failed analysis, and the job stays as it is. */
+    @Volatile var fileThere = true
     val listed = CopyOnWriteArrayList<Listed>()
     private var nextId = 1
     private val decisions = mutableMapOf<String, JSONObject>()
@@ -82,7 +84,7 @@ class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
         .put("analyzer", JSONObject().put("id", "motion-baseline").put("kind", "BASELINE")).put("mock", false)
         .put("failure", failure?.let { JSONObject().put("code", it).put("message", it) } ?: JSONObject.NULL)
         .put("counts", JSONObject().put("rallies", listed.size).put("proposed", if (failure == null) listed.count { !it.byUser } else JSONObject.NULL).put("reviewOpen", open).put("reviewTotal", listed.size))
-        .put("rallyListVersion", version).put("listConfirmed", confirmed).put("canAddRallies", state in setOf("NEEDS_REVIEW", "COMPLETE", "FAILED"))
+        .put("rallyListVersion", version).put("listConfirmed", confirmed).put("canAddRallies", state in setOf("NEEDS_REVIEW", "COMPLETE") || (state == "FAILED" && fileThere))
 
     /** The running score, up to the first rally without a winner. The stand-in ends no set. */
     private fun scores(): Map<String, Pair<Int, Int>> {

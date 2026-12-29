@@ -302,7 +302,8 @@ class MarkFlowTest {
         rally(10_000, 20_000, "Kuzey")
         rally(30_000, 45_000, "Güney")
         waitFor(text(R.string.match_no_access))
-        waitFor(text(R.string.mark_only_here_no_access, 1))
+        // The mark made last still waits for the person, and it lies on this phone alone like the other one.
+        waitFor(text(R.string.mark_only_here_no_access, 2))
         assertTrue(gone(text(R.string.mark_not_taken)))
         back()
         waitFor(text(R.string.match_no_access_title))
@@ -321,6 +322,44 @@ class MarkFlowTest {
         assertEquals(listOf("HOME", "AWAY"), server.listed.map { it.winner })
         waitFor(text(R.string.analysis_marking_body, 2, text(R.string.mark_resume)))
         listOf(text(R.string.match_no_access), text(R.string.mark_only_here_no_access, 2), text(R.string.mark_not_taken_list, 2)).forEach { assertTrue(it, gone(it)) }
+    }
+
+    /** The report is open while the account loses the match. With the access the marks go, and the report comes back with them. */
+    @Test fun theReportThatWaitedForTheAccessComesBackWithIt() {
+        server.put(10_000, 20_000, winner = "HOME")
+        server.failure = null
+        val marks = Marking(jobId = "j1", listVersion = 1, durationMs = 600_000, atMs = 50_000, listed = listOf(Span(10_000, 20_000)), marks = listOf(RallyMark(30_000, 45_000, "AWAY")))
+        TestAccounts.seed(
+            ApplicationProvider.getApplicationContext(),
+            StoredState(
+                detailQuestions = false,
+                matches = listOf(seededMatch.copy(analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 1), marking = marks)),
+            ),
+        )
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        openTheMatch()
+        waitFor(text(R.string.match_no_access))
+
+        app.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        server.refuse = { null }
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        idleUntil("the marks") { vm.state.value.matches.single().marking!!.marks.isEmpty() }
+        idleUntil("the report") { gone(text(R.string.match_no_access)) && vm.analysis.value.report != null }
+        assertTrue(gone(text(R.string.mark_only_here_no_access, 1)))
+    }
+
+    /** The server refused a removal because the account had no access. With the access that refusal is over too. */
+    @Test fun aRefusedRemovalIsForgottenOnceTheServerShowsTheMatchAgain() {
+        openTheMatch()
+        waitFor(text(R.string.mark_open))
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        app.runOnUiThread { vm.removeMatch("m1") { error("the app forgot a match the server still holds") } }
+        waitFor(text(R.string.match_no_access_title))
+        server.refuse = { null }
+        back()
+        app.onAllNodesWithText("Kuzey - Güney", substring = true).onFirst().performClick()
+        waitFor(text(R.string.mark_open))
+        assertTrue(gone(text(R.string.match_no_access_title)))
     }
 
     /** The analysis made this list. A rally that waits, or a serve without an end, is a detail of a report that is there. */

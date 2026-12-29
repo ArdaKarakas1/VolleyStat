@@ -615,8 +615,9 @@
     <string name="mark_clash">Zaten işaretli bir ralli burada başlıyor.</string>
     <string name="mark_clash_rejected">Ralli saymadığın bir aralık burada başlıyor.</string>
     <string name="mark_clash_help">Aynı ralliyse \"%1$s\" düğmesine bas. Değilse kazanan takımın adına bas.</string>
-    <!-- Somebody has put a rally over the serve since it was marked, so no rally can start there. -->
-    <string name="mark_serve_inside">Servis işaretin listedeki bir rallinin içinde duruyor. \"%1$s\" düğmesine bas.</string>
+    <!-- Somebody has put a rally over the serve since it was marked, so no rally can start there. The second line is the way out. -->
+    <string name="mark_serve_inside">Servis işaretin listedeki bir aralığın içinde duruyor.</string>
+    <string name="mark_serve_inside_help">\"%1$s\" düğmesine bas.</string>
     <string name="mark_drop_serve">Servisi Sil</string>
     <string name="mark_dropped">Servis işaretini sildin.</string>
     <string name="mark_undo">Geri Al</string>
