@@ -148,11 +148,15 @@ def test_times_count_from_the_first_picture_when_the_sound_starts_earlier(hall, 
     assert result.sound_share == (None if inputs == "picture" else 1.0)
 
 
-def test_a_file_whose_clock_does_not_start_at_zero_is_read_as_any_other(hall, ffmpeg, tmp_path):
-    stream = tmp_path / "match.ts"
-    ffmpeg("-i", hall.match, "-c", "copy", "-output_ts_offset", 5, stream)
+@pytest.mark.parametrize("name, late_s", [("match.ts", 5), ("match.mkv", 20)])
+def test_a_file_whose_clock_does_not_start_at_zero_is_read_as_any_other(hall, ffmpeg, tmp_path, name, late_s):
+    stream = tmp_path / name
+    ffmpeg("-i", hall.match, "-c", "copy", "-output_ts_offset", late_s, stream)
     assert decode.probe(stream).before_picture_s < 0.1
-    assert near(find_rallies(stream).intervals, find_rallies(hall.match).intervals)
+    result = find_rallies(stream)
+    assert near(result.intervals, find_rallies(hall.match).intervals)
+    # The duration of an .mkv counts from the zero of its clock. No sound is missing in it.
+    assert (result.sound_share, result.reasons) == (1.0, ())
 
 
 def test_a_hole_in_the_sound_track_does_not_move_what_comes_after_it(hall, ffmpeg, tmp_path):
@@ -295,13 +299,13 @@ def test_a_long_video_needs_little_memory(stand_in_decoder, monkeypatch):   # no
     assert peak < 100_000_000 < pixels + 2 * samples
 
 
-# --- the behaviour of version 0.2 --------------------------------------------------------
-# Expected values: the output of the code when its settings were frozen. In the drawn hall
-# version 0.1 gave the same times. Rows are (start ms, end ms, points).
+# --- the behaviour of version 0.3 --------------------------------------------------------
+# Expected values: the output of the code when the settings were frozen. Versions 0.1 and 0.2
+# gave the same times in the drawn hall. Rows are (start ms, end ms, points).
 DRAWN_GRAIN = 0.7945
 DRAWN = {
-    "both": [(5966, 12556, 18.89), (24956, 32636, 20.0), (43466, 48836, 17.54), (61966, 68556, 18.89)],
-    "picture": [(5900, 13260, 14.89), (24940, 33340, 16.0), (43420, 49580, 13.54), (61900, 69260, 14.89)],
+    "both": [(5966, 12556, 18.89), (24956, 32636, 20.0), (43466, 48836, 17.62), (61966, 68556, 18.89)],
+    "picture": [(5900, 13260, 14.89), (24940, 33340, 16.0), (43420, 49580, 13.62), (61900, 69260, 14.89)],
     "sound": [(5966, 12556, 3.63), (24956, 32636, 3.73), (43466, 48836, 3.92), (61966, 68556, 3.63)],
 }
 RANDOM = {
@@ -360,12 +364,15 @@ def drawn_signs():
     return blocks, pieces
 
 
+NO_VIEWS = np.zeros((0, 1, 1), np.uint8)
+
+
 def no_motion(steps):
     return Motion(np.zeros((steps, 4)), np.zeros((steps, 2)), np.zeros(steps))
 
 
 def in_every_mode(change, spots, seconds, features):
-    evidence = picture_evidence(PictureFeatures(change, spots, 1.0, no_motion(len(change) - 1), seconds), SETTINGS)
+    evidence = picture_evidence(PictureFeatures(change, spots, 1.0, no_motion(len(change) - 1), seconds, NO_VIEWS), SETTINGS)
     sound = sound_signs(features, SETTINGS)
     return {"both": rows(rallies.find(evidence, sound, SETTINGS)), "picture": rows(rallies.find(evidence, None, SETTINGS)),
             "sound": rows(rallies.find(None, sound, SETTINGS))}
@@ -398,7 +405,7 @@ def test_the_toss_ends_where_the_ball_rises_again():
                         one_flight(1.7, 1.9, (104, 118), (88, 50), 50, (-12, -8)),
                         one_flight(2.0, 2.6, (124, 220), (48, 60), 40, (-4, 5))], FLIGHT)
     movement = np.where(np.arange(100) * 0.08 < 1.6, 0.5, 2.0)
-    picture = PictureEvidence(flights, movement, 0.08, 180, 0.5)
+    picture = PictureEvidence(flights, movement, 0.08, 180, 0.5, 1)
     assert rallies._toss_end(picture, 0, SETTINGS) == 1.6
 
 
@@ -620,6 +627,57 @@ def test_a_worse_phone_gives_the_same_rallies_of_the_drawn_hall(drawn_pictures, 
     assert near([row[:2] for row in found], [row[:2] for row in DRAWN["picture"]])
 
 
+@pytest.mark.parametrize("every_s, seconds", [(76, 1.6), (38, 0.8)])
+def test_somebody_who_walks_past_the_camera_takes_nothing_from_the_free_air(drawn_pictures, every_s, seconds):
+    _, plain = evidence_of(drawn_pictures)
+    _, evidence = evidence_of(court_clips.passed_by(drawn_pictures, 12.5, every_s, seconds))
+    assert evidence.free_share == pytest.approx(plain.free_share, abs=0.02)
+
+
+def test_a_hard_knock_takes_nothing_from_the_free_air(drawn_pictures):
+    # The picture jumps so far that the movement of the camera can not be found.
+    shift = np.zeros(len(drawn_pictures))
+    for first in range(60, len(shift) - 8, 90):
+        shift[first:first + 4] = 14, -14, 14, -14
+    _, plain = evidence_of(drawn_pictures)
+    features, evidence = evidence_of(court_clips.moved(drawn_pictures, shift, 0.5 * shift))
+    assert evidence.free_share == pytest.approx(plain.free_share, abs=0.02)
+    assert not np.isin(features.spots[:, 0], np.flatnonzero(shift)).any()
+
+
+@pytest.fixture(scope="module")
+def three_times_drawn(drawn_pictures):
+    """Long enough for a view of the hall before and after the stand is moved."""
+    return np.concatenate([drawn_pictures] * 3)
+
+
+def test_after_the_stand_was_moved_the_players_stand_somewhere_else(three_times_drawn):
+    after = np.arange(len(three_times_drawn)) >= 1210
+    features, evidence = evidence_of(court_clips.moved(three_times_drawn, 40 * after, -30 * after))
+    assert evidence.camera_places == 2
+    # A mask for the two places together would leave the free air of the higher players only.
+    _, before = evidence_of(three_times_drawn[:1210])
+    _, later = evidence_of(court_clips.moved(three_times_drawn[1210:], np.full(1640, 40), np.full(1640, -30)))
+    parts = np.array([1210, 1640]) @ [before.free_share, later.free_share] / 2850
+    assert evidence.free_share == pytest.approx(parts, abs=1e-3) and before.free_share > later.free_share + 0.05
+    assert evidence.flights["air_spots"].sum() == pytest.approx(before.flights["air_spots"].sum() + later.flights["air_spots"].sum(), rel=0.02)
+    # The usual movement is 1 in both places.
+    assert [np.median(evidence.movement[:1210]), np.median(evidence.movement[1210:])] == pytest.approx([1, 1])
+    found = reasons(features, camera_work(features, SETTINGS), evidence.camera_places, None, None, SETTINGS, sound_wanted=False)
+    assert fixed_camera.CAMERA_WAS_MOVED in found
+
+
+@pytest.mark.parametrize("worse", [
+    lambda pictures: pictures,
+    lambda pictures: court_clips.swaying(pictures, 12.5, pixels=6),
+    lambda pictures: court_clips.breathing(pictures, 12.5, levels=12),
+    # Somebody turns the camera away and puts it back before the next minute ends.
+    lambda pictures: court_clips.moved(pictures, 60 * (np.arange(len(pictures)) // 744 == 1), np.zeros(len(pictures))),
+], ids=["still", "sway", "flicker", "turned away"])
+def test_a_stand_that_nobody_moved_has_one_place(three_times_drawn, worse):
+    assert evidence_of(worse(three_times_drawn))[1].camera_places == 1
+
+
 def test_a_flickering_light_is_not_taken_for_grain(drawn_pictures):
     # The drawn ball is so strong that its rallies survive the flicker even when the light
     # is not corrected. A real ball does not: the grain is what drowns it.
@@ -633,7 +691,7 @@ def judged(pictures):
     features, evidence = evidence_of(pictures)
     camera = camera_work(features, SETTINGS)
     return (refusal(features, camera, evidence.free_share, SETTINGS),
-            reasons(features, camera, None, None, SETTINGS, sound_wanted=False))
+            reasons(features, camera, evidence.camera_places, None, None, SETTINGS, sound_wanted=False))
 
 
 def test_a_camera_on_a_stand_suits_the_finder(drawn_pictures):
@@ -645,8 +703,10 @@ def test_a_camera_on_a_stand_suits_the_finder(drawn_pictures):
     (lambda pictures: court_clips.zooming(pictures, 12.5), fixed_camera.CAMERA_MOVES),
     (lambda pictures: court_clips.cut(pictures, 12.5), fixed_camera.CAMERA_MOVES),
     (lambda pictures: court_clips.grainy(pictures, 8), fixed_camera.TOO_GRAINY),
+    # So much grain that a still picture fits the next one as badly as a cut does.
+    (lambda pictures: court_clips.grainy(pictures, 60), fixed_camera.TOO_GRAINY),
     (lambda pictures: pictures[:, 100:180, 80:220], fixed_camera.NO_ROOM_ABOVE),   # the heads touch the upper edge
-], ids=["pan", "zoom", "cut", "grain", "no room"])
+], ids=["pan", "zoom", "cut", "grain", "much grain", "no room"])
 def test_a_video_that_does_not_suit_the_finder_is_refused(drawn_pictures, worse, status):
     assert judged(worse(drawn_pictures))[0] == status
 
@@ -709,7 +769,7 @@ def test_a_match_without_a_referee_does_not_pay_for_missing_whistles(drawn_signs
     features = sound_features(iter(drawn_signs[1]), SETTINGS)
     signs = sound_signs(features._replace(tone=np.zeros_like(features.tone)), SETTINGS)
     assert not len(signs.whistles) and not signs.referee.any() and signs.heard.all()
-    assert reasons(None, None, signs, 1.0, SETTINGS, sound_wanted=True) == (fixed_camera.NO_WHISTLE,)
+    assert reasons(None, None, None, signs, 1.0, SETTINGS, sound_wanted=True) == (fixed_camera.NO_WHISTLE,)
     evidence = evidence_of(np.stack(list(court_clips.pictures()))[::2])[1]
     with_sound, alone = rallies.find(evidence, signs, SETTINGS), rallies.find(evidence, None, SETTINGS)
     assert [rally.points for rally in with_sound] == pytest.approx([rally.points for rally in alone], abs=1.0)
@@ -757,16 +817,29 @@ def test_the_size_of_the_blocks_of_sound_makes_no_difference(drawn_signs):
     assert sound_features(iter([samples[:100], samples[100:500]]), SETTINGS) is None
 
 
-@pytest.mark.parametrize("frame_rate, sampled", [(25, 12.5), (30, 15), (30000 / 1001, 15000 / 1001), (50, 12.5), (60, 12), (24, 12), (10, 10)])
+@pytest.mark.parametrize("frame_rate, sampled", [(25, 12.5), (30, 15), (30000 / 1001, 15000 / 1001), (50, 12.5), (60, 12), (24, 12), (10, 10),
+                                                 (18.75, 12.5), (20, 12.5)])   # every second picture would be too few
 def test_every_nth_picture_is_sampled_so_that_none_is_shown_twice(frame_rate, sampled):
     assert fixed_camera._sampled_fps(frame_rate, SETTINGS) == pytest.approx(sampled)
 
 
+def test_a_video_of_few_pictures_says_so(hall, ffmpeg, tmp_path):
+    slow = court_clips.stream(tmp_path / "slow.mp4", "-i", hall.without_sound, "-vf", "fps=8", "-c:v", "libx264", "-preset", "ultrafast")
+    assert fixed_camera.find_rallies(slow, inputs="picture").reasons == (fixed_camera.FEW_PICTURES,)
+
+
+def test_what_a_short_video_can_not_show_is_missing_and_not_zero(hall, ffmpeg, tmp_path):
+    one_second = court_clips.stream(tmp_path / "short.mp4", "-t", "1", "-i", hall.without_sound, "-c", "copy")
+    result = fixed_camera.find_rallies(one_second)
+    assert (result.status, result.camera_moving_share, result.camera_sway) == (fixed_camera.TOO_SHORT, None, None)
+    assert picture_features([wall(1)], 0.08, SETTINGS).grain is None
+
+
 def test_a_changed_setting_needs_a_new_version():
-    # The measurements of version 0.2 belong to these settings. Whoever changes a setting on
+    # The measurements of version 0.3 belong to these settings. Whoever changes a setting on
     # purpose raises ALGORITHM_VERSION and writes the new sum here.
     text = json.dumps(dataclasses.asdict(SETTINGS), sort_keys=True)
-    assert (fixed_camera.ALGORITHM_VERSION, hashlib.sha256(text.encode()).hexdigest()) == ("0.2", "6ad25d9b50186c2b725c1d56c52f159c4290137c547b458fb3a0dbe38ecf72ef")
+    assert (fixed_camera.ALGORITHM_VERSION, hashlib.sha256(text.encode()).hexdigest()) == ("0.3", "64555dc77019ec70c70ed47bf095b36fbc190bb33a0799e0723e6f8c0ab13ecf")
 
 
 @pytest.mark.parametrize("name", [field.name for field in dataclasses.fields(FinderSettings)])
@@ -789,7 +862,7 @@ def test_the_command_writes_what_segment_writes_and_says_that_it_is_an_experimen
     assert err.endswith("status OK: 4 interval(s)\nused: picture\nweaker because of: NO_SOUND\n")
 
     document = json.loads(out.read_text(encoding="utf-8"))
-    assert document["analyzer"] == {"id": "ball-in-the-air", "version": "0.2", "kind": "BASELINE"}
+    assert document["analyzer"] == {"id": "ball-in-the-air", "version": "0.3", "kind": "BASELINE"}
     assert document["experiment"].startswith("Experiment for a camera that stands still behind the end line.")
     assert (document["mock"], document["videoId"], document["durationMs"], document["status"]) == (False, "HALL-1", 76000, "OK")
     assert document["inputs"] == ["picture", "sound"] and document["frames"] == {"processed": 950, "expected": 950}

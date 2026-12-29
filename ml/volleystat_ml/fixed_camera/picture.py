@@ -1,14 +1,15 @@
 """What moves in the picture of a camera on a stand.
 
-One pass over small grey pictures keeps two things:
+One pass over small grey pictures keeps three things:
 
 * a change map: for every cell of the picture, how many of its pixels differ from the
   picture before. People make large parts of a cell change.
 * spots: small lonely things that stand at a place in one picture only. A flying ball is
   one; so are a waving hand and a flickering lamp, and flights.py tells them apart.
+* one view of the hall per minute. It shows whether somebody moved the stand.
 
-Both are read after the movement of the camera and the change of the light are taken out
-(camera.py), and both are measured against the grain of this recording at that place.
+The first two are read after the movement of the camera and the change of the light are taken
+out (camera.py), and they are measured against the grain of this recording at that place.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from typing import Iterable, NamedTuple
 
 import numpy as np
 
-from .camera import Motion, SteadyDifferences, motion, places
+from .camera import Motion, SteadyDifferences, motion, places, unfit
 from .settings import FinderSettings
 
 # Every pixel is averaged with its eight neighbours, the nearer ones count more. That takes
@@ -28,6 +29,10 @@ _UNIT = 16
 _GRAIN_BLOCKS = 120
 # A jolt moves the picture this many times as far as is usual in the same block.
 _JOLT_OVER_USUAL = 3
+# A view is the middle of so many pictures that lie this far apart. In a minute people move
+# on and the hall stays.
+_VIEW_PICTURES = 12
+_VIEW_EVERY_S = 5
 
 
 class PictureFeatures(NamedTuple):
@@ -35,11 +40,18 @@ class PictureFeatures(NamedTuple):
     change: np.ndarray
     # (spots, 4): picture number, x, y and pixels of each spot, in the order of the pictures.
     spots: np.ndarray
-    # Usual change of a pixel where nothing moves, in grey levels, after the averaging.
-    grain: float
+    # Usual change of a pixel where nothing moves, in grey levels, after the averaging. None
+    # for a video of one picture.
+    grain: float | None
     # From every picture to the next one.
     motion: Motion
     seconds_per_picture: float
+    # (views, height, width): the hall without the people, grey levels.
+    views: np.ndarray
+
+
+def pictures_per_view(seconds_per_picture: float) -> int:
+    return _VIEW_PICTURES * max(1, round(_VIEW_EVERY_S / seconds_per_picture))
 
 
 def picture_features(blocks: Iterable[np.ndarray], seconds_per_picture: float, settings: FinderSettings) -> PictureFeatures:
@@ -52,7 +64,15 @@ def picture_features(blocks: Iterable[np.ndarray], seconds_per_picture: float, s
     last_picture: np.ndarray | None = None      # of the block before
     last_difference: np.ndarray | None = None
     done = 0                                    # pictures before the block
+    views: list[np.ndarray] = []
+    for_view: list[np.ndarray] = []             # pictures of the view that is not full yet
+    every = pictures_per_view(seconds_per_picture) // _VIEW_PICTURES
     for block in blocks:
+        for number in range(-done % every, len(block), every):
+            for_view.append(block[number].copy())
+            if len(for_view) == _VIEW_PICTURES:
+                views.append(np.median(for_view, axis=0).astype(np.uint8))
+                for_view.clear()
         pictures = _averaged(block)
         if last_picture is None:
             # Nothing comes before the first picture, so nothing changed in it.
@@ -72,9 +92,11 @@ def picture_features(blocks: Iterable[np.ndarray], seconds_per_picture: float, s
 
         grains.append(_grain(differences, settings.cell_px))
         # Two pictures that lie far apart never fit to the pixel. A jolt is over after a few
-        # pictures, so nothing is read from them. A steady sway is no jolt.
+        # pictures, so nothing is read from them. A steady sway is no jolt. After a hard one
+        # the movement is not found at all, and only the misfit tells it.
         moved = np.abs(motions[-1].camera[:, :2]).max(1)
-        jolted = moved > max(settings.jolt_px, _JOLT_OVER_USUAL * float(np.median(moved)))
+        jolted = ((moved > max(settings.jolt_px, _JOLT_OVER_USUAL * float(np.median(moved))))
+                  | unfit(motions[-1], float(np.median(grains[-1])), settings))
         differences[jolted] = 0
         grain = np.median(grains[-_GRAIN_BLOCKS:], axis=0)
         size = np.abs(differences)
@@ -90,9 +112,10 @@ def picture_features(blocks: Iterable[np.ndarray], seconds_per_picture: float, s
     return PictureFeatures(
         change=np.concatenate(changes) if changes else np.zeros((0, 0, 0), np.uint8),
         spots=np.concatenate(spots) if spots else np.zeros((0, 4), np.float32),
-        grain=float(np.median(grains)) if grains else 0.0,
+        grain=float(np.median(grains)) if grains else None,
         motion=Motion(*map(np.concatenate, zip(*motions))) if motions else Motion(np.zeros((0, 4)), np.zeros((0, 2)), np.zeros(0)),
         seconds_per_picture=seconds_per_picture,
+        views=np.array(views, np.uint8) if views else np.zeros((0, 1, 1), np.uint8),
     )
 
 

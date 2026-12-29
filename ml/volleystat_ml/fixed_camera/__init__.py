@@ -7,12 +7,15 @@ picture and sound when the video has both, and one of them when it has only one.
 It is a set of rules with settings, not a trained model. It was measured on one match, and
 an AI wrote the labels that no person confirmed. The only clean test belongs to version 0.1:
 in the two sets that had no part in its settings it found 76 of 87 rallies with 88
-proposals when it used picture and sound. Version 0.2 was made because 0.1 broke down on
-copies of that match with a swaying camera, a grainy picture, a flickering light or a silent
-sound track. Its settings were chosen on the first two sets and such copies of them. People
-had looked at the errors in the other two sets before, so no number of version 0.2 is a
-clean test. One match says nothing about another hall.
-measurements/fixed_camera_1/README.md has every number of both versions.
+proposals when it used picture and sound. The errors of version 0.1 in the other two sets had
+been read before version 0.2 was made, so no number of a later version is a clean test. One
+match says nothing about another hall.
+
+Later versions were made because 0.1 broke down on worse copies of that match: a swaying
+camera, a grainy picture, a flickering light or a silent sound track (0.2), and somebody who
+walks past the camera, a hard knock against the stand or a stand that somebody moves (0.3).
+Their settings and rules were chosen on the first two sets and such copies of them.
+measurements/fixed_camera_1/README.md has the numbers.
 
 A video that does not suit the finder ends in a status of its own without any rally: the
 camera pans, zooms or cuts, there is hardly any room above the players, or the picture is
@@ -33,8 +36,8 @@ from typing import Callable, Iterator
 import numpy as np
 
 from ..segmenter import OK, TOO_SHORT, DecodeError, Interval, ProgressCallback, SegmenterError
-from .checks import (CAMERA_MOVES, CAMERA_SWAYS, GRAINY_PICTURE, NO_ROOM_ABOVE, NO_SOUND, NO_WHISTLE, PART_WITHOUT_SOUND,
-                     TOO_GRAINY, camera_work, reasons, refusal)
+from .checks import (CAMERA_MOVES, CAMERA_SWAYS, CAMERA_WAS_MOVED, FEW_PICTURES, GRAINY_PICTURE, NO_ROOM_ABOVE, NO_SOUND,
+                     NO_WHISTLE, PART_WITHOUT_SOUND, TOO_GRAINY, camera_work, reasons, refusal)
 from .decode import SOUND_RATE_HZ, Streams, picture_blocks, probe, sound_blocks
 from .flights import picture_evidence
 from .picture import PictureFeatures, picture_features
@@ -45,7 +48,7 @@ from .sound import SoundSigns, sound_features, sound_signs
 ALGORITHM_ID = "ball-in-the-air"
 # Stored proposals carry this version. Change it whenever the algorithm or a setting
 # changes: the one clean measurement belongs to version 0.1.
-ALGORITHM_VERSION = "0.2"
+ALGORITHM_VERSION = "0.3"
 EXPERIMENT_NOTE = ("Experiment for a camera that stands still behind the end line. Measured on one match only. "
                    "A person has to check every proposed rally.")
 
@@ -54,7 +57,7 @@ EXPERIMENT_NOTE = ("Experiment for a camera that stands still behind the end lin
 # ends in one of the statuses of checks.py, without any rally.
 NO_RALLY = "NO_RALLY"
 REFUSED = (CAMERA_MOVES, NO_ROOM_ABOVE, TOO_GRAINY)
-REASONS = (CAMERA_SWAYS, GRAINY_PICTURE, NO_SOUND, PART_WITHOUT_SOUND, NO_WHISTLE)
+REASONS = (CAMERA_SWAYS, CAMERA_WAS_MOVED, GRAINY_PICTURE, FEW_PICTURES, NO_SOUND, PART_WITHOUT_SOUND, NO_WHISTLE)
 
 PICTURE, SOUND = "picture", "sound"
 # What the caller may ask for. AUTO takes what the video has.
@@ -83,7 +86,7 @@ class FinderResult:
     inputs: tuple[str, ...]
     # Members of REASONS: why the result may be weaker than usual.
     reasons: tuple[str, ...] = ()
-    # The rest is None where the input it comes from was not used.
+    # The rest is None where the input it comes from was not used, or too short to measure it.
     frames_processed: int | None = None
     frames_expected: int | None = None
     # Diagnostics for a person who looks for the reason of a poor result. None of them is a
@@ -131,19 +134,22 @@ def find_rallies(
     evidence = picture_evidence(pictures, settings) if pictures is not None else None
     camera = camera_work(pictures, settings) if pictures is not None else None
     refused = refusal(pictures, camera, evidence.free_share, settings) if pictures is not None else None
-    shown_s = seconds - streams.before_picture_s
+    # The duration of some containers counts from a clock that starts late, so the length of
+    # the picture is taken from its pictures.
+    shown_s = len(pictures.change) / fps if pictures is not None else seconds - streams.before_picture_s
     intervals = () if refused else _intervals(find(evidence, sound, settings), round(shown_s * 1000))
     too_short = seconds < 2 * settings.min_rally_s + settings.min_pause_s
-    sound_share = None if sound is None else min(1.0, float(sound.heard.sum()) / max(1.0, shown_s))
+    sound_share = None if sound is None else min(1.0, float(sound.heard[:max(1, round(shown_s))].sum()) / max(1.0, shown_s))
     return FinderResult(
         status=OK if intervals else TOO_SHORT if too_short else refused or NO_RALLY,
         intervals=intervals,
         duration_ms=streams.duration_ms,
         inputs=tuple(name for name, used in ((PICTURE, pictures), (SOUND, sound)) if used is not None),
-        reasons=reasons(pictures, camera, sound, sound_share, settings, sound_wanted=SOUND in INPUTS[inputs]),
+        reasons=reasons(pictures, camera, None if evidence is None else evidence.camera_places, sound, sound_share, settings,
+                        sound_wanted=SOUND in INPUTS[inputs]),
         frames_processed=None if pictures is None else len(pictures.change),
         frames_expected=None if pictures is None else expected,
-        picture_grain=None if pictures is None else round(pictures.grain, 2),
+        picture_grain=None if pictures is None or pictures.grain is None else round(pictures.grain, 2),
         camera_moving_share=None if camera is None else round(camera.moving_share, 3),
         camera_sway=None if camera is None else round(camera.sway, 4),
         free_share=None if evidence is None else round(evidence.free_share, 3),
@@ -168,8 +174,11 @@ def _wanted(streams: Streams, inputs: str) -> tuple[str, ...]:
 
 
 def _sampled_fps(frame_rate: float, settings: FinderSettings) -> float:
-    """The rate next to the wanted one that takes every n-th picture of the video."""
-    return frame_rate / max(1, round(frame_rate / settings.sample_fps))
+    """The rate next to the wanted one that takes every n-th picture of the video, or the
+    wanted one when that would leave too few pictures."""
+    every_nth = frame_rate / max(1, round(frame_rate / settings.sample_fps))
+    too_few = every_nth < settings.least_fps_share * settings.sample_fps < frame_rate
+    return settings.sample_fps if too_few else every_nth
 
 
 def _read_picture(path: Path, streams: Streams, fps: float, settings: FinderSettings, demuxer: str | None,

@@ -7,11 +7,12 @@ move in this recording is the free air. During a rally the ball keeps coming bac
 from __future__ import annotations
 
 from array import array
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 import numpy as np
 
-from .picture import PictureFeatures, sum_around
+from .camera import moved_for_good
+from .picture import PictureFeatures, pictures_per_view, sum_around
 from .settings import FinderSettings
 
 # Every further picture without a spot widens the place where the flight may continue by
@@ -25,6 +26,11 @@ _TRIPLES_PER_TABLE = 1 << 20
 # The change map is widened for so many pictures at a time, to keep the memory small.
 _PICTURES_PER_TURN = 2000
 _FULL_SHARE = 255   # the change map stores shares of a cell as 0 to 255
+# Two percentiles of the part of the picture that people cross at a time: the usual moment and
+# a lively one. Something large before the lens crosses this many times as much more than
+# usual as a lively moment does.
+_USUAL_AND_LIVELY = 50, 90
+_BEFORE_THE_LENS = 5
 # Stands in for the usual movement of a video in which nobody moves.
 _LEAST_MOVEMENT = 1e-9
 
@@ -50,40 +56,66 @@ class PictureEvidence(NamedTuple):
     height_px: int
     # Share of the picture that lies above every place where people move.
     free_share: float
+    # At how many places the camera stood, one after the other.
+    camera_places: int
 
 
 def picture_evidence(features: PictureFeatures, settings: FinderSettings) -> PictureEvidence:
-    people, free = _people_and_free_air(features.change, settings)
-    height = min(people.shape) * settings.cell_px
-    movement = (features.change[:, people].mean(1) / float(_FULL_SHARE) if people.any()
-                else np.zeros(len(features.change)))
+    count, *shape = features.change.shape
+    # The people stand somewhere else in the picture after somebody moved the stand, so every
+    # place of the camera is judged on its own.
+    moved = moved_for_good(features.views, features.motion, pictures_per_view(features.seconds_per_picture))
+    stood = [slice(first, last) for first, last in zip([0, *moved], [*moved, count])]
+    movement, free = np.zeros(count), np.zeros((len(stood), *shape), bool)
+    for number, part in enumerate(stood):
+        people, free[number] = _people_and_free_air(features.change[part], settings)
+        if people.any():
+            movement[part] = features.change[part][:, people].mean(1) / float(_FULL_SHARE)
+        movement[part] /= float(np.median(movement[part])) or _LEAST_MOVEMENT
+    height = min(shape) * settings.cell_px
+    place = np.repeat(np.arange(len(stood)), [part.stop - part.start for part in stood])
     return PictureEvidence(
-        flights=_flights(features, free, height, settings),
-        movement=movement / (float(np.median(movement)) or _LEAST_MOVEMENT),
+        flights=_flights(features, free, place, height, settings),
+        movement=movement,
         seconds_per_picture=features.seconds_per_picture,
         height_px=height,
-        free_share=float(free.mean()),
+        free_share=float(free.mean((1, 2))[place].mean()),
+        camera_places=len(stood),
     )
 
 
 def _people_and_free_air(change: np.ndarray, settings: FinderSettings) -> tuple[np.ndarray, np.ndarray]:
     """Two masks of cells: where people move now and then, and what lies above all of that."""
-    cells = sum_around(np.ones((1, *change.shape[1:]), np.int32), 1)[0]   # 9, fewer at the border
-    crossed = np.zeros(change.shape[1:], int)
-    for first in range(0, len(change), _PICTURES_PER_TURN):
-        nearby = sum_around(change[first:first + _PICTURES_PER_TURN].astype(np.int32), 1)
-        crossed += (nearby > _FULL_SHARE * settings.person_share * cells).sum(0)
-    people = crossed > settings.person_rate * crossed.max()
+    share = np.concatenate([crossed.mean((1, 2)) for crossed in _crossed(change, settings)])
+    # Somebody who passes close to the camera covers the free air as well. The ball is hidden
+    # for a moment, and the air belongs to it again afterwards.
+    usual, lively = np.percentile(share[share > 0], _USUAL_AND_LIVELY) if share.any() else (0.0, 0.0)
+    counts = share <= usual + _BEFORE_THE_LENS * (lively - usual)
+    times = np.zeros(change.shape[1:], int)
+    for turn, crossed in enumerate(_crossed(change, settings)):
+        first = turn * _PICTURES_PER_TURN
+        times += crossed[counts[first:first + _PICTURES_PER_TURN]].sum(0)
+    people = times > settings.person_rate * times.max()
     return people, np.cumsum(people, axis=0) == 0
 
 
-def _flights(features: PictureFeatures, free: np.ndarray, height: int, settings: FinderSettings) -> np.ndarray:
+def _crossed(change: np.ndarray, settings: FinderSettings) -> Iterator[np.ndarray]:
+    """For every cell of every picture: whether something large moved there."""
+    cells = sum_around(np.ones((1, *change.shape[1:]), np.int32), 1)[0]   # 9, fewer at the border
+    for first in range(0, len(change), _PICTURES_PER_TURN):
+        nearby = sum_around(change[first:first + _PICTURES_PER_TURN].astype(np.int32), 1)
+        yield nearby > _FULL_SHARE * settings.person_share * cells
+
+
+def _flights(features: PictureFeatures, free: np.ndarray, place: np.ndarray, height: int, settings: FinderSettings) -> np.ndarray:
+    """`place` is the place of the camera in every picture, `free` the free air of every place."""
     chained = link(features.spots, len(features.change), settings)
     if not len(chained):
         return np.zeros(0, FLIGHT)
     chained = chained[np.lexsort((chained[:, 1], chained[:, 0]))]
-    rows, columns = free.shape
-    in_air = free[np.minimum(chained[:, 3] // settings.cell_px, rows - 1).astype(int),
+    rows, columns = free.shape[1:]
+    in_air = free[place[chained[:, 1].astype(int)],
+                  np.minimum(chained[:, 3] // settings.cell_px, rows - 1).astype(int),
                   np.minimum(chained[:, 2] // settings.cell_px, columns - 1).astype(int)]
     seconds = features.seconds_per_picture
     cuts = np.flatnonzero(np.diff(chained[:, 0])) + 1

@@ -210,6 +210,19 @@ def zooming(pictures, fps, share=0.15):
     return zoomed_and_turned(pictures, share * (1 - np.cos(2 * np.pi * second / 6)))
 
 
+def passed_by(pictures, fps, every_s, seconds):
+    """Somebody walks past close to the camera again and again. He is a fifth of the picture
+    wide and higher than the picture, so he covers the air above the players as well."""
+    result, width = pictures.copy(), pictures.shape[2]
+    shirt = np.random.RandomState(5).randint(20, 60, (pictures.shape[1], width // 5))
+    for first in range(int(every_s * fps / 2), len(pictures), int(every_s * fps)):
+        for number in range(first, min(first + int(seconds * fps), len(pictures))):
+            left = int((number - first) / (seconds * fps) * width * 1.2) - width // 5
+            seen = slice(max(0, left), left + width // 5)
+            result[number][:, seen] = shirt[:, seen.start - left:seen.start - left + result[number][:, seen].shape[1]]
+    return result
+
+
 def cut(pictures, fps, every_s=5):
     """Another camera every few seconds: the picture turned upside down."""
     result = pictures.copy()

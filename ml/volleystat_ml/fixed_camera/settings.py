@@ -1,11 +1,11 @@
-"""The settings of the finder for a camera that stands still behind the end line, version 0.2.
+"""The settings of the finder for a camera that stands still behind the end line, version 0.3.
 
 They were set by trial on the first two sets (88 rallies) of the one match in
 measurements/fixed_camera_1/ and on worse copies of that part: a swaying camera, a dark
-grainy picture, a light that flickers, a sound track with gaps and noise. They were frozen
-before version 0.2 saw the other two sets, but people had read the errors of version 0.1
-there, so version 0.2 has no clean measurement. They fit that recording. Nobody knows yet how
-well they fit another hall, another camera place or another phone.
+grainy picture, a light that flickers, a sound track with gaps and noise. The errors of
+version 0.1 in the other two sets had been read before that, so later versions have no clean
+measurement. The settings fit that recording. Nobody knows yet how well they fit another hall,
+another camera place or another phone.
 
 Lengths in the picture are pixels of the small picture the finder works on, whose shorter
 side has `picture_side_px` of them. "Points" is the common unit in which the signs of a rally
@@ -21,8 +21,12 @@ from dataclasses import dataclass, fields
 class FinderSettings:
     # --- the picture that is looked at -------------------------------------------------
     # Pictures per second. The finder takes every n-th picture of the video, with the n
-    # that comes nearest to this rate, so that no picture is shown twice.
+    # that comes nearest to this rate, so that no picture is shown twice. Where that would
+    # leave less than this share of the rate, it takes the rate itself; phones change the
+    # rate during a recording, and only its mean value is known. A video that has less than
+    # this share on its own is worked on and reported.
     sample_fps: float = 12.5
+    least_fps_share: float = 0.85
     picture_side_px: int = 180
 
     # --- what moves in it --------------------------------------------------------------

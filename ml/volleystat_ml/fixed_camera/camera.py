@@ -12,6 +12,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .settings import FinderSettings
+
 # Zoom, turn and stretch are counted per this many pixels or grey levels. All six numbers
 # then have about the same size, which keeps the equations well behaved.
 _UNIT = 100.0
@@ -27,6 +29,14 @@ _FULL_UP_TO, _NOTHING_FROM, _LEAST_MISFIT = 2.0, 6.0, 1.0
 _STEADY = 1e-3
 # Places this near to the border can move out of the picture.
 _MARGIN_PX = 4
+# Grain alone lets two pictures fit about as badly as the grain is strong. Pictures that
+# do not belong together fit at least this many times worse.
+_OVER_GRAIN = 2.0
+# The camera stands elsewhere when its picture lies farther away than this, in pixels. No edge
+# counts for more than this percentile of all edges: people in bright shirts who changed their
+# places are not the hall.
+_ELSEWHERE_PX = 10
+_STRONG_EDGE = 90
 # A smaller movement of the corners, in pixels, and a smaller change of the light, in grey
 # levels, are left alone: the correction would cost more sharpness and time than it gains.
 _STANDS_STILL = 0.03
@@ -128,6 +138,43 @@ def travel(found: Motion, pictures: int) -> np.ndarray:
     path = np.concatenate([np.zeros((1, 4)), np.cumsum(found.camera, axis=0, dtype=float)])
     moved = np.abs(path[pictures:] - path[:-pictures])
     return np.hypot(moved[:, 0], moved[:, 1]) + moved[:, 2:].max(1)
+
+
+def unfit(found: Motion, grain: float | None, settings: FinderSettings) -> np.ndarray:
+    """Which steps join two pictures that do not belong together: a cut, or a hard knock."""
+    return found.misfit > max(settings.cut_misfit, _OVER_GRAIN * (grain or 0.0))
+
+
+def moved_for_good(views: np.ndarray, found: Motion, pictures_per_view: int) -> list[int]:
+    """The numbers of the pictures from which on the camera stands somewhere else, because
+    somebody moved the stand. `views` show the hall without the people, one after the other."""
+    edges = [_edges(view) for view in views]
+    # How much every step disturbed the picture, by movement and by misfit.
+    trouble = np.hypot(found.camera[:, 0], found.camera[:, 1]) + found.misfit
+    starts, standing = [], 0
+    for number in range(1, len(edges)):
+        next_one = min(number + 1, len(edges) - 1)
+        if _elsewhere(edges[standing], edges[number]) and _elsewhere(edges[standing], edges[next_one]):
+            # It happened in the time of this view or late in the one before.
+            first = (number - 1) * pictures_per_view
+            starts.append(first + 1 + int(trouble[first:(number + 1) * pictures_per_view].argmax()))
+            standing = next_one
+    return starts
+
+
+def _edges(view: np.ndarray) -> np.ndarray:
+    """The edges in a picture. A change of the light alters them little."""
+    slopes = np.abs(np.gradient(view.astype(np.float32))).sum(0)
+    slopes = np.minimum(slopes, np.percentile(slopes, _STRONG_EDGE))
+    return slopes - slopes.mean()
+
+
+def _elsewhere(before: np.ndarray, after: np.ndarray) -> bool:
+    """Whether the edges fit best when one of the pictures is shifted."""
+    # The fit at every shift at once; a shift to the left or up stands at the far end.
+    fit = np.fft.irfft2(np.fft.rfft2(after) * np.conj(np.fft.rfft2(before)), before.shape)
+    down, right = (min(shift, size - shift) for shift, size in zip(np.unravel_index(fit.argmax(), fit.shape), fit.shape))
+    return max(down, right) > _ELSEWHERE_PX
 
 
 class SteadyDifferences:
