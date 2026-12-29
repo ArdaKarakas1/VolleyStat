@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * A stand-in for the server's side of one match on which a person makes the rally list (docs/API_V1.md, sections 3, 4, 5 and 9).
  * It keeps the rules that the marks meet: the list version, no overlap, one decision for one idempotency key, and the first rally
- * of a failed analysis, which turns the job around. The real rules run in RallyMarkE2eTest.
+ * of a failed analysis, which turns the job around. The real rules run in RallyMarkRealServerTest.
  */
 class MarkServer(private val videoMs: Long = 600_000) : AutoCloseable {
     class Listed(val id: String, var start: Long, var end: Long, val byUser: Boolean = true, var winner: String? = null, var cardVersion: Int = 1)

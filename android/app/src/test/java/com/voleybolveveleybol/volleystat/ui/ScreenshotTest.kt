@@ -760,7 +760,7 @@ class ScreenshotTest {
     }
 
     /** The marking screen in every state a person meets, on the usual phone in light and dark, and the hard ones on small phones. */
-    @Test fun s14_marking() {
+    @Test fun s19_marking() {
         val picture: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF3A3F4B), Color(0xFF8A6A45))))) }
         val watched = match("m3").copy(homeTeam = "Kuzey Gençlik", awayTeam = "Güney Spor")
         val longNames = watched.copy(homeTeam = "Karşıyaka Belediyesi Voleybol", awayTeam = "Karşıyaka Belediyesi Gençlik")
@@ -781,38 +781,38 @@ class ScreenshotTest {
         val clash = base.copy(listed = listed + Span(370_000, 380_000), openServeMs = 361_000)
         val refused = between.copy(marks = between.marks + RallyMark(140_000, 146_000, "HOME", asked = true, refused = "RALLY_OVERLAP"))
         val waits = between.copy(marks = List(4) { RallyMark(20_000L + it, 21_000L + it, "HOME", asked = it == 0) } + between.marks)
-        shot("14_isaretle_ilk", content = screen(first, 0, plays = false))
-        shot("14_isaretle_ilk_koyu", dark = true, content = screen(first, 0, plays = false))
-        shot("14_isaretle_sunucudan", content = screen(first, 0, plays = false, fromServer = true))
-        shot("14_isaretle_kopya_denetimi", content = screen(first, 0, plays = false, checking = true))
-        shot("14_isaretle_arada", content = screen(between, 340_000))
-        shot("14_isaretle_arada_koyu", dark = true, content = screen(between, 340_000))
-        shot("14_isaretle_acik", content = screen(open, 368_000))
-        shot("14_isaretle_acik_koyu", dark = true, content = screen(open, 368_000))
-        shot("14_isaretle_uzun_ralli", content = screen(open, 425_000))
-        shot("14_isaretle_servisten_once", content = screen(open, 358_000, plays = false))
-        shot("14_isaretle_cakisma", content = screen(clash, 370_000, plays = false))
-        shot("14_isaretle_cakisma_koyu", dark = true, content = screen(clash, 370_000, plays = false))
-        shot("14_isaretle_yakin", content = screen(base, 105_000))
-        shot("14_isaretle_ralli_icinde", content = screen(base, 115_000))
-        shot("14_isaretle_ralli_sayilmayan", content = screen(base.copy(listed = listed.map { it.copy(rejected = true) }), 115_000))
-        shot("14_isaretle_bekleyen", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.RETRYING)))
-        shot("14_isaretle_alinmiyor", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.NOT_TAKEN)))
-        shot("14_isaretle_reddedilen", content = screen(refused, 340_000))
-        shot("14_isaretle_reddedilen_koyu", dark = true, content = screen(refused, 340_000))
-        shot("14_isaretle_bitti_acik", content = screen(open.copy(openServeMs = 5_520_000), 5_529_000, plays = false, ended = true))
-        shot("14_isaretle_bitti", content = screen(between, 5_530_000, plays = false, ended = true))
-        shot("14_isaretle_video_yok", content = screen(open, 368_000, plays = false, failed = true))
+        shot("19_isaretle_ilk", content = screen(first, 0, plays = false))
+        shot("19_isaretle_ilk_koyu", dark = true, content = screen(first, 0, plays = false))
+        shot("19_isaretle_sunucudan", content = screen(first, 0, plays = false, fromServer = true))
+        shot("19_isaretle_kopya_denetimi", content = screen(first, 0, plays = false, checking = true))
+        shot("19_isaretle_arada", content = screen(between, 340_000))
+        shot("19_isaretle_arada_koyu", dark = true, content = screen(between, 340_000))
+        shot("19_isaretle_acik", content = screen(open, 368_000))
+        shot("19_isaretle_acik_koyu", dark = true, content = screen(open, 368_000))
+        shot("19_isaretle_uzun_ralli", content = screen(open, 425_000))
+        shot("19_isaretle_servisten_once", content = screen(open, 358_000, plays = false))
+        shot("19_isaretle_cakisma", content = screen(clash, 370_000, plays = false))
+        shot("19_isaretle_cakisma_koyu", dark = true, content = screen(clash, 370_000, plays = false))
+        shot("19_isaretle_yakin", content = screen(base, 105_000))
+        shot("19_isaretle_ralli_icinde", content = screen(base, 115_000))
+        shot("19_isaretle_ralli_sayilmayan", content = screen(base.copy(listed = listed.map { it.copy(rejected = true) }), 115_000))
+        shot("19_isaretle_bekleyen", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.RETRYING)))
+        shot("19_isaretle_alinmiyor", content = screen(waits, 340_000, scores.copy(markTrouble = MarkTrouble.NOT_TAKEN)))
+        shot("19_isaretle_reddedilen", content = screen(refused, 340_000))
+        shot("19_isaretle_reddedilen_koyu", dark = true, content = screen(refused, 340_000))
+        shot("19_isaretle_bitti_acik", content = screen(open.copy(openServeMs = 5_520_000), 5_529_000, plays = false, ended = true))
+        shot("19_isaretle_bitti", content = screen(between, 5_530_000, plays = false, ended = true))
+        shot("19_isaretle_video_yok", content = screen(open, 368_000, plays = false, failed = true))
         // A phone on its side, and small phones with large text.
-        shotOn("yan_14_isaretle_acik", "+w891dp-h411dp-land", content = screen(open, 368_000))
-        shotOn("yan_14_isaretle_arada_koyu", "+w891dp-h411dp-land", dark = true, content = screen(between, 340_000))
-        shotOn("yan_kucuk_14_isaretle_arada", "+w568dp-h320dp-land", content = screen(between, 340_000))
-        shotOn("yan_kucuk_buyuk_yazi_14_isaretle_cakisma", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(clash, 370_000, plays = false))
-        shotOn("kucuk_14_isaretle_acik", "+w320dp-h568dp-port", content = screen(open, 368_000))
-        shotOn("kucuk_buyuk_yazi_14_isaretle_acik", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000))
-        shotOn("kucuk_buyuk_yazi_14_isaretle_uzun_adlar", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000, of = longNames))
-        shotOn("buyuk_yazi_14_isaretle_arada", "+w411dp-h891dp-port", fontScale = 1.5f, content = screen(between, 340_000))
-        dialogShot("14_isaret_sil") {
+        shotOn("yan_19_isaretle_acik", "+w891dp-h411dp-land", content = screen(open, 368_000))
+        shotOn("yan_19_isaretle_arada_koyu", "+w891dp-h411dp-land", dark = true, content = screen(between, 340_000))
+        shotOn("yan_kucuk_19_isaretle_arada", "+w568dp-h320dp-land", content = screen(between, 340_000))
+        shotOn("yan_kucuk_buyuk_yazi_19_isaretle_cakisma", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(clash, 370_000, plays = false))
+        shotOn("kucuk_19_isaretle_acik", "+w320dp-h568dp-port", content = screen(open, 368_000))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_acik", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_uzun_adlar", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000, of = longNames))
+        shotOn("buyuk_yazi_19_isaretle_arada", "+w411dp-h891dp-port", fontScale = 1.5f, content = screen(between, 340_000))
+        dialogShot("19_isaret_sil") {
             ConfirmDialog(
                 stringResource(R.string.mark_delete_title), stringResource(R.string.mark_delete_body),
                 stringResource(R.string.mark_refused_delete), {}, {},
@@ -821,7 +821,7 @@ class ScreenshotTest {
     }
 
     /** What the other screens of the match say on the way into the marking screen, and while marks wait on the phone. */
-    @Test fun s14_marking_on_other_screens() {
+    @Test fun s19_marking_on_other_screens() {
         val waiting = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME"), RallyMark(20_000, 29_000, "AWAY")), atMs = 30_000)
         val refused = Marking(marks = listOf(RallyMark(1_000, 9_000, "HOME", refused = "RALLY_OVERLAP")), atMs = 30_000)
         val byHand = job(AnalysisSummary.COMPLETE, mock = false, open = 0, failure = "NO_RALLIES_FOUND").copy(proposed = null)

@@ -882,7 +882,7 @@ class SmallScreenTest {
         }
     }
 
-    // ----- 14: marking rallies while watching -----
+    // ----- 19: marking rallies while watching -----
 
     private val listed = Marking(jobId = "j1", listVersion = 4, durationMs = 5_400_000, listed = listOf(Span(20_000, 32_000), Span(50_000, 62_000)))
     private fun marking(match: MatchRecord, marking: Marking, atMs: Long): @Composable () -> Unit = {
