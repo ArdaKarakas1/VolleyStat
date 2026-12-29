@@ -1,7 +1,10 @@
 package com.voleybolveveleybol.volleystat
 
 import android.Manifest
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.provider.Settings
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -108,8 +111,17 @@ class DeviceFlowE2eTest {
         val stored = runCatching { storedMatch() }.getOrNull()
         val state = if (stored == null) "no stored match" else "check=${stored.check} session=${stored.session} analysis=${stored.analysis} video=${stored.video.sizeBytes} bytes ${stored.video.mimeType}"
         val screen = runCatching { app.onAllNodes(isRoot()).fetchSemanticsNodes().flatMap(::textsOf).take(40).joinToString(" | ") }.getOrElse { "unreadable: $it" }
-        return "Stored: $state. On screen: $screen"
+        return "Stored: $state. ${display()}. On screen: $screen"
     }
+
+    /** How the display stands and who asked for it. The journey taps without scrolling, so on its side it misses what lies below the fold. */
+    private fun display(): String = runCatching {
+        val asked = app.activity.requestedOrientation
+        val now = app.activity.resources.configuration
+        val settings = target.contentResolver
+        "Display: ${now.screenWidthDp}x${now.screenHeightDp} dp, rotation ${app.activity.display?.rotation}, the app asks for $asked, " +
+            "automatic rotation ${Settings.System.getInt(settings, Settings.System.ACCELEROMETER_ROTATION, -1)}, locked at ${Settings.System.getInt(settings, Settings.System.USER_ROTATION, -1)}"
+    }.getOrElse { "Display: unreadable: $it" }
 
     private fun waitFor(step: String, timeoutMs: Long = 30_000, condition: () -> Boolean) {
         try {
@@ -130,6 +142,10 @@ class DeviceFlowE2eTest {
         return clock.split(":").fold(0L) { seconds, part -> seconds * 60 + part.toLong() } * 1000 + tenths.toLong() * 100
     }
 
+    private fun orientation() = app.activity.resources.configuration.orientation
+
+    private fun waitForUpright(moment: String) = waitFor("The upright display $moment") { orientation() == Configuration.ORIENTATION_PORTRAIT }
+
     private fun addAndPickTeam(name: String) {
         app.onAllNodesWithText(text(R.string.match_team_pick)).onFirst().performClick()
         app.onNodeWithText(text(R.string.teams_new_label)).performTextInput(name)
@@ -138,6 +154,11 @@ class DeviceFlowE2eTest {
     }
 
     @Test fun aMatchIsRecordedUploadedAnalysedReviewedAndReported() {
+        // The journey taps what a tall display shows without scrolling, and the device lies on its side for the tests of the recording.
+        // So the activity asks for an upright display, whatever the phone's settings say. The camera screen turns it and gives this
+        // request back.
+        app.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        waitForUpright("at the start")
         // 01, then a new account through the start screen and the register form (version 0.8).
         app.onNodeWithText(text(R.string.action_start)).performClick()
         app.onNodeWithText(text(R.string.action_create_account)).performClick()
@@ -157,6 +178,7 @@ class DeviceFlowE2eTest {
         // 06: record until the recorder's own clock shows six seconds.
         val start = text(R.string.record_start)
         waitFor("The record button") { app.onAllNodesWithContentDescription(start).fetchSemanticsNodes().isNotEmpty() }
+        waitFor("The wide display of the camera") { orientation() == Configuration.ORIENTATION_LANDSCAPE }
         app.onNodeWithContentDescription(start).performClick()
         waitFor("Six recorded seconds on the recorder's clock", 60_000) {
             (6L..40L).any { second -> app.onAllNodesWithText(formatClock(second * 1000)).fetchSemanticsNodes().isNotEmpty() }
@@ -165,6 +187,7 @@ class DeviceFlowE2eTest {
 
         // The phone's own reading of the file, then the rights statement and the upload.
         waitForText(text(R.string.check_title))
+        waitForUpright("after the camera")
         app.onNodeWithText(text(R.string.check_rights)).performScrollTo().performClick()
         app.onNodeWithText(text(R.string.action_start_upload)).assertIsEnabled().performClick()
 

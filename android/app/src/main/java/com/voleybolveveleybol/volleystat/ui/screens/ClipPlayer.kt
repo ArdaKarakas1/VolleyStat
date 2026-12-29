@@ -44,7 +44,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Where the players read the video from. [headers] go with every request, the session's
- * `Authorization: Bearer` among them (design 10.5); the address stays the video's own, so no token
+ * `Authorization: Bearer` among them; the address stays the video's own, so no token
  * ever stands in a URL. Other schemes than http(s) are read as before.
  */
 @OptIn(UnstableApi::class)

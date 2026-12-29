@@ -105,17 +105,29 @@ class AppFlowE2eTest {
     private fun text(id: Int, vararg args: Any) = app.activity.getString(id, *args)
     private fun waitFor(text: String) = app.waitUntil(30_000) { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 
-    @Test fun anAcceptedMatchIsAnalysedReviewedAndReportedThroughTheScreens() {
-        app.onAllNodesWithText(text(R.string.nav_matches)).onFirst().performClick()
+    /**
+     * Opens the match from the list. Nobody asked for its analysis yet: Home and the match list see a file without a job and
+     * ask the server for one. They ask once when they open, so the test goes back and forth until the demo job has ended.
+     * A match that waits for its review opens on the report.
+     */
+    private fun openTheAnalysedMatch() {
+        app.waitUntil(30_000) {
+            app.onAllNodesWithText(text(R.string.nav_home)).onFirst().performClick()
+            app.onAllNodesWithText(text(R.string.nav_matches)).onFirst().performClick()
+            app.onAllNodesWithText(text(R.string.status_needs_review)).fetchSemanticsNodes().isNotEmpty()
+        }
         app.onNodeWithText("$HOME_TEAM - $AWAY_TEAM").performClick()
+    }
 
-        // 07: opening the match asks the server for an analysis; the demo job ends in review.
-        waitFor(text(R.string.action_start_review))
-        app.onNodeWithText(text(R.string.demo_title)).assertIsDisplayed()
+    @Test fun anAcceptedMatchIsAnalysedReviewedAndReportedThroughTheScreens() {
+        // 02 and Maçlar: the lists ask the server for the analysis; the demo job ends in review.
+        openTheAnalysedMatch()
         val job = ApiClient(url!!, token = account!!.token).latestAnalysis(videoId!!)!!
         assertEquals(AnalysisSummary.NEEDS_REVIEW, job.state)
         val rallies = job.rallies
-        app.onNodeWithText(text(R.string.action_start_review)).performClick()
+        waitFor(text(R.string.report_open_review, rallies))
+        app.onNodeWithText(text(R.string.demo_title)).assertIsDisplayed()
+        app.onNodeWithText(text(R.string.report_open_review, rallies)).performClick()
 
         // 08: one tap per rally. Every rally goes to the home team.
         for (position in 1..rallies) {

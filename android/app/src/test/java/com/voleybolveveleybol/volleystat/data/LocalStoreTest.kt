@@ -2,6 +2,7 @@ package com.voleybolveveleybol.volleystat.data
 
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchKind
 import com.voleybolveveleybol.volleystat.model.MatchRecord
@@ -41,7 +42,7 @@ class LocalStoreTest {
         val file = File(folder.root, "state.json")
         val state = StoredState(
             draft = Draft("Hazırlık", "2026-11-12", "Salon", MatchKind.OFFICIAL, "A Takımı", "B Takımı", "t1", null, unknownVideo, "/data/pending.mp4",
-                rules = MatchRules(2, 21, 15)),
+                EarlyEnd.SPACE, rules = MatchRules(2, 21, 15)),
             teams = listOf(
                 Team("t1", "A Takımı", listOf(Player("p1", "Birinci Oyuncu", 7), Player("p2", "", null))),
                 Team("t2", "B Takımı"),
@@ -65,6 +66,25 @@ class LocalStoreTest {
         assertNull(loaded.matches[2].session.uploadId)
         assertNull(loaded.matches[2].name)
         assertFalse("a match the server never refused carries no mark", loaded.matches[0].noAccess)
+    }
+
+    @Test fun theEndOfARecordingIsKeptAndAnOldFileSaysNothingAboutIt() {
+        val file = File(folder.root, "state.json")
+        EarlyEnd.entries.forEach { reason ->
+            LocalStore(file).save(StoredState(draft = Draft(video = knownVideo.copy(earlyEnd = reason), pendingCapturePath = "/data/p.mp4", pendingEarlyEnd = reason)))
+            assertEquals(reason, LocalStore(file).load().draft.video!!.earlyEnd)
+            assertEquals(reason, LocalStore(file).load().draft.pendingEarlyEnd)
+        }
+        // A reason this version does not know, from a newer app or an older one.
+        LocalStore(file).save(StoredState(draft = Draft(video = knownVideo.copy(earlyEnd = EarlyEnd.SPACE), pendingCapturePath = "/data/p.mp4", pendingEarlyEnd = EarlyEnd.SPACE)))
+        file.writeText(file.readText().replace("\"SPACE\"", "\"CAMERA\""))
+        assertEquals(EarlyEnd.UNKNOWN, LocalStore(file).load().draft.video!!.earlyEnd)
+        assertEquals(EarlyEnd.UNKNOWN, LocalStore(file).load().draft.pendingEarlyEnd)
+        // What the app wrote before it knew of the mark.
+        LocalStore(file).save(StoredState(draft = Draft(video = knownVideo, pendingCapturePath = "/data/p.mp4")))
+        assertFalse(file.readText().contains("arlyEnd"))
+        assertNull(LocalStore(file).load().draft.video!!.earlyEnd)
+        assertNull(LocalStore(file).load().draft.pendingEarlyEnd)
     }
 
     @Test fun aFileWrittenByVersion0_5LoadsWithTheFivbRule() {
@@ -124,7 +144,7 @@ class LocalStoreTest {
         assertEquals(MatchStatus.NEEDS_REVIEW, status("READY", "NEEDS_REVIEW"))
         assertEquals(MatchStatus.REPORT_READY, status("READY", "COMPLETE"))
         assertEquals(MatchStatus.ANALYSIS_FAILED, status("READY", "FAILED"))
-        assertEquals("a cancelled job leaves the match at the accepted file", MatchStatus.FILE_ACCEPTED, status("READY", "CANCELLED"))
+        assertEquals("a cancelled job started and stopped", MatchStatus.ANALYSIS_FAILED, status("READY", "CANCELLED"))
         assertEquals("a job never upgrades a rejected file", MatchStatus.FILE_REJECTED, status("QUARANTINED", "COMPLETE"))
     }
 

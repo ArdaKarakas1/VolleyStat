@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "VolleyStat Local Development API",
-    "description": "LOCAL TEST DATA ONLY. Every route except health, register and login needs a session. No trained AI. Never expose to the internet.",
-    "version": "0.10.0"
+    "description": "LOCAL TEST DATA ONLY. Every route except health, register, login and resolve needs a session. No trained AI. Never expose to the internet.",
+    "version": "0.11.0"
   },
   "paths": {
     "/v1/health": {
@@ -1609,7 +1609,7 @@
     "/v1/me/delete": {
       "post": {
         "summary": "Delete Account",
-        "description": "Delete the account with its personal matches: their uploads, videos, analyses and bytes,\nthen the user row, its sessions, its phones, its memberships and its blocks. Nothing of it stays in\nthe file.\n\nEvery team the account captains passes to its earliest-joined other member, or goes when nobody else\nis in it. Matches that belong to no account (LEGACY) stay; the operator deletes them.",
+        "description": "Delete the account with its personal matches: their uploads, videos, analyses and bytes,\nthen the user row, its sessions, its phones, its memberships, its blocks and its attempts to join. Nothing\nof it stays in the file.\n\nEvery team the account captains passes to its earliest-joined other member, or goes when nobody else\nis in it. Every seat that the account had or decided on goes to the next person who waits for it. Matches that\nbelong to no account (LEGACY) stay; the operator deletes them.",
         "operationId": "delete_account_v1_me_delete_post",
         "requestBody": {
           "content": {
@@ -1668,7 +1668,7 @@
     "/v1/teams/{team_id}": {
       "put": {
         "summary": "Put Team",
-        "description": "Create a team under an id the client chose, or return the caller's team that already has it.\n\nThe server draws the tag, creates the team's seat pool (6 starter seats and the substitute seats) and makes\nthe caller its captain on the seat the body names. A repeat by a member answers 200 and changes nothing;\nanother account gets 409 TEAM_ID_TAKEN. A refused body writes nothing and takes no place of the day.",
+        "description": "Create a team under an id the client chose, or return the caller's team that already has it.\n\nThe server draws the tag, creates the team's seat pool (6 starter seats and the substitute seats), makes the\ncaller its captain on the seat the body names and makes the first invite. Only the 201 holds the token and the\ncode of that invite. A repeat by a member answers 200 without them and changes nothing; another account gets\n409 TEAM_ID_TAKEN. A refused body writes nothing and takes no place of the day.",
         "operationId": "put_team_v1_teams__team_id__put",
         "security": [
           {
@@ -1763,7 +1763,7 @@
       },
       "delete": {
         "summary": "Delete Team",
-        "description": "Delete the team with its seat pool, memberships and blocks (captain). Nothing of it stays in the file.",
+        "description": "Delete the team with its seat pool, memberships, blocks, invites and join attempts (captain). Nothing of it\nstays in the file, and everybody who waits for a seat learns that it is gone.",
         "operationId": "delete_team_v1_teams__team_id__delete",
         "security": [
           {
@@ -1969,7 +1969,7 @@
     "/v1/teams/{team_id}/members/{user_id}": {
       "delete": {
         "summary": "Delete Member",
-        "description": "Leave the team (the caller's own id) or remove a member (captain).\n\nA removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.\nEither frees the member's seat with its type. A captain with other members hands the captaincy on first\n(409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving. Like every deletion (design 8.1),\neach ends by emptying the write-ahead log after its commit, so no copy of the deleted rows stays in it.",
+        "description": "Leave the team (the caller's own id) or remove a member (captain).\n\nA removal blocks the removed account in the team's pool in the same transaction; leaving writes no block.\nEither frees the member's seat with its type, and the next person in the queue gets it. A captain with other\nmembers hands the captaincy on first (409 CAPTAIN_MUST_TRANSFER); a captain alone deletes the team by leaving.\nLike every deletion, each ends by emptying the write-ahead log after its commit, so no copy of the deleted rows\nstays in it.\n\nWith renewInvite a removal also makes a new invite, whether or not the old one was still live, and answers 200\nwith it. Everybody who came through the old one and has not joined yet loses the place. A person whose ACCEPT\nreached the server before this request still joins.",
         "operationId": "delete_member_v1_teams__team_id__members__user_id__delete",
         "security": [
           {
@@ -1994,11 +1994,26 @@
               "type": "string",
               "title": "User Id"
             }
+          },
+          {
+            "name": "renewInvite",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Whether a removal also closes the live invite and makes a new one. A leave ignores it",
+              "default": false,
+              "title": "Renewinvite"
+            },
+            "description": "Whether a removal also closes the live invite and makes a new one. A leave ignores it"
           }
         ],
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "200": {
+            "description": "The member was removed and the team has a new invite (renewInvite)"
           },
           "422": {
             "description": "Validation Error",
@@ -2059,7 +2074,7 @@
     "/v1/teams/{team_id}/blocks/{user_id}": {
       "delete": {
         "summary": "Delete Block",
-        "description": "Lift the block of a removed account (captain). A block that does not exist answers the same.\n\nThe write-ahead log is emptied after the commit, as after every deletion (design 8.1).",
+        "description": "Lift the block of a removed account (captain). A block that does not exist answers the same.\n\nThe write-ahead log is emptied after the commit, as after every deletion: it would keep the deleted row.",
         "operationId": "delete_block_v1_teams__team_id__blocks__user_id__delete",
         "security": [
           {
@@ -2363,6 +2378,566 @@
           }
         }
       }
+    },
+    "/v1/links/resolve": {
+      "post": {
+        "summary": "Resolve",
+        "description": "What a link or a code leads to. Without a session the answer holds the name, the tag and the small logo of\nthe team. It writes nothing: opening a link takes no place in the queue.",
+        "operationId": "resolve_v1_links_resolve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/teams/{team_id}/invite": {
+      "get": {
+        "summary": "Get Invite",
+        "description": "The state of the team's newest invite, without its token and its code (captain).",
+        "operationId": "get_invite_v1_teams__team_id__invite_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Post Invite",
+        "description": "Make a new invite and close the live one as RENEWED (captain). Only this answer holds its token and its code.\n\nEverybody who came through the old invite and has not joined yet loses the place with it. A person whose ACCEPT\nreached the server before this request still joins.",
+        "operationId": "post_invite_v1_teams__team_id__invite_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/NoInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Invite",
+        "description": "Close the live invite (captain). A team without one answers the same.",
+        "operationId": "delete_invite_v1_teams__team_id__invite_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/join-attempts": {
+      "post": {
+        "summary": "Claim",
+        "description": "Take a free seat to decide on, or a place in the queue. A person with an open attempt here gets that one\nback with 200, on every phone.",
+        "operationId": "claim_v1_join_attempts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "link": {
+                    "properties": {
+                      "token": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 100
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Token"
+                      },
+                      "code": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 40
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Code"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "type": "object",
+                    "title": "LinkReference",
+                    "description": "A share link by its token or by its code: exactly one of the two."
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "link"
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "201": {
+            "description": "A new attempt was opened"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/join-attempts/{attempt_id}/ack": {
+      "post": {
+        "summary": "Acknowledge",
+        "description": "The phone shows the offered seat: the ten seconds to decide begin.",
+        "operationId": "acknowledge_v1_join_attempts__attempt_id__ack_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "A request without a field: no body, or an empty object.",
+                "properties": {},
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/join-attempts/{attempt_id}/decision": {
+      "post": {
+        "summary": "Decide",
+        "description": "Accept or reject the seat, or report that the countdown of the phone ended. The moment at which the request\nreached the server counts, however long it waits here.",
+        "operationId": "decide_v1_join_attempts__attempt_id__decision_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "What the person chose, or TIMEOUT when the countdown of the phone ended.",
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "ACCEPT",
+                      "REJECT",
+                      "TIMEOUT"
+                    ],
+                    "title": "Decision",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "decision"
+                ],
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/join-attempts/{attempt_id}": {
+      "delete": {
+        "summary": "Leave",
+        "description": "Leave the queue, or give the seat back. A closed attempt answers the same.",
+        "operationId": "leave_v1_join_attempts__attempt_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Get Attempt",
+        "description": "The attempt, once it looks different from `view` or `wait` seconds passed. Every poll of a waiting person\nkeeps the place in the queue, also one that the server answers at once.",
+        "operationId": "get_attempt_v1_join_attempts__attempt_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "The `view` of the last answer. The server answers once it differs",
+              "default": "",
+              "title": "View"
+            },
+            "description": "The `view` of the last answer. The server answers once it differs"
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 15,
+              "minimum": 0,
+              "description": "The longest wait in seconds",
+              "default": 15,
+              "title": "Wait"
+            },
+            "description": "The longest wait in seconds"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/teams/{team_id}/live": {
+      "get": {
+        "summary": "Get Live",
+        "description": "The team as it fills, once it looks different from `view` or `wait` seconds passed (captain).",
+        "operationId": "get_live_v1_teams__team_id__live_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "The `view` of the last answer. The server answers once it differs",
+              "default": "",
+              "title": "View"
+            },
+            "description": "The `view` of the last answer. The server answers once it differs"
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 15,
+              "minimum": 0,
+              "description": "The longest wait in seconds",
+              "default": 15,
+              "title": "Wait"
+            },
+            "description": "The longest wait in seconds"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2590,7 +3165,7 @@
           "small"
         ],
         "title": "LogoInput",
-        "description": "Both images of a logo in base64: at most 256 px for members and at most 128 px for link views (design 4.2)."
+        "description": "Both images of a logo in base64: at most 256 px for members and at most 128 px for link views."
       },
       "MatchInput": {
         "properties": {
@@ -2776,6 +3351,13 @@
         ],
         "title": "Move"
       },
+      "NoInput": {
+        "properties": {},
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NoInput",
+        "description": "A request without a field: no body, or an empty object."
+      },
       "PasswordChangeInput": {
         "properties": {
           "currentPassword": {
@@ -2874,6 +3456,50 @@
           "expectedVersion"
         ],
         "title": "ReopenInput"
+      },
+      "ResolveInput": {
+        "properties": {
+          "token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "knownLogoVersion": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knownlogoversion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ResolveInput",
+        "description": "A share link, and the version of the team's logo that the phone has already."
       },
       "Schedule": {
         "properties": {

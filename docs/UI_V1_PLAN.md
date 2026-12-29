@@ -155,8 +155,9 @@ Ekip bu bölümü 13 Kasım 2026'da, kodu yazdıktan sonra ekledi. Üstteki böl
 
 | Konu | Uygulamada | Neden |
 |---|---|---|
-| Kayıt ekranı | Yatay düzen ve dikey tutuşta "telefonu çevir" uyarısı | Çekim rehberi yatay çekim ister. Görsel dikey ekranı gösterir. |
-| Hizalama köşeleri | Köşeler düğmelerin arasındaki boş alanda durur | İlk çizimde köşeler geri ve kamera değiştir düğmelerinin altında kalıyordu. |
+| Kayıt ekranı | Uygulama kamera açıkken ekranı yatay tutar. Telefon dikey duruyorsa "telefonu çevir" uyarısı çıkar. | Çekim rehberi yatay çekim ister. Görsel dikey ekranı gösterir. |
+| Kayıt ekranının mesajları | Mesajlar geri düğmesinin yanında durur ve kayıttan önce görüntünün üst yarısında biter. Büyük yazıda mesajlar daha aşağı iner. Kayıttan önce en çok bir uyarı ve bir kısa satır görünür. Kişi geniş açı açıklamasını kapatabilir. | Sahanın yakın yarısı görüntünün alt yarısına düşer. Alttaki mesajlar o bölümü örtüyordu ve uzun mesajlar hizalama köşelerini küçültüyordu. |
+| Hizalama köşeleri | Köşeler görüntünün düğmelerden boş kalan bölümünde sabit durur. Yatay ekranda hiçbir mesaj köşeleri taşımaz ya da örtmez. Pencere köşeler için çok alçaksa uygulama köşeleri çizmez. | İlk çizimde köşeler geri ve kamera değiştir düğmelerinin altında kalıyordu. Kişi sahayı köşelere göre yerleştirir, bu yüzden köşelerin yeri mesaja göre değişmez. |
 | Doğrulama yanıtları | İki takım yan yana, diğer iki yanıt alt satırda. İki satıra sığmayan bir yanıtın çifti alt alta durur. | 320 dp telefonda dört satırlık liste klibin altında ekran dışına taşıyordu. |
 | Oyuncu tablosu | Dar ekranda ve büyük yazıda ad sayıların üstüne geçer | Ad sütunu 320 dp genişlikte çöküyordu. |
 | Oyuncu sayıları | Doğrulama bitene kadar `5+` | Sayı hâlâ artabilir. Kesin görünen bir `0` eksik ölçümü sıfır gibi gösterirdi. |
@@ -170,7 +171,13 @@ Ekip bu bölümü 13 Kasım 2026'da, kodu yazdıktan sonra ekledi. Üstteki böl
 | Ralli düzenleyici | İşaret düğmeleri sabit durur, birleştirme düğmesi kayan bölümdedir | 320 dp telefonda dört sabit düğme konum çubuğunu ve adım düğmelerini ekranın dışına itiyordu. |
 | Ralli düzenleyici | Adım düğmesinin birimi büyük yazıda alt satıra iner | 1,5 kat yazıda "+0,2 sn" yazısı düğmeden taşıyordu. |
 | Yükleme sonrası gezinme | Uygulama analiz ekranında kalır | Cihaz testi şunu buldu: Kontrol ekranı yükleme başlayınca kullanıcıyı ana ekrana atıyordu ve analiz izlenmiyordu. |
+| Analiz durumu ve maç kartı | Bağlantı kopunca halka yüzdeyi korur, ekran "Uygulama sunucuya ulaşamıyor", kart "Bağlantı bekliyor" yazar | Yükleme durmaz ve uygulama kendisi yeniden dener (ADR-0121). "Yükleme durdu" yazısı burada yanlış olurdu. |
+| Ana ekran | Analizi olmayan maç "Devam edenler" bölümünün sonunda "Analiz başlamadı" etiketiyle durur | Yüklenen ve analizi başlamayan maç ana ekrandan düşüyordu. Bölüm en çok üç maç gösterir, bu yüzden kişiyi bekleyen maçlar önce gelir. |
 | Video kaynağı | "Bu videoyla devam et" satırı | Yarım kalan kurulum videosunu zaten taşıyorsa kullanıcı yeniden çekmek zorunda kalmaz. |
+| Kayıt ekranı | Kayıttan önce 1x ve geniş açı düğmesi | Rehber geniş açıyı önerir ve uygulamanın kamerasında bu seçim yoktu. |
+| Kayıt ekranı | Alçak ekranda kayıttan önce tek kutu durur | 568 × 320 ekranda sistem çubukları ikinci kutuya 3 ile 43 dp yükseklik bırakıyordu ve kartın kapatma düğmesi görünmüyordu. |
+| Maç kartı | İptal edilen analiz "Analiz durdu" etiketini hata rengi olmadan taşır | Kart "Analiz başlamadı" yazıyordu ve analiz başlamıştı. |
+| Video kaynağı | 1080p ve 60 FPS önerisi yalnız "Galeriden Seç" için görünür. Altında 4 GB uyarısı, bir dakikalık deneme çekimi önerisi ve büyük dosya için iki yol durur. | Uygulamanın kamerasında çözünürlük ve kare hızı ayarı yoktur. Telefonun kendi kamerası sunucunun sınırında durmaz. Dakikada 45 MB alan bir kayıt 90 dakikada yaklaşık 4 GB olur (hesap). Boyut sınırı 1080p önerisinden önce gelir: Sunucu 4 GB'ı aşan videoyu reddeder, 720p videoyu ise çözünürlük uyarısı vermeden kabul eder. |
 | Çekim rehberi | "Yakın köşeler sığmıyorsa geniş açıya geç" | Geometri hesabı: Arka çizginin birkaç metre gerisinden 1x lens yakın köşeleri almaz. Kimse geniş açının uzak taraftaki etkisini ölçmedi. |
 
 ### Gerçekleşen test katmanları

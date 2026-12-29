@@ -36,8 +36,10 @@ import com.voleybolveveleybol.volleystat.data.UploadException
 import com.voleybolveveleybol.volleystat.data.UploadFailure
 import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.VideoBytes
+import com.voleybolveveleybol.volleystat.data.WaitClock
 import com.voleybolveveleybol.volleystat.data.VideoInspector
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.Correction
@@ -48,6 +50,7 @@ import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.MatchStatus
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.ServerTarget
 import com.voleybolveveleybol.volleystat.model.Settings
@@ -57,9 +60,11 @@ import com.voleybolveveleybol.volleystat.model.Team
 import com.voleybolveveleybol.volleystat.model.TeamDraft
 import com.voleybolveveleybol.volleystat.model.TeamInfo
 import com.voleybolveveleybol.volleystat.model.BlockedMember
+import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.data.LogoCodec
 import android.graphics.Bitmap
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
+import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.uploadFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -80,6 +85,19 @@ import java.time.LocalDate
 import java.util.UUID
 import org.json.JSONException
 
+/**
+ * How long an upload without a connection counts as one that may go on in a moment: ten minutes. A router that starts
+ * again, a walk to the next Wi-Fi or a server that restarts is over by then. After that nobody can say when the
+ * connection returns, and a phone that waits on its battery through the night should have some of it left in the morning.
+ */
+const val LONG_WAIT_MS = 10 * 60_000L
+
+/** How long the lists wait for one answer. A resume that comes later can ask again only when the round has ended. */
+private const val REFRESH_TIMEOUT_MS = 15_000
+
+/** The Idempotency-Key of the first analysis of a video. The server keeps the keys of every video apart. */
+private const val FIRST_JOB_KEY = "app-first-analysis"
+
 /** Live progress of the one upload the app runs at a time. */
 data class UploadProgress(
     val matchId: String,
@@ -88,6 +106,10 @@ data class UploadProgress(
     val totalBytes: Long = 0,
     val running: Boolean = false,
     val pausedByUser: Boolean = false,
+    /** The connection to the server is lost, and the running upload tries again on its own. */
+    val connectionLost: Boolean = false,
+    /** No step of the running upload went through for [LONG_WAIT_MS]. */
+    val waitingLong: Boolean = false,
     val failure: UploadFailure? = null,
     val serverCode: String? = null,
     /** The server's refusal, read from its answer, when the screen has words of its own for it. Null keeps the general text. */
@@ -110,7 +132,7 @@ sealed interface UploadRefusal {
     data object NoAccess : UploadRefusal
     /**
      * 409 QUOTA_EXCEEDED, scope PERSONAL, reason UNFINISHED_UPLOAD: the account already has its one unfinished personal
-     * upload (design 10.8; from slice B4 every account opened without an operator code meets it). It carries no number:
+     * upload (every account opened without an operator code meets this rule). It carries no number:
      * the answer's numbers name the space the account holds, not what this video would need.
      */
     data object OneUnfinished : UploadRefusal
@@ -149,7 +171,7 @@ sealed interface UploadRefusal {
 
 enum class ServerTest { IDLE, TESTING, OK, OK_NO_PROBE, UNREACHABLE }
 
-enum class SourceProblem { CAMERA_MISSING, CAMERA_EMPTY, UNREADABLE }
+enum class SourceProblem { CAMERA_MISSING, CAMERA_EMPTY, CAMERA_NO_SPACE, UNREADABLE }
 
 data class RecordingFile(val name: String, val path: String, val sizeBytes: Long)
 
@@ -163,7 +185,7 @@ enum class RemovalFailure { UNCONFIRMED, VERIFYING, REFUSED, NO_ACCESS }
 
 data class RemovalProblem(val matchId: String, val failure: RemovalFailure)
 
-/** Where the app opens (design 10.1). The navigation maps each to its route. */
+/** Where the app opens. The navigation maps each to its route. */
 enum class Entry { WELCOME, START, LOGIN, LEGACY, HOME }
 
 /**
@@ -179,26 +201,26 @@ enum class AccountChange { DISPLAY_NAME, PASSWORD, DELETED, PHONE_DATA_DELETED }
  * reason next to the confirmation, so the user knows which password the server now holds.
  */
 enum class PasswordNotHandedOver {
-    /** Android rebuilt the screen while the change was on its way, and the rebuilt fields are empty by design (second review, R2-D). */
+    /** Android rebuilt the screen while the change was on its way, and the rebuilt fields are empty by design. */
     SCREEN_REBUILT,
-    /** The user left the screen before the answer came, so no screen was there to commit it (third review, B1). */
+    /** The user left the screen before the answer came, so no screen was there to commit it. */
     SCREEN_LEFT,
     /**
      * The user edited the new password while the change was on its way. The field no longer holds the
-     * password the server got, and a commit would hand the edited text over (third review, B2).
+     * password the server got, and a commit would hand the edited text over.
      */
     PASSWORD_EDITED,
 }
 
 /**
  * An account whose deletion got no answer and whose session then left the phone without a sign
- * that the account is still there (review finding S1). The server may have deleted it, so its
+ * that the account is still there. The server may have deleted it, so its
  * folder may be one that no login can reach again. The login screen offers to delete that folder
  * and the account's device token; nothing goes before the user says so. The offer is kept in
- * deletions.ids until the user answers it or the account logs in again, through any restart (F1),
+ * deletions.ids until the user answers it or the account logs in again, through any restart,
  * and through a new keystore key. [username] is null when the phone can not read it now (the sealed
  * deletions.bin, a new key or a damaged file) or deleted deletions.bin because the keystore could not
- * reseal it when another doubt ended (third checker's C1): the offer then names no account.
+ * reseal it when another doubt ended: the offer then names no account.
  */
 data class UnconfirmedDeletion(val userId: String, val username: String?)
 
@@ -209,7 +231,7 @@ data class UnconfirmedDeletion(val userId: String, val username: String?)
  */
 data class OutcomeAfterLeave(val change: AccountChange, val problem: AuthProblem, val outcomeUnknown: Boolean)
 
-/** The question of the first login about the data app 0.7 kept for its one user (design 10.3). */
+/** The question of the first login about the data app 0.7 kept for its one user. */
 data class LegacyQuestion(val titles: List<String>, val teams: Int, val recordings: Int, val draft: Boolean)
 
 /** Who is signed in on this phone, and the account call that is on its way. */
@@ -221,7 +243,7 @@ data class AccountUi(
     /**
      * The server answered the call with SERVER_BUSY, and the app waits out its Retry-After before
      * it sends the request again. The form says so (`server_busy`) instead of waiting for an
-     * answer that already came (review finding T5). The next try and the end of the call clear it.
+     * answer that already came. The next try and the end of the call clear it.
      */
     val retryingAfterBusy: Boolean = false,
     /** Why the last account call failed. The next call and clearAccountProblem() clear it. */
@@ -230,7 +252,7 @@ data class AccountUi(
     val sessionEnded: Boolean = false,
     /** After the first login, while the data of app 0.7 waits for the answer to its question. */
     val legacy: LegacyQuestion? = null,
-    /** The answer to that question is on its way. Its buttons wait for it; a move that failed gives them back (F4). */
+    /** The answer to that question is on its way. Its buttons wait for it; a move that failed gives them back. */
     val legacyMoving: Boolean = false,
     /** The last change the server confirmed. The next call and clearAccountProblem() clear it. */
     val confirmed: AccountChange? = null,
@@ -251,36 +273,36 @@ data class AccountUi(
     val newPasswordNotHandedOver: PasswordNotHandedOver? = null,
     /**
      * How a change of the display name or of the password ended when the user had left its screen while its
-     * request was on its way (fourth review, D1). The profile says so. The next call and clearAccountProblem() clear it.
+     * request was on its way. The profile says so. The next call and clearAccountProblem() clear it.
      */
     val afterLeave: OutcomeAfterLeave? = null,
     /**
-     * How the server opens accounts, from health's `accounts.signup` (slice B4, design 10.1). Null while health has not
-     * named a mode this app knows: the start and register screens then show only what holds under both (F3 of the v5.1
-     * checker). It belongs to the server, not to a session: another server clears it, and a logout keeps it.
+     * How the server opens accounts, from health's `accounts.signup` (slice B4). Null while health has not
+     * named a mode this app knows: the start and register screens then show only what holds under
+     * both. It belongs to the server, not to a session: another server clears it, and a logout keeps it.
      */
     val signup: SignupMode? = null,
 )
 
 /**
- * The teams the server holds for the signed-in account (slice B4, plan P6). They belong to the session: a logout, an ended
- * session, an account deletion and every login empty them (plan D1). Nothing of them reaches the disk (design 10.3, U20).
+ * The teams the server holds for the signed-in account (slice B4). They belong to the session: a logout, an ended
+ * session, an account deletion and every login empty them. Nothing of them reaches the disk.
  */
 data class TeamsUi(
-    /** The list as the server last sent it. Null until the server answered: an unread list is no empty one (plan D2). */
+    /** The list as the server last sent it. Null until the server answered: an unread list is no empty one. */
     val teams: List<TeamInfo>? = null,
     /** A read of the list is on its way. */
     val loading: Boolean = false,
     /** Why the last read of the list failed. The next read of the list clears it; a read of one team leaves it alone. */
     val loadProblem: TeamProblem? = null,
-    /** The team screen's own read of one team, also while the list is unread. A read of the list leaves it alone (P6-C1). */
+    /** The team screen's own read of one team, also while the list is unread. A read of the list leaves it alone. */
     val opened: TeamRead? = null,
     /** A team action is on its way (Takım Kur, a seat change, the settings). Its screen waits and takes no second tap. */
     val busy: Boolean = false,
     /** Why the last team action failed. The next action and clearTeamProblem() clear it. */
     val problem: TeamProblem? = null,
     /**
-     * The logos the app read or sent, by team id, each with the version it shows (plan P7, U20). They live in memory only,
+     * The logos the app read or sent, by team id, each with the version it shows. They live in memory only,
      * and the session's end empties them with the rest.
      */
     val logos: Map<String, TeamLogo> = emptyMap(),
@@ -288,10 +310,10 @@ data class TeamsUi(
     val blocked: BlockedRead? = null,
     /** The logo picked on Takım Kur, ready to go to the server once the team exists. */
     val draftLogo: DraftLogo? = null,
-    /** The app reads and encodes the picture that Logo Seç picked. It has sent nothing yet, so the form waits for no server (AP-7). */
+    /** The app reads and encodes the picture that Logo Seç picked. It has sent nothing yet, so the form waits for no server. */
     val preparingLogo: Boolean = false,
     /**
-     * The screen whose action the server took and which has not closed yet (AP-2). The navigation reads it from here: a
+     * The screen whose action the server took and which has not closed yet. The navigation reads it from here: a
      * text size or a language builds the activity anew while a call is on its way, and only the activity that is on the
      * screen when the answer comes can close the screen or open the next one.
      */
@@ -317,8 +339,8 @@ data class BlockedRead(val teamId: String, val list: List<BlockedMember>? = null
 class DraftLogo(val image: Bitmap, val large: ByteArray, val small: ByteArray)
 
 /**
- * The read of one team that a team screen asked for (plan P6). Only that screen's next read changes its outcome: a read of
- * the list never does (P6-C1), and the answer of an earlier screen, or of an earlier read, never reaches it (P6-C2).
+ * The read of one team that a team screen asked for. Only that screen's next read changes its outcome: a read of
+ * the list never does, and the answer of an earlier screen, or of an earlier read, never reaches it.
  */
 data class TeamRead(
     /**
@@ -335,7 +357,7 @@ data class TeamRead(
     val problem: TeamProblem? = null,
     /**
      * The new members this screen's first answer named: the screen's Son katılanlar line. The app marks seen only these,
-     * up to the newest join of the same answer (P6-C3). Null until that answer came.
+     * up to the newest join of the same answer. Null until that answer came.
      */
     val recentJoins: Int? = null,
 )
@@ -368,7 +390,7 @@ data class AppUiState(
     val serverTeams: TeamsUi = TeamsUi(),
 ) {
     /**
-     * The screen the app opens on (design 10.1): the welcome until it was seen; without a session
+     * The screen the app opens on: the welcome until it was seen; without a session
      * the start screen while no account ever logged in on this phone, else the login; the question
      * about the old data while it waits; else Home.
      */
@@ -484,7 +506,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private val ANSWERS_OF_A_LIVE_SESSION = setOf("PASSWORD_WRONG", "TOO_MANY_ATTEMPTS", "SERVER_BUSY")
     }
 
-    // What lives where (design 10.3): device.json for the phone, session.bin and device.bin sealed
+    // What lives where: device.json for the phone, session.bin and device.bin sealed
     // with the keystore's key, and one folder per account. The app reads only the signed-in account's folder.
     private val cipher: SessionCipher = (application as? SessionCipherSource)?.sessionCipher ?: KeystoreSessionCipher()
     private val folders = AccountFiles(application.filesDir)
@@ -503,7 +525,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var session: Session? = null
     @Volatile private var space: AccountSpace? = null
     /**
-     * The accounts whose deletion is in doubt, newest first, as deletions.bin keeps them (F1). The
+     * The accounts whose deletion is in doubt, newest first, as deletions.bin keeps them. The
      * login screen offers the first; the others wait their turn. Changed under [accountLock].
      */
     @Volatile private var inDoubt: List<UnconfirmedDeletion> = emptyList()
@@ -533,7 +555,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         inDoubt = doubts.filter { doubt -> runCatching { folders.of(doubt.userId) }.isSuccess && doubt.userId != saved?.userId }
         if (saved != null && doubts.any { it.userId == saved.userId }) runCatching { doubtStore.remove(saved.userId) }
         val stored = space?.store?.load() ?: StoredState()
-        // The question about the old data waits for its answer through a restart, for the account it was put to only (S2).
+        // The question about the old data waits for its answer through a restart, for the account it was put to only.
         val asked = settings.legacyAskedUser
         val legacy = if (saved != null && !settings.legacyHandled && (asked == null || asked == sha256Hex(saved.userId))) {
             runCatching { folders.legacyContent() }.getOrNull()
@@ -558,8 +580,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Tests point the view model at a stand-in server with this. It is null everywhere else. A new address is another
-     * server, so the sign-up mode of the old one goes, and is read again once a screen asked for it (C4 of the plan's
-     * critics: a flow test sets the address after the start screen's first read went to the build's address).
+     * server, so the sign-up mode of the old one goes, and is read again once a screen asked for it (a
+     * flow test sets the address after the start screen's first read went to the build's address).
      */
     @Volatile internal var baseUrlOverride: String? = null
         set(value) {
@@ -585,7 +607,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         token = session?.token, onAuthRequired = if (endsSession) ::onSessionEnded else null,
     )
 
-    /** The headers the video players send with every request: the session, when one is signed in (design 10.5). */
+    /** The headers the video players send with every request: the session, when one is signed in. */
     fun playbackHeaders(): Map<String, String> = session?.let { mapOf("Authorization" to "Bearer ${it.token}") }.orEmpty()
 
     /** Base address for streaming a video from the server (review clips). */
@@ -633,23 +655,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // An earlier attempt that recorded nothing leaves an empty placeholder behind.
         _state.value.draft.pendingCapturePath?.let(::File)?.takeIf { it.length() == 0L }?.delete()
         val target = File(recordingsFolder, "kayit-${System.currentTimeMillis()}.mp4")
-        change { it.copy(draft = it.draft.copy(pendingCapturePath = target.absolutePath), sourceProblem = null) }
+        change { it.copy(draft = it.draft.copy(pendingCapturePath = target.absolutePath, pendingEarlyEnd = EarlyEnd.UNKNOWN), sourceProblem = null) }
         return target
     }
 
     fun onCameraMissing() = _state.update { it.copy(sourceProblem = SourceProblem.CAMERA_MISSING) }
 
-    /** The recorder ended. The file decides whether something was recorded, not the recorder's last callback. */
-    fun onCaptureFinished() {
+    /** The recorder ended. The file decides whether something was recorded, not the recorder's last callback. [earlyEnd] is null when the person ended it. */
+    fun onCaptureFinished(earlyEnd: EarlyEnd? = null) {
         _state.update { it.copy(captureEnded = true) }
         val path = _state.value.draft.pendingCapturePath ?: return
         val file = File(path)
         if (file.length() <= 0) {
             file.delete()  // the empty placeholder the recorder never filled
-            change { it.copy(draft = it.draft.copy(pendingCapturePath = null), sourceProblem = SourceProblem.CAMERA_EMPTY) }
+            val problem = if (earlyEnd == EarlyEnd.SPACE) SourceProblem.CAMERA_NO_SPACE else SourceProblem.CAMERA_EMPTY
+            change { it.copy(draft = it.draft.copy(pendingCapturePath = null, pendingEarlyEnd = null), sourceProblem = problem) }
             return
         }
-        readVideo { inspector.describeRecording(file) }
+        change { it.copy(draft = it.draft.copy(pendingEarlyEnd = earlyEnd)) }
+        readVideo { inspector.describeRecording(file)?.copy(earlyEnd = earlyEnd) }
     }
 
     fun onVideoPicked(uri: Uri) = readVideo { inspector.describePicked(uri) }
@@ -666,7 +690,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun claimRecording() {
         val path = _state.value.draft.pendingCapturePath ?: return
         val file = File(path).takeIf { it.length() > 0 } ?: return
-        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null } }
+        val earlyEnd = _state.value.draft.pendingEarlyEnd
+        readVideo(claimed = path) { inspector.describeRecording(file)?.takeIf { it.durationMs != null }?.copy(earlyEnd = earlyEnd) }
     }
 
     /**
@@ -683,7 +708,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (!userWaits && it.draft.pendingCapturePath != claimed) return@change it.copy(readingVideo = false)
                 it.copy(
                     readingVideo = false, videoRead = userWaits && video != null,
-                    draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null),
+                    draft = it.draft.copy(video = video ?: it.draft.video, pendingCapturePath = null, pendingEarlyEnd = null),
                     sourceProblem = if (userWaits && video == null) SourceProblem.UNREADABLE else null,
                     recordings = listRecordings(),
                 )
@@ -718,12 +743,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val format = uploadFormat(match.video.mimeType, match.video.fileName)
         val total = match.video.sizeBytes
         _state.update { it.copy(upload = UploadProgress(matchId, UploadPhase.CONNECTING, match.session.sentBytes, total, running = true)) }
+        // Every request of this upload carries the session it began with, whoever is signed in when it leaves.
+        val api = api()
         uploadJob = viewModelScope.launch {
             val job = coroutineContext[Job]!!
             val outcome = withContext(Dispatchers.IO) {
                 try {
                     if (format == null) throw UploadException(UploadFailure.SOURCE_UNREADABLE)
-                    val check = UploadEngine(api()).run(
+                    val check = UploadEngine(api, uploadClock).run(
                         initial = match.session,
                         match = MatchInfo(match.homeTeam, match.awayTeam, match.name, match.playedOn, match.venue, match.kind.name, match.rules),
                         fileName = "video.${format.extension}", mimeType = format.mimeType,
@@ -733,28 +760,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             // The engine sends or verifies only once the server opened or resumed this match's upload
                             // for this account: the server shows the match to it again.
                             if (phase == UploadPhase.SENDING || phase == UploadPhase.VERIFYING) markAccess(matchId, noAccess = false)
-                            _state.update { it.copy(upload = it.upload?.copy(phase = phase, doneBytes = done, totalBytes = all)) }
+                            changeUpload(matchId) { it.copy(phase = phase, doneBytes = done, totalBytes = all) }
                         },
                         cancelled = { !job.isActive || stopRequested },
+                        onConnection = { lost, sinceMs -> changeUpload(matchId) { it.copy(connectionLost = lost, waitingLong = sinceMs >= LONG_WAIT_MS) } },
                     )
-                    Result.success(check)
+                    // The analysis starts here, whatever screen is open. The check comes out together with the job, so a
+                    // status screen that waits for the check finds the job and asks for no second one.
+                    Result.success(check to if (job.isActive && !stopRequested) firstJob(api, check) else null)
                 } catch (error: IOException) {
                     Result.failure(error)
                 }
             }
-            outcome.onSuccess { check ->
+            outcome.onSuccess { (check, analysis) ->
                 change { state ->
                     state.copy(
                         upload = null,
                         // The server took the video of the match for this account, so it shows the match to it.
-                        matches = state.matches.map { m -> if (m.localId == matchId) m.copy(check = check, checkedAtMs = System.currentTimeMillis(), noAccess = false) else m },
+                        matches = state.matches.map { m ->
+                            if (m.localId == matchId) m.copy(check = check, checkedAtMs = System.currentTimeMillis(), noAccess = false, analysis = analysis?.summary ?: m.analysis) else m
+                        },
                     )
                 }
             }.onFailure { error ->
                 if (UploadRefusal.of(error) == UploadRefusal.NoAccess) markAccess(matchId, noAccess = true)
                 val sent = _state.value.matches.firstOrNull { it.localId == matchId }?.session?.sentBytes ?: 0
                 _state.update { state ->
-                    val current = state.upload ?: UploadProgress(matchId)
+                    val current = (state.upload ?: UploadProgress(matchId)).copy(connectionLost = false, waitingLong = false)
                     state.copy(
                         upload = when (error) {
                             is UploadCancelled -> current.copy(running = false, phase = null, doneBytes = sent)
@@ -769,9 +801,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** How long one question of the lists waits for its answer. A test waits less. */
+    @Volatile internal var refreshTimeoutMs = REFRESH_TIMEOUT_MS
+
+    /** The time a running upload waits on. A test puts its own clock here. */
+    @Volatile internal var uploadClock = WaitClock()
+
+    /** What a running upload says about itself. An upload whose account left can still speak once, and is then not on screen any more. */
+    private fun changeUpload(matchId: String, transform: (UploadProgress) -> UploadProgress) =
+        _state.update { state -> state.copy(upload = state.upload?.let { if (it.matchId == matchId) transform(it) else it }) }
+
     @Volatile private var stopRequested = false
 
-    /** Stops the running upload at the next chunk boundary. The server keeps what it has. */
+    /** Stops the running upload at the next chunk boundary, or in the middle of a wait for the connection. The server keeps what it has. */
     private suspend fun stopUpload() {
         stopRequested = true
         uploadJob?.join()
@@ -805,7 +847,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         // other answer, a 404 from a wrong address included, deleted nothing.
                         "MATCH_NOT_FOUND" -> null
                         "UPLOAD_FINALIZING" -> RemovalFailure.VERIFYING
-                        // The match is there and this account may not see it: nothing was deleted (design 10.7).
+                        // The match is there and this account may not see it: nothing was deleted.
                         "NOT_A_MEMBER" -> RemovalFailure.NO_ACCESS
                         else -> RemovalFailure.REFUSED
                     }
@@ -825,7 +867,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Telefondan Kaldır: forgets a match the server does not show to this account (design 10.7). It stops the
+     * Telefondan Kaldır: forgets a match the server does not show to this account. It stops the
      * match's upload if one runs and sends nothing to the server, so it claims no deletion there. The user's
      * video file stays on the phone, as with every removal.
      */
@@ -855,9 +897,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Chooses the server of a debug build. A session belongs to the server that opened it, so the
      * choice waits for a logout: otherwise its token would go to the other address, in plain HTTP,
-     * and that server's 401 would end a session that is still alive (review finding S5). It also
+     * and that server's 401 would end a session that is still alive. It also
      * waits while an account call is on its way: a login sent to one server must not sign in a
-     * session that then talks to the other (second review, R2-B).
+     * session that then talks to the other.
      */
     fun setServerTarget(target: ServerTarget) = synchronized(accountLock) {
         if (session != null || _state.value.account.busy) return@synchronized
@@ -868,7 +910,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (another) anotherServer()
     }
 
-    // ----- The sign-up mode (slice B4; design 10.1, D4 and F3 of the v5.1 checker) -----
+    // ----- The sign-up mode (slice B4) -----
 
     /**
      * A screen that shows the sign-up mode asked for it. Only from then on does a change of the server read the mode again:
@@ -879,7 +921,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Reads health's sign-up mode for the start and register screens, which call this when they open. While a session is
      * signed in neither screen shows, and nothing goes out. The answer counts only for the address it was asked of: one
-     * that arrives after the server changed is dropped (C4). A failed read, or a mode this app does not know, leaves the
+     * that arrives after the server changed is dropped. A failed read, or a mode this app does not know, leaves the
      * mode as it was, so the screens keep the texts of the last mode the server named, or the unread ones.
      */
     fun readSignupMode() {
@@ -934,6 +976,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         state.copy(matches = state.matches.map { if (it.localId == matchId && it.analysis != summary) it.copy(analysis = summary) else it })
     }
 
+    /** The round of [refreshMatches] that runs. */
+    @Volatile private var refreshJob: Job? = null
+
+    /**
+     * Asks the server once about every match that waited for it when the phone last looked: a job that was queued or ran,
+     * and a file without a job, which gets its first one here. The lists ask when they open and on every resume, and nothing
+     * asks while the app is in the background. A call during a round changes nothing: the round reads the same matches.
+     *
+     * An answer counts only for the account that asked and for a match that still says what it said when the question left:
+     * the status screen may know more by now, and a removed match does not come back. A failure shows nothing, because
+     * nobody asked for anything here, and the lists keep the last state the server gave.
+     */
+    fun refreshMatches() {
+        val token = session?.token ?: return
+        if (refreshJob?.isActive == true) return
+        val api = api()
+        fun waiting(match: MatchRecord) = match.status == MatchStatus.ANALYZING || match.status == MatchStatus.FILE_ACCEPTED
+        refreshJob = viewModelScope.launch {
+            // One "no analyzer" speaks for every match of the round.
+            var analyzer = true
+            for (id in _state.value.matches.filter(::waiting).map { it.localId }) {
+                val asked = _state.value.matches.firstOrNull { it.localId == id }?.takeIf(::waiting) ?: continue
+                val videoId = asked.check?.videoId ?: continue
+                val answer = withContext(Dispatchers.IO) {
+                    try {
+                        Result.success(jobOf(api, videoId, startIfMissing = analyzer, timeoutMs = refreshTimeoutMs))
+                    } catch (error: IOException) {
+                        Result.failure(error)
+                    } catch (error: JSONException) {
+                        Result.failure(error)
+                    }
+                }
+                if (session?.token != token) return@launch
+                fun take(transform: (MatchRecord) -> MatchRecord) = change { state ->
+                    if (session?.token != token) state
+                    else state.copy(matches = state.matches.map { if (it.localId == id && it.check == asked.check && it.analysis == asked.analysis) transform(it) else it })
+                }
+                val error = answer.exceptionOrNull()
+                val job = answer.getOrNull()
+                when {
+                    job != null -> if (job.summary != asked.analysis) take { it.copy(analysis = job.summary) }
+                    (error as? ApiException)?.code == "NOT_A_MEMBER" -> take { it.copy(noAccess = true) }
+                    (error as? ApiException)?.code == "MODEL_NOT_CONFIGURED" -> analyzer = false
+                    // No answer came. The next matches would wait as long for the same nothing.
+                    error is IOException && error !is ApiException -> return@launch
+                }
+            }
+        }
+    }
+
     // ----- Analysis, review and report of the open match -----
 
     private val _analysis = MutableStateFlow(AnalysisUi())
@@ -941,7 +1033,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var watchJob: Job? = null
 
     private fun videoIdOf(matchId: String) = _state.value.matches.firstOrNull { it.localId == matchId }?.check
-        ?.takeIf { it.status == com.voleybolveveleybol.volleystat.model.VideoCheck.READY }?.videoId
+        ?.takeIf { it.status == VideoCheck.READY }?.videoId
+
+    /**
+     * The one way to a job: the job the video has, or a new one with [startIfMissing]. The upload, the status screen and
+     * the lists can ask at the same moment, so all of them name the first job of a video with the same key: the server
+     * keeps the keys per video and answers every one of them with one job. [restartKey] asks for a new job after one that
+     * ended without a result.
+     */
+    private fun jobOf(api: ApiClient, videoId: String, startIfMissing: Boolean, restartKey: String? = null, timeoutMs: Int = 60_000): AnalysisJob? =
+        if (restartKey != null) api.startAnalysis(videoId, restartKey)
+        else api.latestAnalysis(videoId, timeoutMs) ?: if (startIfMissing) api.startAnalysis(videoId, FIRST_JOB_KEY, timeoutMs) else null
+
+    /**
+     * The job of a video the server has just accepted, or null when there is none: the server has no analyzer, or the
+     * request failed. The upload is done all the same, and the status screen or the next look at the lists asks again.
+     */
+    private fun firstJob(api: ApiClient, check: VideoCheck): AnalysisJob? {
+        val videoId = check.videoId.takeIf { check.status == VideoCheck.READY } ?: return null
+        return try {
+            jobOf(api, videoId, startIfMissing = true)
+        } catch (error: IOException) {
+            null
+        } catch (error: JSONException) {
+            null
+        }
+    }
 
     /** The server answered about the match's job, so it shows the match to this account. */
     private fun publish(matchId: String, job: AnalysisJob?) {
@@ -976,14 +1093,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         watchJob = viewModelScope.launch {
             // One key for the whole watch: when the answer to a start request is lost, the retry
             // gets the same job back instead of a second analysis.
-            val startKey = UUID.randomUUID().toString()
-            var mustStart = startNow
+            var restartKey = if (startNow) UUID.randomUUID().toString() else null
             while (isActive) {
                 val outcome = withContext(Dispatchers.IO) {
                     try {
-                        val job = if (mustStart) api().startAnalysis(videoId, startKey)
-                        else api().latestAnalysis(videoId) ?: if (startIfMissing) api().startAnalysis(videoId, startKey) else null
-                        Result.success(job)
+                        Result.success(jobOf(api(), videoId, startIfMissing, restartKey))
                     } catch (error: IOException) {
                         Result.failure(error)
                     }
@@ -1006,7 +1120,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     error != null -> _analysis.update { if (it.matchId == matchId) it.copy(jobLoad = JobLoad.UNREACHABLE) else it }
                     else -> {
-                        mustStart = false
+                        restartKey = null
                         publish(matchId, job)
                     }
                 }
@@ -1415,9 +1529,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .sortedByDescending { it.lastModified() }
             .map { RecordingFile(it.name, it.absolutePath, it.length()) }
 
-    // ----- The server's teams (slice B4; design 9.3, 10.1, 10.3 and 10.7; plan P6) -----
+    // ----- The server's teams (slice B4) -----
     // Every team call notes the session it started with. Its answer counts only while that session is still the
-    // signed-in one (plan D1), and switchAccount cancels the calls of the session that leaves.
+    // signed-in one, and switchAccount cancels the calls of the session that leaves.
 
     /** The parent of every team call. switchAccount and another server cancel it at once and put a new one in its place. */
     @Volatile private var teamCalls = SupervisorJob(viewModelScope.coroutineContext[Job])
@@ -1425,16 +1539,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var listJob: Job? = null
     /**
      * The Takım Kur whose answer this phone has not had yet: the id it chose and the draft it sent. A repeat after a lost
-     * answer sends the same id, so the server answers 200 with the team the lost request created (design 9.6). A process
-     * that ends loses it (plan U39). The server's 201 or 200 spends it, and so does TEAM_ID_TAKEN. Once a read of the list
-     * shows the team under this id, only the same draft repeats the id; another draft is another team and takes a new id
-     * (P6-C4).
+     * answer sends the same id, so the server answers 200 with the team the lost request created. A process
+     * that ends loses it. The server's 201 or 200 spends it, and so does TEAM_ID_TAKEN. Once a read of the list
+     * shows the team under this id, only the same draft repeats the id; another draft is another team and takes a new id.
      */
     @Volatile private var pendingCreation: PendingCreation? = null
 
     private data class PendingCreation(val id: String, val draft: TeamDraft, val shown: Boolean = false)
 
-    /** Counts the team screen's reads, so that the answer of a read another one replaced reaches no screen (P6-C2). */
+    /** Counts the team screen's reads, so that the answer of a read another one replaced reaches no screen. */
     private var teamReads = 0L
     /** A screen asked for the teams. Only from then on does another address read them again (as [signupWanted] does). */
     @Volatile private var teamsWanted = false
@@ -1446,17 +1559,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * read race when the user opens a team at once).
      */
     private val newerTeamReads = HashMap<String, Long>()
-    /** The logo reads on their way, as "team id@version": each version is read once (plan P7). */
+    /** The logo reads on their way, as "team id@version": each version is read once. */
     private val logoReads = HashSet<String>()
     /** The read of Çıkarılanlar on its way. A new read replaces it. */
     @Volatile private var blockedJob: Job? = null
-    /** Counts the logo picks and every clearDraftLogo, so a picture ready after its form was left is dropped (P7-C2). */
+    /** Counts the logo picks and every clearDraftLogo, so a picture ready after its form was left is dropped. */
     private var logoPicks = 0L
 
     /** Encodes a logo's files. Tests put a recording encoder here; LogoDeviceTest runs the platform's on an emulator. */
     @Volatile internal var logoCompressor: LogoCodec.Compressor = LogoCodec.platform
 
-    /** Runs the team calls' network part. A test puts a dispatcher here whose answer is ready before the call returns (R2-1). */
+    /** Runs the team calls' network part. A test puts a dispatcher here whose answer is ready before the call returns. */
     @Volatile internal var teamCallDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     private fun cancelTeamCalls() {
@@ -1474,7 +1587,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(serverTeams = TeamsUi()) }
     }
 
-    /** Changes the team state, only while [token] is still the signed-in session's (plan D1). */
+    /** Changes the team state, only while [token] is still the signed-in session's. */
     private fun teamState(token: String, transform: (TeamsUi) -> TeamsUi) =
         _state.update { if (session?.token != token) it else it.copy(serverTeams = transform(it.serverTeams)) }
 
@@ -1498,7 +1611,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * The state after the server refused an action on the team [id] with [problem]. A team that is gone, or that the server
      * no longer shows to this account, leaves the list, and the team screen's read says why: without a reason the screen
-     * would wait for a read that nobody sent (AP-3).
+     * would wait for a read that nobody sent.
      */
     private fun TeamsUi.refused(id: String?, problem: TeamProblem): TeamsUi {
         if (id == null || (problem != TeamProblem.NoAccess && problem != TeamProblem.Gone)) return this
@@ -1514,7 +1627,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun TeamsUi.with(team: TeamInfo, add: Boolean = false) =
         listing(team, add).copy(opened = opened?.let { if (it.id == team.id) it.copy(team = team) else it })
 
-    /** The list showed these teams: a lost Takım Kur whose id is among them made its team (P6-C4). */
+    /** The list showed these teams: a lost Takım Kur whose id is among them made its team. */
     private fun noteShown(teams: List<TeamInfo>) {
         val pending = pendingCreation ?: return
         if (teams.any { it.id == pending.id }) pendingCreation = pending.copy(shown = true)
@@ -1522,7 +1635,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Reads the teams of the signed-in account: on Home's opening, on the Teams tab's opening, on every resume, after every
-     * team action (plan D2). Without a session nothing goes out. A new read replaces the one on its way.
+     * team action. Without a session nothing goes out. A new read replaces the one on its way.
      */
     fun loadTeams() {
         teamsWanted = true
@@ -1532,7 +1645,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         teamState(token) { it.copy(loading = true) }
         listJob = teamCall(token, { it.teams() }) { outcome ->
             outcome.getOrNull()?.let(::noteShown)
-            // The team screen's read keeps its own outcome: a list that answers clears only the list's problem (P6-C1).
+            // The team screen's read keeps its own outcome: a list that answers clears only the list's problem.
             teamState(token) { ui ->
                 outcome.fold(
                     onSuccess = { answer ->
@@ -1552,12 +1665,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Reads the team [id] for the team screen [screen] (its back stack entry). The screen's read keeps its outcome until
-     * the screen reads again, and only the answer of the screen's latest read reaches it (P6-C1, P6-C2). A team the server
+     * the screen reads again, and only the answer of the screen's latest read reaches it. A team the server
      * no longer shows to this account, or no longer holds, leaves the list, whichever read learned it.
      *
      * The first answer of a screen sets its Son katılanlar count. A captain whose team has members who joined after the
      * captain's mark marks them seen up to the newest join of that same answer, so the app marks only the members the
-     * screen counts (plan D4, P6-C3). A later answer of the same screen, after a rotation or a return from As ve Yedek
+     * screen counts. A later answer of the same screen, after a rotation or a return from As ve Yedek
      * Yerleri, marks nothing: a member who joined meanwhile stays new for the badge and the next visit. A member sends
      * nothing, because the route answers a member 403 CAPTAIN_ONLY.
      */
@@ -1599,7 +1712,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * The server took the action of the screen [screen] on the team [teamId]. The callbacks of the actions put this into the
-     * state instead of navigating themselves, because the activity they came from may be gone by then (AP-2).
+     * state instead of navigating themselves, because the activity they came from may be gone by then.
      */
     fun finishTeamScreen(screen: String, teamId: String) = _state.update { it.copy(serverTeams = it.serverTeams.copy(done = TeamDone(screen, teamId))) }
 
@@ -1645,14 +1758,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Takım Kur: creates the team under an id this phone chose and keeps it until the server answered 201 or 200, so a
-     * repeat after a lost answer creates no second team (design 9.6). While the list has not shown the team of a lost
+     * repeat after a lost answer creates no second team. While the list has not shown the team of a lost
      * answer, every Takım Kur repeats its id: the server then answers with the team the lost request made, if it made one.
      * Once the list has shown it, the same draft still repeats the id and gets that team, and another draft takes a new
-     * id, because the user sets up another team (P6-C4). [onCreated] gets the team's id.
+     * id, because the user sets up another team. [onCreated] gets the team's id.
      */
     fun createTeam(draft: TeamDraft, onCreated: (String) -> Unit) {
         if (session == null) return
-        // The logo picked on the form goes once the team exists (design 10.1: Takım Kur has the logo).
+        // The logo picked on the form goes once the team exists: a logo belongs to a team.
         val logo = _state.value.serverTeams.draftLogo
         val sent = draft.copy(name = draft.name.trim())
         val pending = pendingCreation
@@ -1664,7 +1777,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val id = creation.id
         // Kept before the call leaves: an answer that is ready at once is handled before teamAction returns, and it clears the
-        // id it settled. Kept after the call, the settled id came back and the next Takım Kur repeated it (R2-1).
+        // id it settled. Kept after the call, the settled id came back and the next Takım Kur repeated it.
         pendingCreation = creation
         val started = teamAction(
             null,
@@ -1688,7 +1801,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Sends the substitute count and the members whose seat type changes (captain). A refusal keeps the screen and its
-     * input; a refusal of the substitute type after a starter moved down carries that fact for the hint (S8).
+     * input; a refusal of the substitute type after a starter moved down carries that fact for the hint.
      */
     fun saveSeats(teamId: String, substituteSeats: Int, moves: Map<String, Seat>, onDone: () -> Unit) {
         val held = _state.value.serverTeams.teamOf(teamId)?.members?.associate { it.userId to it.seat }.orEmpty()
@@ -1705,7 +1818,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         teamAction(teamId, { it.teamSettings(teamId, name.trim(), schedule) }, apply = { ui, team -> ui.with(team) }) { onDone() }
     }
 
-    // ----- Slice B4, plan P7: the jersey, the members, Çıkarılanlar, the transfer, leaving, deletion and the logo -----
+    // ----- Slice B4: the jersey, the members, Çıkarılanlar, the transfer, leaving, deletion and the logo -----
 
     /** [change] applied to the team [id] in the list and in the team screen's read. */
     private fun TeamsUi.change(id: String, change: (TeamInfo) -> TeamInfo) = copy(
@@ -1767,7 +1880,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Logo Seç on either form: reads the picked picture with bounds and makes its files off the main thread (design 4.2),
+     * Logo Seç on either form: reads the picked picture with bounds and makes its files off the main thread,
      * then hands them to [ready]. The form says that the app prepares the picture, because no server has the request yet, and
      * the user can leave it meanwhile: the picture then goes with the form (clearDraftLogo). A picture the app can not read,
      * or can not make small enough, says so on the form.
@@ -1798,7 +1911,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         teamAction(teamId, { api -> TeamLogo(api.putLogo(teamId, logo.large, logo.small), logo.image) }, apply = { ui, sent -> ui.withLogo(teamId, sent) }) { onDone() }
     }
 
-    /** Logo Seç on the team's settings (captain, design 4.2): the app prepares the picture's files and sends them at once. */
+    /** Logo Seç on the team's settings (captain): the app prepares the picture's files and sends them at once. */
     fun setLogo(teamId: String, uri: Uri, onDone: () -> Unit = {}) = pickLogo(uri) { sendLogo(teamId, it, onDone) }
 
     /** Logoyu Kaldır (captain): the team shows its initials again. */
@@ -1902,7 +2015,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }) { loadBlocked(teamId) }
     }
 
-    // ----- Accounts (design 3, 10.3, 10.5 and 10.7; docs/API_V1.md section 10) -----
+    // ----- Accounts (docs/API_V1.md section 10) -----
     // The app says that someone is signed in, registered, renamed or logged out only after the
     // server confirmed it. A password never leaves the call it was typed for.
 
@@ -1912,15 +2025,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * Counts the starts and the ends of account calls, so it is odd while one runs. An account read
      * that left while a call was on its way, or before one started, may describe the account as it
      * was before that call: a name the user has just changed, a session whose deletion is in doubt.
-     * Its answer is dropped (review finding F7). The next visit of the profile reads again.
+     * Its answer is dropped. The next visit of the profile reads again.
      */
     private val accountCallMarks = java.util.concurrent.atomic.AtomicInteger()
 
     /**
      * The SHA-256 of each username whose registration went out and got no answer, or an answer that leaves
      * the outcome unknown (a 5xx, or a JSON success the app can not read), with the time of the mark: the server
-     * may have opened that account all the same (third review, A1 and B3). A registration that never left
-     * the phone gets no mark (fourth review, D2). registrations.bin keeps them sealed through a restart; a
+     * may have opened that account all the same. A registration that never left
+     * the phone gets no mark. registrations.bin keeps them sealed through a restart; a
      * phone that can not seal the file keeps them in memory until the app ends. A sign-in of that username,
      * LOGIN_FAILED for the login that looks for its account, or the end of its day ends a mark. Changed under [accountLock].
      */
@@ -1937,7 +2050,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Opens an account. [operatorCode] is the operator's sign-up code (kayıt kodu); a blank one is
      * none. Under open sign-up (the default from server 0.10) the code is optional and gives the larger
-     * quotas; a server started with VOLLEYSTAT_SIGNUP=link needs one until invite links come (slice B5).
+     * quotas; a server started with VOLLEYSTAT_SIGNUP=link needs one, because this call sends no invite.
      */
     fun register(displayName: String, username: String, password: String, operatorCode: String?) {
         val name = normalizeUsername(username)
@@ -1947,18 +2060,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 api.register(name, displayName.trim(), password, code)
             } catch (error: ApiException) {
                 // A 5xx, or a JSON success the app can not read, may come after the server opened the account, as a lost
-                // answer may (third review, B3): the mark makes the next try look for it. A 3xx, a 4xx, a 511 or a 2xx that
-                // is not JSON marks nothing (R1, S1, S3).
+                // answer may: the mark makes the next try look for it. A 3xx, a 4xx, a 511 or a 2xx that
+                // is not JSON marks nothing.
                 if (error.leavesOutcomeUnknown) {
                     markRegistration(name)
                     throw error
                 }
-                // The server's gate needs a link or a code (design 10.1): the form takes the LINK layout and shows its code field.
+                // The server's gate needs a link or a code: the form takes the LINK layout and shows its code field.
                 // A server of slice B1 sends no reason, and its only closed gate is this one (AuthProblem reads it so).
                 if (AuthProblem.of(error) == AuthProblem.SignupClosed(SignupClosedReason.NO_LINK)) noteSignupMode(api.baseUrl, SignupMode.LINK)
                 findLostRegistration(api, name, password, error)
             } catch (error: RequestNotSent) {
-                // Nothing of the request left the phone, so no account can have opened: no mark sends a login later (D2).
+                // Nothing of the request left the phone, so no account can have opened: no mark sends a login later.
                 throw error
             } catch (error: IOException) {
                 // No answer came, and the server may have opened the account all the same.
@@ -1993,7 +2106,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Whether [username] carries a mark that still counts. A mark a day old sends no login: by then the username may
-     * name someone else's account (fourth review, D2). It leaves memory and the file here.
+     * name someone else's account. It leaves memory and the file here.
      */
     private fun registrationUnanswered(username: String): Boolean {
         val at = unansweredRegistrations[sha256Hex(username)] ?: return false
@@ -2022,7 +2135,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Ends the session on the server, then on the phone. Without an answer the session stays,
      * because the server may still hold it, unless [evenWithoutAnswer]: then the phone lets it go
-     * and the server ends it when it runs out. The device token stays (design 3.2).
+     * and the server ends it when it runs out. The device token stays.
      */
     fun logout(evenWithoutAnswer: Boolean = false) {
         val leaving = session ?: return
@@ -2036,7 +2149,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (!gone && !evenWithoutAnswer) throw error
                 false
             }
-            // The server's 204 shows that the account is still there. Without it a deletion in doubt stays in doubt (S1).
+            // The server's 204 shows that the account is still there. Without it a deletion in doubt stays in doubt.
             leave(leaving, ended = false, offer = !answered)
         }
     }
@@ -2061,7 +2174,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * rosters, draft, camera recordings, thumbnails, session and device token. Nothing on the phone
      * goes before the server's 204.
      *
-     * A deletion whose answer was lost may have deleted the account (review finding S1). The session
+     * A deletion whose answer was lost may have deleted the account. The session
      * keeps a mark of it in session.bin, through a restart. When a repeat then meets an ended session,
      * a login with the password the user just typed asks the server whether the account is still
      * there. If it is, the deletion goes out again with the new session. If the login fails, the
@@ -2082,7 +2195,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         try {
             api.deleteAccount(password)
         } catch (error: RequestNotSent) {
-            // Nothing of the request left the phone, so the server can not have deleted the account (fifth check, P1).
+            // Nothing of the request left the phone, so the server can not have deleted the account.
             // The mark is what it was before it.
             markDeletion(sent, unanswered = earlier)
             throw error
@@ -2095,7 +2208,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         // A refusal that comes before the server acts on the account (a 422 for a password of more than
                         // 1024 characters, say) says nothing about this deletion. The mark is what it was before it. Only the
                         // API's own envelope makes a 4xx the server's refusal: a 4xx without it (HTTP_404 from a proxy's HTML
-                        // page, say) is an answer the app can not read, and the mark stays (fifth check, P4).
+                        // page, say) is an answer the app can not read, and the mark stays.
                         error.status in 400..499 && !error.code.startsWith("HTTP_") -> markDeletion(sent, unanswered = earlier)
                         // A 5xx may come after the deletion: the mark stays, as for a missing answer.
                     }
@@ -2193,7 +2306,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Keeps [doubt] first among the accounts in doubt, in memory and in deletions.bin (F1). A phone
+     * Keeps [doubt] first among the accounts in doubt, in memory and in deletions.bin. A phone
      * that can not write the file keeps it in memory until the app ends. Runs under [accountLock].
      */
     private fun keepDoubt(doubt: UnconfirmedDeletion) {
@@ -2253,7 +2366,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * The reason a password screen gave when it went while its change was on its way (third review, B1).
+     * The reason a password screen gave when it went while its change was on its way.
      * The confirmation of that call names it; the end of the call and the next call drop it. Set under [accountLock].
      */
     @Volatile private var notHandedOverAtConfirmation: PasswordNotHandedOver? = null
@@ -2261,7 +2374,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * The password screen could not hand the new password to the password manager, for [reason]. Only a
      * confirmed change counts: a confirmation that already came is named at once, and one still on its way
-     * (the user left the screen, B1) is named when it comes. A refusal or a missing answer names nothing.
+     * (the user left the screen) is named when it comes. A refusal or a missing answer names nothing.
      */
     fun newPasswordNotHandedOver(reason: PasswordNotHandedOver) = synchronized(accountLock) {
         val account = _state.value.account
@@ -2275,8 +2388,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(account = it.account.copy(problem = null, confirmed = null, sessionEnded = false, newPasswordNotHandedOver = null, afterLeave = null)) }
 
     /**
-     * Stops an account call that waits to repeat after SERVER_BUSY, for a screen the user left (design 10.7, R10). A
-     * request already on its way goes on and is not repeated; its outcome stays (fourth review, D1).
+     * Stops an account call that waits to repeat after SERVER_BUSY, for a screen the user left. A
+     * request already on its way goes on and is not repeated; its outcome stays.
      */
     fun cancelAccountCall() {
         accountJob?.cancel()
@@ -2297,13 +2410,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         accountJob = viewModelScope.launch {
             // Set inside the call's own context. A screen the user left cancels this job, and the cancelled withContext
-            // throws on its way back, after the request went out and its answer came: the failure must not go with it (D1).
+            // throws on its way back, after the request went out and its answer came: the failure must not go with it.
             var failure: Exception? = null
             try {
                 withContext(Dispatchers.IO) { failure = callUntilNotBusy(endsSession, call) }
             } finally {
                 // An ended session left the account before this line, and the login screen says so in its own words
-                // (sessionEnded, or the offer of a deletion in doubt). The same reason as a problem would stand there twice (F3).
+                // (sessionEnded, or the offer of a deletion in doubt). The same reason as a problem would stand there twice.
                 val ended = failure
                 val problem = ended?.let(AuthProblem::of)?.takeUnless { it == AuthProblem.SessionEnded }
                 // The user left the screen of this call while its request was on its way (StopAccountCallOnLeave).
@@ -2335,7 +2448,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 error
             }
             if (error !is ApiException || error.code != "SERVER_BUSY" || attempt == BUSY_TRIES - 1) return error
-            // The form says that the server is busy and that the app sends again (T5); the next try waits for an answer again.
+            // The form says that the server is busy and that the app sends again; the next try waits for an answer again.
             retryingAfterBusy(true)
             // The wait can be cancelled: a screen the user left stops it (cancelAccountCall), and accountCall clears the mark.
             waitAfterBusy(1_000L * (error.retryAfterSeconds ?: 1).coerceIn(0, LONGEST_BUSY_WAIT_SECONDS))
@@ -2355,7 +2468,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Takes the server's confirmation of a login or a registration that went to [sentTo]. Runs on the
      * thread of the call. An answer from another address than the one the app talks to now opens no
-     * session: its token would go to that other address with every later call (second review, R2-B).
+     * session: its token would go to that other address with every later call.
      * The session goes back closed to the server that opened it, and nothing of it reaches the disk.
      */
     private fun signIn(result: SignedIn, sentTo: String) {
@@ -2373,7 +2486,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A phone that can not seal the session keeps it in memory: the user is signed in until the app ends.
         val kept = runCatching { sessions.save(next) }.isSuccess
         val content = if (_state.value.settings.legacyHandled) null else runCatching { folders.legacyContent() }.getOrNull()
-        // The question belongs to the first account it is put to (S2). Any other account gets no question and no
+        // The question belongs to the first account it is put to. Any other account gets no question and no
         // titles, and the old data stays unread until that account answers.
         val digest = sha256Hex(next.userId)
         val legacy = content?.takeIf { _state.value.settings.legacyAskedUser.let { asked -> asked == null || asked == digest } }
@@ -2386,7 +2499,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     user = result.user, sessionEnded = false, legacy = legacy?.let(::question), legacyMoving = false,
                     unconfirmedDeletion = inDoubt.firstOrNull(),
-                    // A session the keystore could not seal is not a full disk: Home says that the next start asks for the password (S3).
+                    // A session the keystore could not seal is not a full disk: Home says that the next start asks for the password.
                     sessionNotKept = !kept,
                 )
             }
@@ -2412,7 +2525,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun leave(leaving: Session, ended: Boolean, offer: Boolean = true) = synchronized(accountLock) {
         val current = session?.takeIf { it.token == leaving.token } ?: return@synchronized
         val doubt = if (offer && current.deletionUnanswered) UnconfirmedDeletion(current.userId, current.username) else null
-        // The doubt is written before the session goes: a process that ends in between keeps one of the two (F1).
+        // The doubt is written before the session goes: a process that ends in between keeps one of the two.
         doubt?.let(::keepDoubt)
         runCatching { sessions.clear() }
         // The sign-up mode belongs to the server, which stays the same.
@@ -2430,7 +2543,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         uploadJob?.cancel()
         readJob?.cancel()
         watchJob?.cancel()
-        // The team calls of the account that leaves stop, and its pending Takım Kur id goes (plan D1).
+        refreshJob?.cancel()
+        // The team calls of the account that leaves stop, and its pending Takım Kur id goes.
         cancelTeamCalls()
         synchronized(storeLock) {
             session = next
@@ -2457,11 +2571,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateUser(current: Session, user: AccountUser, change: AccountChange?, readAt: Int? = null) = synchronized(accountLock) {
         if (session?.token != current.token || user.id != current.userId) return@synchronized
         if (readAt != null && (readAt % 2 != 0 || readAt != accountCallMarks.get())) return@synchronized
-        // The server answered for the session, so a deletion that got no answer did not happen (S1).
+        // The server answered for the session, so a deletion that got no answer did not happen.
         val next = current.copy(displayName = user.displayName, passwordTemporary = user.passwordTemporary, deletionUnanswered = false)
         session = next
         val kept = runCatching { sessions.save(next) }.isSuccess
-        // The password screen went while this change was on its way: no screen is left to hand the password over (B1).
+        // The password screen went while this change was on its way: no screen is left to hand the password over.
         val notHandedOver = notHandedOverAtConfirmation.takeIf { change == AccountChange.PASSWORD }
         if (notHandedOver != null) notHandedOverAtConfirmation = null
         // A session that was never kept stays unkept until a save works: its own text says so, not the disk text.

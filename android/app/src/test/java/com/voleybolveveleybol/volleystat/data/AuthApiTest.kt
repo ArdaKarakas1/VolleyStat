@@ -216,7 +216,7 @@ class AuthApiTest {
     }
 
     /**
-     * The seventh checker's R3: a gateway's 401 that names the Bearer scheme but carries no envelope is read by the contract
+     * A gateway's 401 that names the Bearer scheme but carries no envelope is read by the contract
      * only for a request that carried a session (AUTH_REQUIRED) or went to the login (LOGIN_FAILED). A request without a
      * session to any other route gets HTTP_401, an answer the app can not read: the registration form says so, and no
      * username is marked.
@@ -285,20 +285,20 @@ class AuthApiTest {
         assertEquals(AuthProblem.DisplayNameInvalid, problemOf(error(422, "DISPLAY_NAME_INVALID")))
         assertEquals(AuthProblem.PasswordWrong, problemOf(error(403, "PASSWORD_WRONG")))
         assertEquals(AuthProblem.Refused(422, "VALIDATION_ERROR"), problemOf(error(422, "VALIDATION_ERROR")))
-        // A 5xx may come after the server made the change, so it is no refusal that changed nothing (third review, B3).
+        // A 5xx may come after the server made the change, so it is no refusal that changed nothing.
         assertEquals(AuthProblem.ServerFailed(500, withEnvelope = true), problemOf(error(500, "INTERNAL")))
     }
 
     @Test fun aServerErrorWithOrWithoutTheEnvelopeLeavesTheOutcomeUnknown() {
         assertEquals(AuthProblem.ServerFailed(500, withEnvelope = true), problemOf(error(500, "INTERNAL")) { it.deleteAccount("uzun bir şifre 42") })
-        // Without the API's envelope a gateway on the way may have sent it (fourth review, D4).
+        // Without the API's envelope a gateway on the way may have sent it.
         assertEquals(AuthProblem.ServerFailed(502, withEnvelope = false), problemOf(MockResponse().setResponseCode(502).setBody("Bad Gateway")))
         assertEquals(AuthProblem.ServerFailed(500, withEnvelope = false), problemOf(MockResponse().setResponseCode(500)) { it.changePassword("eski bir şifre 1", "yeni bir şifre 2") })
         // SERVER_BUSY comes before the server counts or writes anything: the view model asks again.
         assertEquals(AuthProblem.ServerBusy(1), problemOf(error(503, "SERVER_BUSY", headers = mapOf("Retry-After" to "1"))))
     }
 
-    // ----- the fourth review's D2: a request that never left the phone -----
+    // ----- a request that never left the phone -----
 
     @Test fun aRequestThatCouldNotConnectIsOneThatNeverLeftThePhone() {
         val port = java.net.ServerSocket(0).use { it.localPort }
@@ -309,7 +309,7 @@ class AuthApiTest {
             assertEquals("the form says no more than before", AuthProblem.Unreachable, AuthProblem.of(error!!))
             assertFalse("the server can not have acted on it", outcomeUnknownAfter(error))
         }
-        // The fifth check's P5: an address the phone can not even read (a build without a server address) sends nothing either.
+        // An address the phone can not even read (a build without a server address) sends nothing either.
         listOf("", "not a url").forEach { address ->
             val error = runCatching { ApiClient(address).register("ali", "Ali", "uzun bir şifre 42", null) }.exceptionOrNull()
             assertTrue("'$address': $error", error is RequestNotSent)
@@ -346,7 +346,7 @@ class AuthApiTest {
     }
 
     /**
-     * The sixth checker's Q2: a 4xx without the API's envelope (a proxy's page, say) is an answer the app can not read. A change
+     * A 4xx without the API's envelope (a proxy's page, say) is an answer the app can not read. A change
      * of the user's own account leaves its outcome open after it. A registration marks no username after it, because the mark
      * would send a login to the account that holds that username. A 401 that names the Bearer scheme reads as AUTH_REQUIRED.
      */
@@ -374,7 +374,7 @@ class AuthApiTest {
     }
 
     /**
-     * The seventh checker's R1: the registration has its own rule. It marks the username only after no answer to a request
+     * The registration has its own rule. It marks the username only after no answer to a request
      * that left the phone, a 5xx other than SERVER_BUSY, or a success the app can not read. The API never answers a
      * registration with a redirect, so a 3xx (a captive portal's 302, say) marks nothing: the mark would send a login with
      * the typed password to the account that holds the username. A change of the user's own account still leaves its
@@ -411,7 +411,7 @@ class AuthApiTest {
     }
 
     /**
-     * The eighth checker's S1: the registration marks a username after UNEXPECTED_ANSWER only when that code stands for a
+     * The registration marks a username after UNEXPECTED_ANSWER only when that code stands for a
      * success the app can not read. An envelope that names the code with a 4xx or a 3xx is no success: the API never sends
      * that code, and a 4xx or a 3xx comes before the server opens an account or from something on the way. A change of
      * the user's own account still leaves its outcome open after it.
@@ -430,7 +430,7 @@ class AuthApiTest {
     }
 
     /**
-     * The eighth checker's S3: a captive portal answers in two more ways than a redirect, and the API answers a registration
+     * A captive portal answers in two more ways than a redirect, and the API answers a registration
      * in neither. RFC 6585's 511 Network Authentication Required marks no username, with the API's envelope or without it.
      * A 2xx marks one only when its Content-Type is JSON, as the API's own 201 is: a portal's HTML page, a 2xx without a
      * Content-Type and a 204 mark nothing. A JSON success the app can not read (a 201 without "user", say) and a 502 still
@@ -450,9 +450,9 @@ class AuthApiTest {
             "200 blank html" to page(200).setBody(""),
             "204" to MockResponse().setResponseCode(204),
             "200 text/plain JSON" to json(200, JSONObject().put("ok", true)).setHeader("Content-Type", "text/plain"),
-            // Only application/json is the API's type: a problem+json body comes from something else (ninth checker, B6).
+            // Only application/json is the API's type: a problem+json body comes from something else.
             "200 problem+json" to json(200, JSONObject()).setHeader("Content-Type", "application/problem+json"),
-            // HTTP has no status of 600 or above; the API never sends one, but a filter on the way may (ninth checker).
+            // HTTP has no status of 600 or above; the API never sends one, but a filter on the way may.
             "600 page" to page(600),
             "999 page" to page(999),
             "999 envelope" to error(999, "INTERNAL"),

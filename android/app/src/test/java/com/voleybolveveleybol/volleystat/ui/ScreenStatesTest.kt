@@ -35,10 +35,13 @@ import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RecordingFile
 import com.voleybolveveleybol.volleystat.ReportLoad
 import com.voleybolveveleybol.volleystat.ReviewProblem
+import com.voleybolveveleybol.volleystat.model.RecordingRoom
+import com.voleybolveveleybol.volleystat.model.RoomLimit
 import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Coverage
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchRules
@@ -50,18 +53,25 @@ import com.voleybolveveleybol.volleystat.model.StatValue
 import com.voleybolveveleybol.volleystat.model.TeamStats
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.ui.components.Tone
 import com.voleybolveveleybol.volleystat.ui.screens.ClipPlaceholder
+import com.voleybolveveleybol.volleystat.ui.screens.GuideScreen
 import com.voleybolveveleybol.volleystat.ui.screens.HomeScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchCreateScreen
 import com.voleybolveveleybol.volleystat.ui.screens.MatchesScreen
 import com.voleybolveveleybol.volleystat.ui.screens.PlayersScreen
 import com.voleybolveveleybol.volleystat.FEEDBACK_ADDRESS
 import com.voleybolveveleybol.volleystat.ui.screens.ProfileScreen
+import com.voleybolveveleybol.volleystat.ui.screens.RecordOverlay
+import com.voleybolveveleybol.volleystat.ui.screens.RecordUi
 import com.voleybolveveleybol.volleystat.ui.screens.ReportScreen
 import com.voleybolveveleybol.volleystat.ui.screens.ReviewScreen
 import com.voleybolveveleybol.volleystat.ui.screens.StatusScreen
 import com.voleybolveveleybol.volleystat.ui.screens.VideoCheckScreen
+import com.voleybolveveleybol.volleystat.ui.screens.VideoSourceScreen
 import com.voleybolveveleybol.volleystat.ui.screens.WelcomeScreen
+import com.voleybolveveleybol.volleystat.ui.screens.matchChips
+import com.voleybolveveleybol.volleystat.ui.screens.unfinished
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -98,6 +108,7 @@ import com.voleybolveveleybol.volleystat.data.AccountUser
 import com.voleybolveveleybol.volleystat.data.AttemptScope
 import com.voleybolveveleybol.volleystat.data.AuthProblem
 import com.voleybolveveleybol.volleystat.data.PasswordRule
+import com.voleybolveveleybol.volleystat.data.UploadPhase
 import com.voleybolveveleybol.volleystat.data.SignupClosedReason
 import com.voleybolveveleybol.volleystat.data.SignupMode
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -556,7 +567,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review finding T1. Besides the name and the password digest, the server keeps when and how the
+     * Besides the name and the password digest, the server keeps when and how the
      * account opened, when the password last changed, and a digest per session and per phone that
      * logged in, each with its times (backend db.py). The card names them all and claims no "only".
      * A deletion removes the user row, and its sessions and phones go with it (backend test_auth).
@@ -636,7 +647,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Slice B4 (plan D2): "Takımlarım" counts the teams the server holds. While the list is unread, or its read failed,
+     * Slice B4: "Takımlarım" counts the teams the server holds. While the list is unread, or its read failed,
      * the row names no count: "Henüz takım yok" would be false for an account with teams. The local rosters count no longer.
      */
     @Test fun homeShowsNoTeamCountUntilTheServerAnswered() {
@@ -655,7 +666,7 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.home_teams)).performScrollTo().assertIsDisplayed()
         assertFalse("an unread list is no empty one", shown(text(R.string.home_no_teams)))
         assertFalse("the local rosters are no server teams", shown(context.resources.getQuantityString(R.plurals.count_teams, 1, 1)))
-        assertFalse("the players row is gone (plan U19)", shown("Oyuncular"))
+        assertFalse("the players row is gone", shown("Oyuncular"))
         home = home.copy(serverTeams = com.voleybolveveleybol.volleystat.TeamsUi(loadProblem = com.voleybolveveleybol.volleystat.data.TeamProblem.Unreachable))
         compose.waitForIdle()
         assertFalse("a failed read is no empty list", shown(text(R.string.home_no_teams)))
@@ -690,6 +701,55 @@ class ScreenStatesTest {
         assertTrue(rule.bottom <= box.top)
         compose.onNodeWithText(text(R.string.rule_card_change)).performClick()
         assertEquals(1, opens)
+    }
+
+    /** The app's camera has no setting for the resolution or the frame rate. Those tips are for a video the person films elsewhere. */
+    @Test fun theTipsFollowTheCameraThatFilms() {
+        var camera by mutableStateOf(true)
+        show { VideoSourceScreen(cameraSelected = camera, reading = false, problem = null, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
+        // The tips ask for a large file, so the size of a whole match stands with them.
+        val elsewhere = listOf(R.string.source_tip_2, R.string.source_tip_3, R.string.phone_camera_size)
+        assertTrue(shown(text(R.string.source_app_camera)))
+        elsewhere.forEach { assertEquals(text(it), false, shown(text(it))) }
+        camera = false
+        compose.waitForIdle()
+        assertEquals(false, shown(text(R.string.source_app_camera)))
+        elsewhere.forEach { assertTrue(text(it), shown(text(it))) }
+    }
+
+    /** Each camera has its own way to lose a match, and the guide names it in the same breath as the camera. */
+    @Test fun theGuideNamesWhatCanGoWrongWithEachCamera() {
+        show { GuideScreen {} }
+        listOf(R.string.guide_app_camera_body to R.string.record_keep_open, R.string.guide_phone_camera_body to R.string.phone_camera_size).forEach { (camera, risk) ->
+            compose.onNodeWithText(text(camera) + " " + text(risk)).performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    /** The words about a file that is too large send the person down to 720p, so the check before the upload has no doubt about such a video. */
+    @Test fun aVideoOf720pGetsNoWarning() {
+        assertTrue("720p" in text(R.string.phone_camera_size))
+        var shownVideo by mutableStateOf(video.copy(width = 1280, height = 720))
+        show { VideoCheckScreen(shownVideo, rightsAccepted = false, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}) }
+        assertEquals("720p", false, shown(text(R.string.check_warn_resolution)))
+        shownVideo = video.copy(width = 854, height = 480)
+        compose.waitForIdle()
+        assertTrue("480p", shown(text(R.string.check_warn_resolution)))
+    }
+
+    /** The length of a recording that broke off looks like any other. The check screen says it, and the person can go on all the same. */
+    @Test fun theCheckScreenSaysThatARecordingEndedEarly() {
+        var shownVideo by mutableStateOf(video)
+        var starts = 0
+        show { VideoCheckScreen(shownVideo, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = { starts++ }, onChangeVideo = {}, onBack = {}) }
+        assertEquals("a whole recording", false, shown(text(R.string.check_early_note)))
+        val reasons = mapOf(EarlyEnd.SPACE to R.string.check_early_space, EarlyEnd.SIZE_LIMIT to R.string.check_early_size, EarlyEnd.UNKNOWN to R.string.check_early_unknown)
+        reasons.forEach { (end, reason) ->
+            shownVideo = video.copy(earlyEnd = end)
+            compose.waitForIdle()
+            compose.onNodeWithText(text(reason) + " " + text(R.string.check_early_note)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.action_start_upload)).performClick()
+        }
+        assertEquals("the upload stays possible", 3, starts)
     }
 
     @Test fun theLastScreenBeforeTheUploadShowsNoRuleForAStandardMatch() {
@@ -755,11 +815,11 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.action_create_account)).performClick()
         compose.onNodeWithText(text(R.string.action_login)).performClick()
         assertEquals(1 to 1, created to login)
-        // Kod Gir comes with the invite links (slice B6).
+        // Kod Gir comes with the join screens (slice B6).
         assertFalse(shown("Kod Gir"))
     }
 
-    /** The third review's B5: a release build has no server address, so the start screen says what that means and opens no form. */
+    /** A release build has no server address, so the start screen says what that means and opens no form. */
     @Test fun aStartScreenWithoutAServerSaysSoAndItsButtonsOpenNoForm() {
         var created = 0
         var login = 0
@@ -783,7 +843,7 @@ class ScreenStatesTest {
         compose.onNode(hasClickAction() and hasText(text(R.string.action_login))).assertIsEnabled()
     }
 
-    // Slice B4 (design 10.1, D4 and F3 of the v5.1 checker): the start screen and the register form follow health's sign-up mode.
+    // Slice B4: the start screen and the register form follow health's sign-up mode.
     // A text that holds only under one mode shows only after health named that mode.
 
     @Test fun theStartScreenNamesOpenSignupOnlyAfterTheServerSaidOpen() {
@@ -883,7 +943,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Checker finding P2-C1. The mode can leave LINK under a form that holds a typed code: a debug
+     * The mode can leave LINK under a form that holds a typed code: a debug
      * build switches the server (anotherServer() sets it to null), or a stale health answer says OPEN
      * after a NO_LINK answer set LINK. The field keeps the code in sight, and the form sends only
      * what the user sees.
@@ -957,8 +1017,8 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review finding T5. After SERVER_BUSY the app already has the server's answer and waits out its
-     * Retry-After before it sends again. Every account form says so (design 2.12 `server_busy`) and
+     * After SERVER_BUSY the app already has the server's answer and waits out its
+     * Retry-After before it sends again. Every account form says so (`server_busy`) and
      * keeps its buttons off; the ordinary wait for an answer keeps its own text.
      */
     @Test fun whileTheAppWaitsToSendAgainAfterABusyServerEveryAccountFormSaysSo() {
@@ -1117,7 +1177,7 @@ class ScreenStatesTest {
             )
         }
         compose.onNodeWithText(text(R.string.legacy_body)).assertIsDisplayed()
-        // Review finding T8: two teams have their rosters, "kadroları".
+        // Two teams have their rosters, "kadroları".
         listOf("Hazırlık Maçı", "A Takımı - B Takımı", "2 takım ve kadroları", text(R.string.legacy_recordings, 1), text(R.string.legacy_draft), text(R.string.legacy_keep_note))
             .forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         compose.onNodeWithText(text(R.string.legacy_move)).performClick()
@@ -1132,12 +1192,12 @@ class ScreenStatesTest {
         var failed by mutableStateOf(false)
         var moving by mutableStateOf(false)
         show { LegacyScreen(LegacyQuestion(emptyList(), teams = 1, recordings = 0, draft = false), saveFailed = failed, moving = moving, onAnswer = { answers += it; moving = true }) }
-        // Review finding T8: one team has one roster, "kadrosu".
+        // One team has one roster, "kadrosu".
         compose.onNodeWithText("1 takım ve kadrosu").assertIsDisplayed()
         assertFalse(shown("kadroları"))
         assertFalse(shown(text(R.string.legacy_recordings, 0)))
         assertFalse(shown(text(R.string.legacy_draft)))
-        // The first failure turns saveFailed on; the second one leaves it on. Each gives the buttons back (F4).
+        // The first failure turns saveFailed on; the second one leaves it on. Each gives the buttons back.
         repeat(2) {
             compose.onNodeWithText(text(R.string.legacy_move)).performClick()
             compose.onNodeWithText(text(R.string.legacy_keep)).assertIsNotEnabled()
@@ -1203,7 +1263,7 @@ class ScreenStatesTest {
         field(R.string.field_new_password).assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentType, ContentType.NewPassword))
         confirm.assertIsEnabled().performClick()
         assertEquals(listOf("eski bir şifre 1" to "yeni bir şifre 2"), sent)
-        // The save sheet waits for the server's word: it may refuse the new password (review finding S6).
+        // The save sheet waits for the server's word: it may refuse the new password.
         assertEquals(0, autofill.commits)
         account = account.copy(busy = true)
         compose.onNodeWithText(text(R.string.account_waiting)).assertIsDisplayed()
@@ -1257,7 +1317,7 @@ class ScreenStatesTest {
         show { DeleteAccountScreen(AccountUi(user = ali), holdsUploadedMatches = false, onDelete = {}, onBack = {}) }
         compose.onNodeWithText(text(R.string.delete_account_body)).assertIsDisplayed()
         assertTrue(text(R.string.delete_account_body).contains("Sunucu bu hesaba bağladığı maçları, videolarını ve analizlerini de siler."))
-        // Slice B4 (plan U24): the memberships, a team without another member, and the captaincy that moves on.
+        // Slice B4: the memberships, a team without another member, and the captaincy that moves on.
         assertTrue(text(R.string.delete_account_body).startsWith("Sunucu kullanıcı adını, görünen adını, şifre özetini, oturumlarını ve takım üyeliklerini siler."))
         assertTrue(text(R.string.delete_account_body).contains("Takımında senden başka üye yoksa sunucu takımı da siler."))
         assertTrue(text(R.string.delete_account_body).contains("Başka üyesi olan bir takımın kaptanıysan sunucu kaptanlığı takıma en önce katılan öteki üyeye verir."))
@@ -1267,7 +1327,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review findings ACC-1 and F1: servers before 0.9 bound no match to an account, and the deletion leaves such a
+     * Servers before 0.9 bound no match to an account, and the deletion leaves such a
      * match on the server. The app can not tell which of its matches went to such a server, so the notice is a
      * condition that holds for every match the list holds.
      */
@@ -1279,7 +1339,7 @@ class ScreenStatesTest {
         assertTrue(text(R.string.delete_account_legacy).endsWith("hesabını silmeden önce maçın takım adlarını ve tarihini not al."))
     }
 
-    /** Review finding F1: the card limits what the server shows, keeps and deletes with the account to the matches bound to it. */
+    /** The card limits what the server shows, keeps and deletes with the account to the matches bound to it. */
     @Test fun thePrivacyCardSaysWhatHappensToTheMatchesOfOlderServers() {
         show { ProfileScreen(AppUiState(), "0.9.0", {}, {}, {}, { true }) }
         compose.onNodeWithText(text(R.string.privacy_matches)).performScrollTo().assertIsDisplayed()
@@ -1288,13 +1348,13 @@ class ScreenStatesTest {
         assertTrue(text(R.string.privacy_retention).contains("Sunucu hesabına bağladığı maçların videolarını ve bilgilerini sen maçı ya da hesabını silene kadar saklar."))
         assertTrue(text(R.string.privacy_retention).contains("Sunucu hiçbir hesaba bağlı olmayan maçları Voleybol Ve Veleybol silene ya da bir hesaba bağlayana kadar saklar."))
         assertTrue(text(R.string.privacy_retention).contains("Sen hesabını silince sunucu bu maçları silmez."))
-        // Slice B4 (plan U25): the first sentence names the teams, and the teammates' line says what they see.
+        // Slice B4: the first sentence names the teams, and the teammates' line says what they see.
         assertTrue(text(R.string.privacy_retention).startsWith("Sunucu hesabını, takımlarını ve maçlarını sen silene kadar saklar. "))
         compose.onNodeWithText(text(R.string.privacy_teams)).performScrollTo().assertIsDisplayed()
     }
 
     /**
-     * DOC-1 to DOC-4 and CMP-2 of the B4 review: since B4 the app reads a picture the user picks for a team's logo and
+     * Since B4 the app reads a picture the user picks for a team's logo and
      * sends it with the team's details, the server lists the members by their display names, and every member sees when
      * the others joined. The privacy card and the display name's hint say so, and the local roster's line speaks only of
      * the names typed into a roster on the phone.
@@ -1320,7 +1380,7 @@ class ScreenStatesTest {
         assertTrue(hint, hint.contains("Takım arkadaşların da bu adı görür."))
     }
 
-    /** Review finding F6: the lists show the server's refusal, not the analysis state the phone remembered before it. */
+    /** The lists show the server's refusal, not the analysis state the phone remembered before it. */
     @Test fun aMatchTheServerDoesNotShowSaysSoOnItsCardAndCountsAsNoReport() {
         val reported = match.copy(analysis = AnalysisSummary("j1", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 3), noAccess = true)
         val analyzing = match.copy(localId = "m2", homeTeam = "C Takımı", awayTeam = "D Takımı", noAccess = true,
@@ -1343,7 +1403,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Review finding Q3: the server counts idle time only while it runs, so a phone gets a whole day again after the
+     * The server counts idle time only while it runs, so a phone gets a whole day again after the
      * server was off. Every text that names the day says so, and none promises a deletion the server does not make.
      */
     @Test fun theTextsAboutTheDayCountOnlyTheTimeTheServerIsOn() {
@@ -1373,6 +1433,118 @@ class ScreenStatesTest {
         compose.onNodeWithText(text(R.string.password_temporary)).performScrollTo().assertIsDisplayed()
     }
 
+    // ----- What is not finished stands on Home -----
+
+    /** The file is on the server and has no analysis: the match is not finished, so Home names it under "Devam edenler". */
+    @Test fun aMatchWithoutAnAnalysisStandsUnderTheOngoingOnes() {
+        val report = AnalysisSummary("j", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 0)
+        var matches by mutableStateOf(listOf(match))
+        show { HomeScreen(AppUiState(matches = matches), {}, {}, {}, {}, {}) }
+        compose.onNodeWithText(text(R.string.home_section_now)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.status_no_analysis)).performScrollTo().assertIsDisplayed()
+        matches = listOf(match.copy(analysis = report))
+        assertFalse("a finished match is no ongoing one", shown(text(R.string.home_section_now)))
+    }
+
+    /** Home shows three of them. A file that waits for an analyzer the server does not have needs nobody, and it may stay so for good. */
+    @Test fun whatWaitsForThePersonStandsBeforeAFileWithoutAnAnalysis() {
+        fun analysis(state: String) = AnalysisSummary("j", state, mock = false, reviewOpen = 0, reviewTotal = 0)
+        val waiting = (1..3).map { match.copy(localId = "w$it", name = "Bekleyen $it") }
+        val upload = match.copy(localId = "u", name = "Yarım yükleme", check = null)
+        val review = match.copy(localId = "r", name = "Sorular", analysis = analysis(AnalysisSummary.NEEDS_REVIEW))
+        val done = match.copy(localId = "d", name = "Bitti", analysis = analysis(AnalysisSummary.COMPLETE))
+        val cancelled = match.copy(localId = "c", name = "İptal", analysis = analysis(AnalysisSummary.CANCELLED))
+        assertEquals(listOf("u", "r", "c", "w1", "w2", "w3"), unfinished(waiting + done + upload + review + cancelled).map { it.localId })
+        show { HomeScreen(AppUiState(matches = waiting + done + upload + review), {}, {}, {}, {}, {}) }
+        listOf("Yarım yükleme", "Sorular", "Bekleyen 1").forEach { assertTrue(it, shown(it)) }
+    }
+
+    /** A job that was cancelled did start, so its match says neither that nothing began nor that something broke. */
+    @Test fun theCardSaysWhetherAnAnalysisBeganAndWhetherItBroke() {
+        val states = listOf(null, AnalysisSummary.CANCELLED, AnalysisSummary.FAILED, AnalysisSummary.COMPLETE)
+        val said = mutableMapOf<String?, Pair<String, Tone>>()
+        show {
+            states.forEach { state ->
+                val job = state?.let { AnalysisSummary("j", it, mock = false, reviewOpen = 0, reviewTotal = 0) }
+                said[state] = matchChips(match.copy(analysis = job), upload = null).single()
+            }
+        }
+        val expected = listOf(
+            text(R.string.status_no_analysis) to Tone.NEUTRAL, text(R.string.status_analysis_failed) to Tone.NEUTRAL,
+            text(R.string.status_analysis_failed) to Tone.NEGATIVE, text(R.string.status_report_ready) to Tone.POSITIVE,
+        )
+        assertEquals(states.zip(expected).toMap(), said)
+    }
+
+    // ----- An upload that lost the connection and tries again -----
+
+    @Test fun aLostConnectionIsShownWithTheProgressAndWithoutACauseOrAFailure() {
+        val whole = unfinished.copy(video = video.copy(sizeBytes = 1_000_000_000))
+        val sending = UploadProgress(whole.localId, UploadPhase.SENDING, 400_000_000, 1_000_000_000, running = true)
+        var upload by mutableStateOf(sending.copy(connectionLost = true))
+        var pauses = 0
+        show { StatusScreen(whole, upload, AnalysisUi(), null, { pauses++ }, {}, {}, {}, {}, {}, {}) }
+        compose.onNodeWithText(text(R.string.upload_connection_lost)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.upload_connection_lost_body)).assertIsDisplayed()
+        // After a long wait the display may go dark, and the person then has to open the app again.
+        val lost = upload
+        upload = lost.copy(waitingLong = true)
+        compose.onNodeWithText(text(R.string.upload_connection_lost_body) + " " + text(R.string.upload_connection_lost_long)).assertIsDisplayed()
+        upload = lost
+        // What the server has stays on screen, and nothing says that the upload stopped or that it still sends.
+        assertTrue(shown(text(R.string.percent, 40)))
+        listOf(R.string.phase_sending, R.string.upload_stopped, R.string.upload_error_unreachable, R.string.action_resume).forEach { assertFalse(text(it), shown(text(it))) }
+        compose.onNodeWithText(text(R.string.action_pause)).performClick()
+        assertEquals(1, pauses)
+
+        // Lost while the server read the whole file: the app can not say what the server does now.
+        upload = upload.copy(phase = UploadPhase.VERIFYING)
+        compose.onNodeWithText(text(R.string.upload_connection_lost)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.phase_verifying)))
+
+        upload = sending
+        compose.onNodeWithText(text(R.string.phase_sending)).assertIsDisplayed()
+        assertFalse(shown(text(R.string.upload_connection_lost)))
+    }
+
+    /** Nobody touches a phone that uploads, so a screen reader says the loss by itself. */
+    @Test fun aLostConnectionIsAnnounced() {
+        val sending = UploadProgress(unfinished.localId, UploadPhase.SENDING, 400_000_000, 1_000_000_000, running = true)
+        var upload by mutableStateOf(sending)
+        val announcements = Announcements(compose)
+        show { StatusScreen(unfinished, upload, AnalysisUi(), null, {}, {}, {}, {}, {}, {}, {}) }
+        announcements.reset()
+        upload = sending.copy(doneBytes = 500_000_000)
+        assertEquals("the progress stays silent", emptyList<String>(), announcements.heard())
+        upload = upload.copy(connectionLost = true)
+        assertEquals(listOf(text(R.string.upload_connection_lost)), announcements.heard())
+    }
+
+    // ----- The warnings of the camera screen -----
+
+    @Test fun aWarningOfTheCameraIsAnnouncedOnceAndItsMinutesAreNot() {
+        fun left(minutes: Int) = RecordUi(recording = true, room = RecordingRoom(minutes, RoomLimit.SIZE, short = minutes < 90))
+        var ui by mutableStateOf(left(94))
+        val announcements = Announcements(compose)
+        show { RecordOverlay(ui, {}, {}, {}, {}, {}) {} }
+        announcements.reset()
+        ui = left(90)
+        assertEquals("nothing to warn of", emptyList<String>(), announcements.heard())
+        ui = left(17)
+        assertTrue(shown(text(R.string.record_left_size, 17)))
+        assertEquals("the warning appears", listOf(text(R.string.record_little_left)), announcements.heard())
+        announcements.reset()
+        ui = left(16)
+        ui = ui.copy(paused = true)
+        assertTrue(shown(text(R.string.record_paused_left, 16)))
+        assertEquals("the same warning with another number", emptyList<String>(), announcements.heard())
+        ui = left(0)
+        assertEquals("the end is near", listOf(text(R.string.record_ending_size)), announcements.heard())
+        announcements.reset()
+        ui = RecordUi(room = RecordingRoom(107, RoomLimit.SIZE, short = false), failed = true)
+        assertEquals("the camera stopped", listOf(text(R.string.record_error)), announcements.heard())
+    }
+
     // ----- Slice B3: a match the server does not show to this account, and the server's limits -----
 
     private val gib = 1024L * 1024 * 1024
@@ -1383,7 +1555,7 @@ class ScreenStatesTest {
     private fun refused(refusal: UploadRefusal?, code: String) =
         UploadProgress(unfinished.localId, failure = UploadFailure.SERVER_REFUSED, serverCode = code, refusal = refusal)
 
-    /** Design 10.7: the phone can only forget such a match. Nothing on the screen offers a call the server would refuse. */
+    /** The phone can only forget such a match. Nothing on the screen offers a call the server would refuse. */
     @Test fun aMatchWithoutAccessOffersOnlyRemovalFromThePhone() {
         var screen by mutableStateOf(0)
         var removals = 0
@@ -1459,7 +1631,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Slice B4 (design 10.8): the one-unfinished-upload rule has its own text. The answer's numbers name the space the
+     * Slice B4: the one-unfinished-upload rule has its own text. The answer's numbers name the space the
      * account holds, not what this video needs, so the text names no size; Yeniden Dene sends the video once the other
      * upload ended.
      */
@@ -1473,7 +1645,7 @@ class ScreenStatesTest {
     }
 
     /**
-     * Checker finding P2: the server refuses a new upload at the floor also for the bytes that other unfinished
+     * The server refuses a new upload at the floor also for the bytes that other unfinished
      * uploads still owe, so a video that fits alone can meet the floor. A chunk meets half the floor. The text holds
      * in both states: it names this upload together with the other uploads in progress, if there are any, and says
      * neither that other uploads exist nor that this video alone takes the space.

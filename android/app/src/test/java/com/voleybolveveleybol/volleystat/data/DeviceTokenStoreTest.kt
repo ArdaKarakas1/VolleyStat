@@ -14,7 +14,7 @@ import java.io.File
 import javax.crypto.KeyGenerator
 
 /**
- * device.bin (design 3.2 and 10.3): the device token of every account that logged in on this
+ * device.bin: the device token of every account that logged in on this
  * phone, keyed by the SHA-256 of the username and sealed like session.bin. The token survives a
  * logout, so the next login of that account counts its failures under this phone's own key.
  */
@@ -90,7 +90,7 @@ class DeviceTokenStoreTest {
         }
     }
 
-    // Review finding S4: one failed read of device.bin must not cost the other accounts their tokens.
+    // One failed read of device.bin must not cost the other accounts their tokens.
 
     @Test fun aKeystoreThatCanNotOpenTheFileNowKeepsEveryOtherAccountsToken() {
         listOf<() -> Exception>({ java.security.KeyStoreException("busy") }, { java.security.ProviderException("Keystore operation failed") }).forEach { busy ->
@@ -131,7 +131,7 @@ class DeviceTokenStoreTest {
         assertEquals("device-veli", DeviceTokenStore(file, cipher).tokenFor("veli"))
     }
 
-    // Review finding S4, second round: only a file that is really damaged reads as empty. AndroidKeyStore throws
+    // Only a file that is really damaged reads as empty. AndroidKeyStore throws
     // IllegalBlockSizeException from doFinal for a keystore error that is not a bad tag, and other
     // GeneralSecurityExceptions for errors that pass.
 
@@ -200,7 +200,7 @@ class DeviceTokenStoreTest {
         }
     }
 
-    // Review finding F1: deletions.bin, the accounts whose deletion is in doubt, sealed and kept like device.bin.
+    // deletions.bin, the accounts whose deletion is in doubt, sealed and kept like device.bin.
 
     @Test fun theAccountsInDoubtAreKeptNewestFirstSealedAndOneLeavesWithoutTheOthers() {
         DeletionDoubtStore(file, cipher).apply {
@@ -217,7 +217,7 @@ class DeviceTokenStoreTest {
         assertFalse("nothing left, no file", file.exists())
     }
 
-    // The checker's regression of S3 and F1: the accounts in doubt never hang on the keystore. deletions.ids names
+    // The accounts in doubt never hang on the keystore. deletions.ids names
     // them in plain text (a user id is already the plain name of the account's folder); deletions.bin keeps only
     // their usernames, sealed.
 
@@ -264,7 +264,7 @@ class DeviceTokenStoreTest {
         flaky.failures = 2
         assertEquals("a load that can not open the file gives the accounts without their usernames", listOf("user-veli" to null, "user-ali" to null), store.load())
         // A doubt that ends leaves the list even while the keystore can not open the usernames. The sealed file
-        // still names ali and can not be rewritten now, so it goes (third checker's C1).
+        // still names ali and can not be rewritten now, so it goes.
         flaky.failures = 2
         store.remove("user-ali")
         assertEquals(listOf("user-veli" to null), DeletionDoubtStore(file, cipher).load())
@@ -295,7 +295,7 @@ class DeviceTokenStoreTest {
         assertEquals(listOf("u-1" to "ali"), DeletionDoubtStore(file, cipher).load())
     }
 
-    // The second checker's finding: a damaged deletions.ids must not drop the accounts that deletions.bin still names.
+    // A damaged deletions.ids must not drop the accounts that deletions.bin still names.
 
     @Test fun aDamagedPlainListIsReadFromTheSealedOneAndTheNextDoubtKeepsEveryUsername() {
         listOf("{\"version\":1,\"accou", "{\"version\":1}", "[]", "").forEach { damaged ->
@@ -329,7 +329,7 @@ class DeviceTokenStoreTest {
         assertEquals("once the keystore opens it, every account is there", listOf("user-veli" to "veli", "user-ali" to "ali"), DeletionDoubtStore(file, cipher).load())
     }
 
-    // The third checker's C1: a damaged deletions.ids falls back to deletions.bin, so deletions.bin must never name an
+    // A damaged deletions.ids falls back to deletions.bin, so deletions.bin must never name an
     // account whose doubt already ended. Such an account is alive (it logged in again), and Telefondan Sil would
     // delete its matches and recordings.
 
@@ -392,7 +392,7 @@ class DeviceTokenStoreTest {
         assertFalse(ids.readText().contains("user-ali"))
     }
 
-    // The third review's A1: registrations.bin keeps the usernames whose registration got no answer.
+    // registrations.bin keeps the usernames whose registration got no answer.
 
     private val marks get() = File(folder.root, "registrations.bin")
     private val now = 1_800_000_000_000L
@@ -444,7 +444,7 @@ class DeviceTokenStoreTest {
         assertEquals(setOf(sha256Hex("ali")), UnansweredRegistrationStore(marks, cipher).load(now).keys)
     }
 
-    // The fourth review's D2: each mark keeps the time it was made, inside the sealed file, and lasts a day.
+    // Each mark keeps the time it was made, inside the sealed file, and lasts a day.
 
     @Test fun eachMarkKeepsItsTimeAndOneADayOldLeavesTheFile() {
         UnansweredRegistrationStore(marks, cipher).apply {

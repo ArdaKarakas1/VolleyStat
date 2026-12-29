@@ -4,6 +4,9 @@
 !.env.example
 *.keystore
 *.jks
+# The key behind the invites' codes, and the names it is written under first
+link.key
+link.key.*.new
 # Android
 local.properties
 .gradle/

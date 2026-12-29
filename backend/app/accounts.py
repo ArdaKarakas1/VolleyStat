@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import APIRouter, Depends, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -36,6 +36,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import deletion
 from .db import connector, empty_write_ahead_log, migrate, new_id
 from .errors import fail, fail_with_headers
+
+if TYPE_CHECKING:
+    # Both modules import this one.
+    from .joinlive import JoinQueue
+    from .links import LinkKey
 
 log = logging.getLogger(__name__)
 
@@ -268,7 +273,7 @@ class Limiter:
     WINDOW: 50 failures within an hour lock the key for 15 min.
     Reservations (reserve, release) count actions rather than failures, such as the teams an account
     creates in a day: a key holds at most `limit` places within its window, and an action that ended
-    without its result gives its place back (design 3.6; B6a's open sign-up key uses the same rule).
+    without its result gives its place back, so a request that failed costs the account nothing.
     The limiter holds at most `max_keys` keys. It never forgets a locked key to make room, and it
     forgets the key with the fewest recent failures first, so a flood of new keys can not wash out
     the count of a key under attack. A reservation key counts its places of the window as recent
@@ -427,9 +432,15 @@ def source_of(request: Request) -> str:
     return str(address)
 
 
+# The scopes that count requests. The others count wrong passwords and codes.
+REQUEST_SCOPES = ("RATE", "INVITES")
+
+
 def too_many(wait: tuple[int, str]) -> None:
     seconds, scope = wait
-    fail_with_headers("TOO_MANY_ATTEMPTS", "Too many failed attempts; wait before trying again", 429,
+    message = ("Too many requests" if scope in REQUEST_SCOPES
+               else "Too many failed attempts; wait before trying again")
+    fail_with_headers("TOO_MANY_ATTEMPTS", message, 429,
                       {"Retry-After": str(seconds)}, retryAfterSeconds=seconds, scope=scope)
 
 
@@ -446,8 +457,8 @@ def normalize_operator_code(text: str) -> str | None:
 def issue_operator_code(db_path: Path, kind: str) -> str:
     """Store a new one-time code of `kind` and return it as four groups of four (XXXX-XXXX-XXXX-XXXX).
 
-    Only SIGNUP codes exist since v5 of the accounts design. Another kind raises before the database
-    is created or written.
+    Only SIGNUP codes exist: a code opens an account, and every account creates teams without one.
+    Another kind raises before the database is created or written.
     """
     if kind != "SIGNUP":
         raise ValueError(f"Only SIGNUP operator codes exist, not {kind!r}")
@@ -509,6 +520,13 @@ class RegisterInput(BaseModel):
     link: LinkReference | None = None
     operatorCode: str | None = Field(default=None, max_length=64)
 
+    @model_validator(mode="after")
+    def one_way_in(self):
+        # Each of them says how the account opens and which quota it gets.
+        if self.link is not None and self.operatorCode is not None:
+            raise ValueError("A registration names a link or an operator code, not both")
+        return self
+
 
 class LoginInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -542,6 +560,17 @@ class PasswordInput(BaseModel):
 def user_payload(user) -> dict[str, Any]:
     return {"id": user["id"], "username": user["username"], "displayName": user["display_name"],
             "createdAt": user["created_at"], "passwordTemporary": user["password_temporary_until"] is not None}
+
+
+def organised_pools(db, user_id: str) -> list[str]:
+    """The seat pools of the open matches that the account organises.
+
+    Whoever joins such a match sees the display name of its organiser, who may have no seat of it. The answers about a
+    pool come from memory (joinlive.py), so a change of the name has to end in JoinQueue.finish for each of these.
+    """
+    return [row["id"] for row in db.execute(
+        "SELECT p.id FROM open_matches o JOIN seat_pools p ON p.match_id = o.match_id WHERE o.organiser_user_id=?",
+        (user_id,))]
 
 
 def bearer_token(request: Request) -> str | None:
@@ -586,14 +615,17 @@ def signed_in(connect, hashed: str, moment: datetime):
 
     A route that writes reads the session once more inside its own write transaction
     (still_signed_in), so a session that ended while the route waited (for a hash, say) can not
-    write anything.
+    write anything. A token that no session has is refused by the read alone: anybody can send as many
+    of them as they like, and every write of the server waits in one line, the joins too.
     """
     with connect() as db:
         row = live_session(db, hashed, moment)
+        ended = row is None and db.execute("SELECT 1 FROM sessions WHERE token_hash=?", (hashed,)).fetchone() is not None
     if row is None:
-        with connect(write=True) as db:
-            db.execute("DELETE FROM sessions WHERE token_hash=? AND (expires_at <= ? OR last_used_at <= ?)",
-                       (hashed, iso(moment), iso(moment - SESSION_IDLE)))
+        if ended:
+            with connect(write=True) as db:
+                db.execute("DELETE FROM sessions WHERE token_hash=? AND (expires_at <= ? OR last_used_at <= ?)",
+                           (hashed, iso(moment), iso(moment - SESSION_IDLE)))
         not_signed_in()
     if moment - parse_time(row["last_used_at"]) >= SESSION_TOUCH:
         with connect(write=True) as db:
@@ -609,6 +641,31 @@ def still_signed_in(db, hashed: str, moment: datetime):
     return row
 
 
+def session_in(db, hashed: str, moment: datetime):
+    """The session's user read inside the caller's write transaction, or 401, with the hourly last_used_at.
+
+    For the routes that write in the order of their arrival. They hold their place in the line of writers, so they
+    read the session once, in the transaction that place belongs to. signed_in opens transactions of its own.
+    """
+    row = still_signed_in(db, hashed, moment)
+    if moment - parse_time(row["last_used_at"]) >= SESSION_TOUCH:
+        db.execute("UPDATE sessions SET last_used_at=? WHERE token_hash=?", (iso(moment), hashed))
+    return row
+
+
+async def session_key(request: Request,
+                      _credentials: HTTPAuthorizationCredentials | None = Security(SESSION_SCHEME)) -> str:
+    """The token hash of the request, or 401 for a missing or malformed header. It reads no database.
+
+    The dependency of the routes that read the session with session_in. It runs on the event loop: a hop to a
+    thread here would let requests change places before they take their place in the line.
+    """
+    token = bearer_token(request)
+    if token is None:
+        not_signed_in()
+    return digest(token)
+
+
 @dataclass(frozen=True, eq=False)
 class Caller:
     """The account behind a request, as current_user read it."""
@@ -619,7 +676,8 @@ class Caller:
 
 
 def current_user_dependency(connect) -> Callable[..., Caller]:
-    """The dependency every route but health, register and login declares.
+    """The dependency of the routes that need a session. The routes of joining that write in the order of
+    their arrival, and the polls, start from session_key instead.
 
     FastAPI runs it before it validates the path, the query, the headers and the fields of the body,
     and before a route streams its body, so a request without a valid session gets 401 before
@@ -639,7 +697,9 @@ def current_user_dependency(connect) -> Callable[..., Caller]:
 
 def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: HashPool,
            current_user: Callable[..., Caller], files: deletion.MediaFiles, release: Callable[[str], None],
-           uptime: Callable[[Any], float]) -> APIRouter:
+           uptime: Callable[[Any], float], queue: JoinQueue, link_key: LinkKey) -> APIRouter:
+    # Imported here: both modules import this one.
+    from . import joins, links
     routes = APIRouter()
 
     def open_session(db, user_id: str, moment: datetime) -> dict[str, str]:
@@ -669,6 +729,15 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
             return None
         return hashed
 
+    def refuse_unless_it_opens_accounts(db, link, at: float) -> None:
+        """410 for a link that ended, and 403 once it opened as many accounts as it may, or all the links of the
+        account that made it did."""
+        links.refuse_unless_live(db, link, at)
+        scope, until = links.signup_limit(db, link, at)
+        if scope is not None:
+            fail("SIGNUP_LINK_LIMIT", "This link opens no more accounts", 403, scope=scope,
+                 **({} if until is None else {"untilAt": links.iso_time(until)}))
+
     async def check_own_password(user, password: str, moment: datetime) -> None:
         """403 PASSWORD_WRONG on a wrong password, counted under the account's own key.
 
@@ -688,12 +757,18 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
     async def register(payload: RegisterInput, request: Request):
         """Open an account. The gate comes first, so nothing about the username leaks while it is closed."""
         moment = now()
-        # The gate: an invite link (later slices), an operator code, or nothing while sign-up is open (the
-        # default; the operator closes it with VOLLEYSTAT_SIGNUP=link). A wrong code never opens an OPEN account.
-        code_hash = None
+        # The gate: a link that people join by, an operator code, or nothing while sign-up is open (the default; the
+        # operator closes it with VOLLEYSTAT_SIGNUP=link). A wrong link or code never opens an OPEN account.
+        code_hash, signup_via = None, "OPEN"
         if payload.link is not None:
-            fail("LINK_NOT_FOUND", "No live link has this token or code", 404)
-        if payload.operatorCode is not None:
+            def kind_of_link() -> str:
+                with connect() as db:
+                    link = joins.find_link(db, link_key, limiter, payload.link, None)
+                    refuse_unless_it_opens_accounts(db, link, moment.timestamp())
+                    return link["kind"]
+
+            signup_via = "INVITE" if await run_in_threadpool(kind_of_link) == links.TEAM_INVITE else "OPEN_MATCH"
+        elif payload.operatorCode is not None:
             plain = normalize_operator_code(payload.operatorCode)
             code_hash = digest(plain) if plain is not None else None
 
@@ -705,6 +780,7 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
 
             if not await run_in_threadpool(code_is_live):
                 fail("SIGNUP_CODE_INVALID", "The operator code is not valid", 403)
+            signup_via = "SIGNUP_CODE"
         elif signup_mode != "OPEN":
             fail("SIGNUP_CLOSED", "Registration needs an invite link or an operator code", 403, reason="NO_LINK")
         # The fields, in the order the app shows them.
@@ -733,13 +809,22 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                     # Another registration used the code in the meantime. (Its expiry was checked at this
                     # request's moment above, so a check here would add nothing.)
                     fail("SIGNUP_CODE_INVALID", "The operator code is not valid", 403)
+                link, stored_at = None, now().timestamp()
+                if payload.link is not None:
+                    # Once more: while the hash ran, the link can have ended, and others can have taken the last place.
+                    # The code passed the gate, so it is no guess and takes no place among them.
+                    link = links.look_up(db, link_key, payload.link.token, payload.link.code)
+                    if link is None:
+                        fail("LINK_NOT_FOUND", "No live link has this token or code", 404)
+                    refuse_unless_it_opens_accounts(db, link, stored_at)
                 if db.execute("SELECT 1 FROM users WHERE username=?", (payload.username,)).fetchone():
                     fail("USERNAME_TAKEN", "The username is taken", 409)
                 user_id = new_id()
                 db.execute("INSERT INTO users(id, username, display_name, password_hash, created_at, password_changed_at,"
                            " signup_via) VALUES(?,?,?,?,?,?,?)",
-                           (user_id, payload.username, display_name, stored, iso(moment), iso(moment),
-                            "SIGNUP_CODE" if code_hash is not None else "OPEN"))
+                           (user_id, payload.username, display_name, stored, iso(moment), iso(moment), signup_via))
+                if link is not None:
+                    links.count_signup(db, link, user_id, stored_at)
                 session = open_session(db, user_id, moment)
                 device = remember_device(db, user_id, None, moment)
                 user = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
@@ -798,6 +883,7 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
         with connect(write=True) as db:
             still_signed_in(db, caller.token_hash, moment)
             db.execute("DELETE FROM sessions WHERE token_hash=?", (caller.token_hash,))
+            db.after_commit.append(lambda: queue.sessions.evict(caller.token_hash))
         return Response(status_code=204)
 
     @routes.get("/v1/me")
@@ -816,7 +902,11 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
             fail("DISPLAY_NAME_INVALID", "The display name does not meet the rule", 422)
         with connect(write=True) as db:
             user = still_signed_in(db, caller.token_hash, moment)
-            db.execute("UPDATE users SET display_name=? WHERE id=?", (display_name, user["id"]))
+            if display_name != user["display_name"]:
+                db.execute("UPDATE users SET display_name=? WHERE id=?", (display_name, user["id"]))
+                present = queue.moment()
+                for pool_id in organised_pools(db, user["id"]):
+                    queue.finish(db, pool_id, present)
             return {"user": user_payload(db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())}
 
     @routes.put("/v1/me/password")
@@ -840,6 +930,7 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                               (stored, iso(moment), user["id"], user["password_hash"])).rowcount != 1:
                     fail("PASSWORD_WRONG", "The password is wrong", 403)
                 db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user["id"], own))
+                db.after_commit.append(lambda: queue.sessions.evict_user(user["id"], keep=own))
                 db.execute("DELETE FROM login_devices WHERE user_id=?", (user["id"],))
                 return {"user": user_payload(db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone())}
 
@@ -848,11 +939,12 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
     @routes.post("/v1/me/delete", status_code=204)
     async def delete_account(payload: PasswordInput, caller: Caller = Depends(current_user)):
         """Delete the account with its personal matches: their uploads, videos, analyses and bytes,
-        then the user row, its sessions, its phones, its memberships and its blocks. Nothing of it stays in
-        the file.
+        then the user row, its sessions, its phones, its memberships, its blocks and its attempts to join. Nothing
+        of it stays in the file.
 
         Every team the account captains passes to its earliest-joined other member, or goes when nobody else
-        is in it. Matches that belong to no account (LEGACY) stay; the operator deletes them.
+        is in it. Every seat that the account had or decided on goes to the next person who waits for it. Matches that
+        belong to no account (LEGACY) stay; the operator deletes them.
         """
         moment = now()
         user = caller.user
@@ -873,12 +965,27 @@ def router(connect, db_path: Path, signup_mode: str, limiter: Limiter, pool: Has
                 # matches: the same refusal as DELETE /v1/matches/{id}, before any row or file goes.
                 if any(deletion.finalizing(db, match_id, at) for match_id in owned):
                     fail("UPLOAD_FINALIZING", "An upload of this account is being verified", 409)
-                # A captaincy passes on past the captain limit, so no team stays without a captain (design 3.7).
-                deletion.hand_over_or_delete_teams(db, user["id"], iso(now()))
+                # The pools that show this account: it has a seat there, it tried to get one, or it organises the match.
+                # Read while its rows still say so.
+                shown_in = {row["pool_id"] for row in db.execute(
+                    "SELECT pool_id FROM pool_holders WHERE user_id=:user"
+                    " UNION SELECT pool_id FROM join_attempts WHERE user_id=:user", {"user": user["id"]})}
+                shown_in.update(organised_pools(db, user["id"]))
+                # A captaincy passes on past the captain limit, so no team stays without a captain.
+                deleted = deletion.hand_over_or_delete_teams(db, user["id"], iso(now()))
                 removed = [deletion.delete_match_rows(db, files, match_id) for match_id in owned]
-                # No row names the deleted account afterwards (design 3.7, step 5).
+                # No row names the deleted account afterwards.
                 db.execute("UPDATE uploads SET started_by=NULL WHERE started_by=?", (user["id"],))
                 db.execute("DELETE FROM users WHERE id=?", (user["id"],))
+                # After the commit the memory follows in this order. A poll of this account that wakes for the new
+                # state of its pool looks for its session before it answers, and must not find one.
+                db.after_commit.append(lambda: queue.sessions.evict_user(user["id"]))
+                for pool_id in deleted:
+                    queue.gone(db, pool_id)
+                # A seat that the account leaves goes to the next person who waits, and no pool shows its attempts.
+                present = queue.moment()
+                for pool_id in shown_in.difference(deleted):
+                    queue.finish(db, pool_id, present)
                 # The bytes go before the commit: a deletion must never leave a file behind.
                 for each in removed:
                     each.unlink()

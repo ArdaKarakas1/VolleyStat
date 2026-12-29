@@ -6,13 +6,13 @@ Hedef: Kullanıcı maçı telefonla kaydeder ya da galeriden seçer. Sunucu vide
 
 Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi ayrı bir depodadır (`voleybolveveleybol`) ve bu projeyle kod paylaşmaz.
 
-## Bugünkü durum (uygulama 0.10.0, sunucu 0.10.0)
+## Bugünkü durum (uygulama 0.10.1, sunucu 0.11.0)
 
 | Parça | Durum |
 | --- | --- |
 | Android uygulaması (UI Tasarım V1, on ekran) | Var. Ekran çizimleri, gezinme ve sunucuyla uçtan uca akış testli. Kimse uygulamayı gerçek telefonda denemedi. |
 | Kamera kaydı (CameraX) ve klip oynatma (Media3) | Var. CI emülatöründe testli. Gerçek telefonda deneme yok. |
-| Video yükleme (parçalı, kaldığı yerden devam, SHA-256) | Çalışıyor, testli. Yükleme uygulama açıkken sürer. |
+| Video yükleme (parçalı, kaldığı yerden devam, SHA-256) | Çalışıyor, testli. Yükleme uygulama açıkken sürer. Bağlantı koparsa uygulama kendisi yeniden dener. Yükleme bitince analiz kendiliğinden başlar (ADR-0121). |
 | Video dosya doğrulaması (ffprobe) | Çalışıyor, sentetik kliplerle testli. Sunucu sahneyi ölçmez. |
 | Analiz işi, doğrulama kartları, rapor (API 0.7) | Çalışıyor, testli. Rapor yalnız kullanıcı kararlarından oluşur. |
 | Ralli düzeltme ve liste onayı | Var, testli. Kullanıcı kaçan ralliyi ekler, ralliyi böler, iki parçayı birleştirir ve sınırı taşır. Rapor kullanıcı listeyi onaylayana kadar alt sınır verir. Kimse düzeltmeyi gerçek maçta denemedi. |
@@ -20,7 +20,7 @@ Bu depo yalnızca Android uygulamasını ve onun arka ucunu içerir. Web sitesi 
 | Ralli baseline'ı (`ml/`, hareket enerjisi) | Var. İki eski televizyon videosunda 141 rallinin 6'sını buldu. Sabit kameralı bir maçta hiçbir ralli önermedi. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. |
 | Sabit kamera bulucusu (`ml/`) | Deney. Sürüm 0.1 tek bir maçın geliştiricinin ayarda kullanmadığı iki setindeki 87 rallinin görüntü ve sesle 76'sını, yalnız görüntüyle 60'ını buldu. Uygulamanın kamerası bugün ses kaydetmez. Kimse paketteki 0.3 sürümünü temiz bir testte ölçmedi, bu yüzden o sürümün temiz sayısı yok. Etiketleri yapay zekâ yazdı ve hiçbir insan doğrulamadı. **Kimse bulucuyu ikinci bir salonda ölçmedi ve sunucu onu kullanmaz.** |
 | Eğitilmiş yapay zekâ modeli | **Yok.** Uygulama bugün kendiliğinden istatistik çıkarmaz. Kullanıcı her rallinin kazananını kendisi seçer. |
-| Hesaplar ve takımlar (uygulama 0.10, sunucu 0.10) | Var, testli: kayıt, giriş, çıkış, görünen ad, şifre değişikliği ve hesap silme. Uygulama giriş yapmamış kişiye yalnız karşılama, başlangıç, giriş ve kayıt ekranlarını gösterir. Telefon her hesabın maçlarını, kadrolarını ve kayıtlarını ayrı klasörde tutar ve oturumu telefonun anahtar deposundaki bir anahtarla şifreler. Sunucu kayıt kodu olmadan da hesap açar. Operatör kodsuz kaydı `VOLLEYSTAT_SIGNUP=link` ayarıyla kapatabilir. Sunucu sağlık, kayıt ve giriş dışındaki her uçta oturum ister ve her maçı yalnız sahibi olan hesaba gösterir. Sunucu kayıt koduyla açılan bir hesabın kişisel videolarına 8 GiB, kodsuz açılan bir hesabınkine 4 GiB ve bütün hesaplarınkine 40 GiB ayırır. Sunucu açık kaldığı bir gün boyunca parça almayan yüklemeyi siler. Uygulama bu retleri sunucunun gönderdiği sayılarla yazar. Sunucu bir maçı hesaba göstermezse uygulama maçı silinmiş saymaz ve kişi maçı yalnız telefondan kaldırabilir. Hesabı olan herkes takım kurar ve takımın kaptanı olur. Bir takımda her zaman 6 as yeri ve 0 ile 6 arasında yedek yeri olur. Kaptan takımın adını, maç gününü, logosunu, yedek yeri sayısını ve üyelerin yerini değiştirir, kaptanlığı devreder ve takımı siler. Ekip takıma katılmayı ve davet bağlantısını sonraki dilimlerle ekler. Kimse giriş ve takım ekranlarını gerçek telefonda denemedi. |
+| Hesaplar ve takımlar (uygulama 0.10, sunucu 0.11) | Var, testli: kayıt, giriş, çıkış, görünen ad, şifre değişikliği ve hesap silme. Uygulama giriş yapmamış kişiye yalnız karşılama, başlangıç, giriş ve kayıt ekranlarını gösterir. Telefon her hesabın maçlarını, kadrolarını ve kayıtlarını ayrı klasörde tutar ve oturumu telefonun anahtar deposundaki bir anahtarla şifreler. Sunucu kayıt kodu olmadan da hesap açar. Operatör kodsuz kaydı `VOLLEYSTAT_SIGNUP=link` ayarıyla kapatabilir. Sunucu sağlık, kayıt, giriş ve bağlantıyı okuma dışındaki her uçta oturum ister ve her maçı yalnız sahibi olan hesaba gösterir. Sunucu kayıt koduyla açılan bir hesabın kişisel videolarına 8 GiB, kodsuz açılan bir hesabınkine 4 GiB ve bütün hesaplarınkine 40 GiB ayırır. Sunucu açık kaldığı bir gün boyunca parça almayan yüklemeyi siler. Uygulama bu retleri sunucunun gönderdiği sayılarla yazar. Sunucu bir maçı hesaba göstermezse uygulama maçı silinmiş saymaz ve kişi maçı yalnız telefondan kaldırabilir. Hesabı olan herkes takım kurar ve takımın kaptanı olur. Bir takımda her zaman 6 as yeri ve 0 ile 6 arasında yedek yeri olur. Kaptan takımın adını, maç gününü, logosunu, yedek yeri sayısını ve üyelerin yerini değiştirir, kaptanlığı devreder ve takımı siler. Sunucu takıma davetle katılmayı ve davetle kaydı kabul eder. Uygulama daveti henüz göstermez ve katılma ekranı taşımaz. Ekip bu ekranları sonraki dilimle ekler. Kimse giriş ve takım ekranlarını gerçek telefonda denemedi. |
 | HTTPS, bulut | Yok. Sunucu yalnızca geliştirme bilgisayarında çalışır. |
 
 Özellik bazında tam döküm: [docs/GAP_ANALYSIS.md](docs/GAP_ANALYSIS.md). Yapay zekâ planı: [docs/AI_PLAN.md](docs/AI_PLAN.md). Mimari kararlar: [docs/ADR.md](docs/ADR.md).
@@ -37,11 +37,16 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m app      # 127.0.0.1:8000, yalnız bu bilgisayardan erişilir
 pytest -q          # başka bir terminalde
+pytest -q -m slow  # gerçek sunucuyla birkaç dakika süren katılma testleri
 ```
 
 Sunucuda TLS yoktur. İnternete açmayın. Sunucu kayıt kodu olmadan da hesap açar ve kodsuz hesabın kişisel videolarına 4 GiB ayırır. `python -m app.admin signup-code` komutunun çıkardığı kayıt koduyla açılan hesap 8 GiB alır. Kodsuz kaydı kapatmak için sunucuyu `VOLLEYSTAT_SIGNUP=link python -m app` komutuyla başlatın. Yalnızca sentetik ya da kullanım izni açık test videoları yükleyin.
 
 Bir depolama klasörünü aynı anda tek bir sunucu kullanır. Aynı klasörde ikinci bir `python -m app` başlatırsanız ikinci sunucu bir hata yazar ve çıkar. Operatör komutları (`python -m app.admin`) sunucu çalışırken de çalışır.
+
+Sunucu davet kodlarının özetini bir anahtarla hesaplar. Anahtar depolama klasörünün dışında, `link.key` dosyasında durur. Sunucu bu dosyayı ilk açılışta macOS'ta `~/Library/Application Support/VolleyStat/`, Linux'ta `~/.config/volleystat/` klasöründe oluşturur. Linux'ta `XDG_CONFIG_HOME` değişkeni tam bir yol taşıyorsa sunucu o klasörün altındaki `volleystat/` klasörünü kullanır. `VOLLEYSTAT_LINK_KEY_FILE` değişkeniyle başka bir dosya seçebilirsiniz. Değişkene dosyanın tam yolunu yazın. Sunucu göreli bir yolla ya da depolama klasörünün içindeki bir dosyayla başlamaz. Depolama klasörünü başka bir bilgisayara taşırsanız bu dosyayı da taşıyın. Sunucu dosyayı bulamazsa yeni bir anahtar oluşturur. O andan sonra açık davetlerin 8 karakterlik kodları çalışmaz, uzun anahtarları (`token`) çalışmaya devam eder. Açık davet varsa sunucu günlüğe bir uyarı yazar. Kaptan daveti yenileyince yeni kod çalışır.
+
+`python -m app.admin storage --top` komutu en çok video tutan on hesabı ve sınırlarını listeler. `--top 25` gibi bir sayıyla listeyi uzatabilirsiniz.
 
 Sunucu yeni bir yüklemenin boyutunu ve bitmemiş yüklemelerin henüz gelmeyen baytlarını diskteki boş yerden düşer. Kalan yer 20 GiB'ın altına inecekse sunucu yüklemeyi `507 STORAGE_FULL` ile reddeder. Bir parça boş yeri bu sınırın yarısının altına indirecekse sunucu o parçayı yazmaz. Diskiniz küçükse sınırı GiB olarak değiştirin: `VOLLEYSTAT_DISK_FLOOR_GIB=5 python -m app`.
 
@@ -65,7 +70,7 @@ ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 5 -c:v libx264 -pix_fmt yuv
 
 1. `android/` klasörünü Android Studio ile açın (JDK 17, Android SDK 36).
 2. Arka ucu `python -m app --analyzer demo` komutuyla başlatın. Emülatör bu sunucuya `10.0.2.2:8000` adresinden ulaşır. USB ile bağlı telefon için önce `adb reverse tcp:8000 tcp:8000` komutunu çalıştırın ve giriş ya da kayıt ekranının altındaki "USB ile bağlı telefon" seçeneğini seçin.
-3. Uygulama 0.10 açılışta bir hesap ister ve sunucunun 0.10 sürümüyle çalışır, çünkü takım uçları bu sürümle geldi ve uygulamanın hesap silme ve gizlilik metinleri yalnız bu sunucu için doğrudur. Sunucu kayıt kodu olmadan da hesap açar. Kayıt koduyla açılan hesap kişisel videoları için 4 GiB yerine 8 GiB alır. Bu hesap için `python -m app.admin signup-code` komutuyla bir kayıt kodu çıkarın, kayıt ekranında Kayıt Kodum Var düğmesine dokunun ve kodu "Kayıt kodu" alanına yazın.
+3. Uygulama 0.10 açılışta bir hesap ister ve sunucunun 0.10 ve 0.11 sürümleriyle çalışır. Takım uçları 0.10 sürümüyle geldi ve uygulamanın hesap silme ve gizlilik metinleri daha eski bir sunucu için doğru değildir. Sunucu kayıt kodu olmadan da hesap açar. Kayıt koduyla açılan hesap kişisel videoları için 4 GiB yerine 8 GiB alır. Bu hesap için `python -m app.admin signup-code` komutuyla bir kayıt kodu çıkarın, kayıt ekranında Kayıt Kodum Var düğmesine dokunun ve kodu "Kayıt kodu" alanına yazın.
 4. `app` modülünün **debug** sürümünü çalıştırın. Release sürümünde sunucu adresi bilerek boştur. Bu yüzden kişi release sürümünde hesap açamaz, giriş yapamaz ve başlangıç ekranını geçemez. Ekip sunucuyu internete açan dilimde release sürümüne bir sunucu adresi verene kadar bu sınır sürer. Uygulama 0.7'nin release sürümü maçları, kadroları ve kamera kayıtlarını telefonda hesapsız tutuyordu. Bu veri telefonda kalır, ama kişi 0.8'den beri release sürümünde veriye uygulamadan ulaşamaz.
 
 Demo analizörle gördüğünüz ralli aralıkları uydurmadır. Uygulama bu veriyi her ekranda DEMO etiketiyle gösterir.
@@ -117,7 +122,7 @@ VolleyStat kapalı bir ticari ürünün kaynağıdır. `LICENSE` dosyası bütü
 
 - [docs/GAP_ANALYSIS.md](docs/GAP_ANALYSIS.md): Gereksinim ve kod farkı, sıradaki işler
 - [docs/AI_PLAN.md](docs/AI_PLAN.md): Maçı analiz edecek yapay zekâ için plan
-- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama ve takım sözleşmesi (API 0.10)
+- [docs/API_V1.md](docs/API_V1.md): Analiz, doğrulama, ralli düzeltme, maç kuralı, rapor, hesap, erişim, depolama, takım ve katılma sözleşmesi (API 0.11)
 - [docs/API.md](docs/API.md): Yükleme ve dosya doğrulama uçları
 - [docs/UI_V1_PLAN.md](docs/UI_V1_PLAN.md): UI Tasarım V1 uygulama planı
 - [docs/design.md](docs/design.md): Tasarım sistemi

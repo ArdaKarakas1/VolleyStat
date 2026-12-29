@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.test.core.app.ActivityScenario
 import com.voleybolveveleybol.volleystat.BlockedRead
 import com.voleybolveveleybol.volleystat.TeamLogo
+import com.voleybolveveleybol.volleystat.SourceProblem
 import com.voleybolveveleybol.volleystat.model.BlockedMember
 import com.voleybolveveleybol.volleystat.ui.screens.TeamBlockedScreen
 import com.voleybolveveleybol.volleystat.ui.screens.TeamJerseyScreen
@@ -59,6 +60,7 @@ import com.voleybolveveleybol.volleystat.model.AnalysisJob
 import com.voleybolveveleybol.volleystat.model.AnalysisSummary
 import com.voleybolveveleybol.volleystat.model.Coverage
 import com.voleybolveveleybol.volleystat.model.Draft
+import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.LocalVideo
@@ -67,8 +69,10 @@ import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.Player
 import com.voleybolveveleybol.volleystat.model.PlayerLine
+import com.voleybolveveleybol.volleystat.model.RecordingRoom
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.ReviewDeck
+import com.voleybolveveleybol.volleystat.model.RoomLimit
 import com.voleybolveveleybol.volleystat.model.SetScore
 import com.voleybolveveleybol.volleystat.model.Settings
 import com.voleybolveveleybol.volleystat.model.StatValue
@@ -139,7 +143,8 @@ class ScreenshotTest {
         android.provider.Settings.Global.putFloat(ApplicationProvider.getApplicationContext<Context>().contentResolver, global, 0f)
     }
 
-    private val video = LocalVideo("/data/kayit.mp4", VideoSource.CAMERA, "kayit-1731400000.mp4", 1_240_000_000, "video/mp4", 4_980_000, 1920, 1080, null)
+    /** 83 minutes at the rate the app asks its recorder for. */
+    private val video = LocalVideo("/data/kayit.mp4", VideoSource.CAMERA, "kayit-1731400000.mp4", 3_110_000_000, "video/mp4", 4_980_000, 1920, 1080, null)
     private val accepted = VideoCheck("v1", VideoCheck.READY, null, 1920, 1080, 30.0, 4_980_000, "h264", emptyList())
     private val players = listOf(Player("p1", "Birinci Oyuncu", 4), Player("p2", "İkinci Oyuncu", 7), Player("p3", "", 9), Player("p4", "Dördüncü Oyuncu", 12))
     private val teams = listOf(Team("t1", "A Takımı", players), Team("t2", "B Takımı", listOf(Player("p5", "Beşinci Oyuncu", 3))))
@@ -147,7 +152,7 @@ class ScreenshotTest {
     private fun match(id: String, check: VideoCheck? = accepted, analysis: AnalysisSummary? = null, name: String? = null, session: UploadSession = UploadSession()) =
         MatchRecord(id, "A Takımı", "B Takımı", 1_731_400_000_000, video, name, "2026-11-12", "Örnek Salon", MatchKind.TRAINING, "t1", "t2", session, check, 1_731_403_000_000, analysis)
 
-    private val uploading = match("m1", check = null, session = UploadSession("abc", "srv", "up", 533_000_000))
+    private val uploading = match("m1", check = null, session = UploadSession("abc", "srv", "up", 1_337_000_000))
     private val reviewing = match("m2", analysis = AnalysisSummary("j1", AnalysisSummary.NEEDS_REVIEW, mock = true, reviewOpen = 11, reviewTotal = 18), name = "Hazırlık Maçı")
     private val finished = match("m3", analysis = AnalysisSummary("j2", AnalysisSummary.COMPLETE, mock = false, reviewOpen = 0, reviewTotal = 42))
     private fun teamMember(id: String, name: String, seat: Seat, jersey: Int?, role: TeamRole = TeamRole.MEMBER, joined: String = "2026-11-20T10:00:00Z") =
@@ -181,7 +186,7 @@ class ScreenshotTest {
         serverTeams = TeamsUi(teams = listOf(captainTeam, memberTeam)),
         matches = listOf(uploading, reviewing, finished), teams = teams, settings = Settings(welcomeSeen = true, accountSeen = true, legacyHandled = true),
         account = AccountUi(user = AccountUser("user-1", "deneme", "Deneme")),
-        upload = UploadProgress("m1", UploadPhase.SENDING, 533_000_000, 1_240_000_000, running = true),
+        upload = UploadProgress("m1", UploadPhase.SENDING, 1_337_000_000, 3_110_000_000, running = true),
     )
 
     private fun job(state: String, mock: Boolean = true, open: Int = 11, done: Long? = null, total: Long? = null, failure: String? = null) =
@@ -263,9 +268,13 @@ class ScreenshotTest {
 
     @Test fun s02_home() {
         shot("02_ana_ekran") { HomeScreen(state, {}, {}, {}, {}, {}) }
+        // The connection of the upload is lost, and a file the server accepted has no analysis yet.
+        shot("02_ana_ekran_baglanti_bekliyor") {
+            HomeScreen(state.copy(upload = state.upload!!.copy(connectionLost = true), matches = listOf(uploading, match("m4"), finished)), {}, {}, {}, {}, {})
+        }
         shot("02_ana_ekran_bos") { HomeScreen(AppUiState(), {}, {}, {}, {}, {}) }
         shot("02_ana_ekran_koyu", dark = true) { HomeScreen(state, {}, {}, {}, {}, {}) }
-        // The keystore could not seal the session (review finding S3).
+        // The keystore could not seal the session.
         shot("02_ana_ekran_oturum_saklanamadi") { HomeScreen(state.copy(account = state.account.copy(sessionNotKept = true)), {}, {}, {}, {}, {}) }
         // A setup the user left with nothing but a rule: its card names the rule.
         shot("02_ana_ekran_yarim_kurulum_kural") { HomeScreen(AppUiState(draft = Draft(rules = MatchRules(2, 21, 15))), {}, {}, {}, {}, {}) }
@@ -273,7 +282,7 @@ class ScreenshotTest {
 
     @Test fun tabs() {
         shot("maclar") { MatchesScreen(state, {}, {}) }
-        // Slice B3, review finding F6: the server answered 403 for two matches, and their cards show that instead of
+        // Slice B3: the server answered 403 for two matches, and their cards show that instead of
         // the analysis state the phone remembered before.
         val refused = state.copy(matches = state.matches.mapIndexed { index, match -> if (index < 2) match.copy(noAccess = true) else match })
         shot("maclar_erisim_yok") { MatchesScreen(refused, {}, {}) }
@@ -286,8 +295,8 @@ class ScreenshotTest {
     }
 
     /**
-     * Slice B4 (plan P6): the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri with their loading, empty, error
-     * and full states (design 10.9).
+     * Slice B4: the Teams tab, Takım Kur, the team screen and As ve Yedek Yerleri with their loading, empty, error
+     * and full states.
      */
     @Test fun s16_s18_teams() {
         val list = TeamsUi(teams = listOf(captainTeam, memberTeam, aloneTeam))
@@ -316,7 +325,7 @@ class ScreenshotTest {
         shotOn("17_takim_koyu", "+w411dp-h1400dp-port", dark = true) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         shotOn("kucuk_buyuk_yazi_17_takim", "+w320dp-h2000dp-port", fontScale = 1.5f) { TeamScreen(captainTeam, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         // A name of 40 characters, the most the server takes, on a small phone with large text and at 1.3 on a usual phone:
-        // the title shows two lines and ends with an ellipsis (APP-2 of the B4 review). A name of two lines shows whole.
+        // the title shows two lines and ends with an ellipsis. A name of two lines shows whole.
         val longName = serverTeam("s9", "Kuzeydoğu Anadolu Gençlik ve Spor Kulübü")
         shotOn("kucuk_buyuk_yazi_17_takim_uzun_ad", "+w320dp-h568dp-port", fontScale = 1.5f) { TeamScreen(longName, loading = false, problem = null, onSeats = {}, onRetry = {}, onBack = {}, myUserId = "u1") }
         shotOn("kucuk_buyuk_yazi_17_takim_iki_satir_ad", "+w320dp-h568dp-port", fontScale = 1.5f) {
@@ -333,12 +342,12 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_18a_as_yedek", "+w320dp-h1800dp-port", fontScale = 1.5f) {
             TeamSeatsScreen(captainTeam, busy = false, problem = null, onSave = { _, _ -> }, onEdit = {}, onBack = {})
         }
-        // The longest refusal on a small phone with large text scrolls in its own part, and the form stays in reach (AP-4).
+        // The longest refusal on a small phone with large text scrolls in its own part, and the form stays in reach.
         shotOn("kucuk_buyuk_yazi_18a_as_yedek_ret", "+w320dp-h568dp-port", fontScale = 1.5f) {
             TeamSeatsScreen(captainTeam, busy = false, problem = TeamProblem.SeatsBelowHolders(Seat.SUBSTITUTE, 3, 2, movedStarterDown = true), onSave = { _, _ -> }, onEdit = {}, onBack = {})
         }
 
-        // Plan P7: the logo on the Teams tab and the team screen, the member menus, Takım Ayarları, Forma Numaran,
+        // The logo on the Teams tab and the team screen, the member menus, Takım Ayarları, Forma Numaran,
         // Çıkarılanlar and the dialogs of removal, transfer, leaving and deletion.
         val logo = fakeLogo.asImageBitmap()
         val withLogo = captainTeam.copy(logoVersion = 3)
@@ -414,21 +423,72 @@ class ScreenshotTest {
         shot("04_takim_kadro_bos") { MatchTeamsScreen(Draft(), emptyList(), { _, _ -> }, { null }, {}, {}, {}) }
         shot("05_video_kaynagi") { VideoSourceScreen(cameraSelected = true, reading = false, problem = null, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
         shot("05_video_kontrol") { VideoCheckScreen(video, rightsAccepted = true, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}) }
+        // A recording that broke off after twelve minutes, with what the app knows about the reason.
+        val check: @Composable (EarlyEnd) -> Unit = { end ->
+            VideoCheckScreen(
+                video.copy(sizeBytes = 450_000_000, durationMs = 720_000, earlyEnd = end), rightsAccepted = false, serverConfigured = true,
+                onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {},
+            )
+        }
+        shot("05_video_kontrol_erken_bitti") { check(EarlyEnd.UNKNOWN) }
+        shot("05_video_kontrol_erken_bitti_koyu", dark = true) { check(EarlyEnd.UNKNOWN) }
+        shot("05_video_kontrol_erken_bitti_yer") { check(EarlyEnd.SPACE) }
+        shot("05_video_kontrol_erken_bitti_boyut") { check(EarlyEnd.SIZE_LIMIT) }
+        shotOn("kucuk_buyuk_yazi_05_video_kontrol_erken_bitti", "+w320dp-h1200dp-port", fontScale = 1.5f) { check(EarlyEnd.UNKNOWN) }
+        shot("05_video_kaynagi_yer_yok") { VideoSourceScreen(cameraSelected = true, reading = false, problem = SourceProblem.CAMERA_NO_SPACE, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
         // The rule card stands above the rights box at the end of the screen, so a tall window keeps it in the picture.
         shotOn("05_video_kontrol_kural", "+w411dp-h1500dp-port") {
             VideoCheckScreen(video, rightsAccepted = false, serverConfigured = true, onRights = {}, onStart = {}, onChangeVideo = {}, onBack = {}, rules = MatchRules(2, 21, 15))
         }
+        shot("05_video_kaynagi_galeri") { VideoSourceScreen(cameraSelected = false, reading = false, problem = null, onSelect = {}, onGo = {}, onOpenGuide = {}, onBack = {}) }
         shot("cekim_rehberi") { GuideScreen {} }
+        shotOn("cekim_rehberi_tam_koyu", "+w411dp-h1300dp-port", dark = true) { GuideScreen {} }
     }
 
     @Test fun s06_record() {
         val preview: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF3A3F4B), Color(0xFF8A6A45))))) }
-        shot("06_mac_kaydi") { RecordOverlay(RecordUi(recording = true, elapsedMs = 756_000, freeBytes = 22_400_000_000), {}, {}, {}, {}, {}, preview) }
-        shot("06_mac_kaydi_hazir") { RecordOverlay(RecordUi(freeBytes = 1_100_000_000), {}, {}, {}, {}, {}, preview) }
+        val running = RecordUi(recording = true, elapsedMs = 756_000, room = RecordingRoom(94, RoomLimit.SIZE, short = false))
+        val sizeEnds = RecordUi(recording = true, elapsedMs = 5_310_000, room = RecordingRoom(17, RoomLimit.SIZE, short = true))
+        val spaceEnds = RecordUi(recording = true, elapsedMs = 756_000, room = RecordingRoom(43, RoomLimit.SPACE, short = true))
+        val ready = RecordUi(room = RecordingRoom(107, RoomLimit.SIZE, short = false))
+        val short = RecordUi(room = RecordingRoom(43, RoomLimit.SPACE, short = true))
+        val record: @Composable (RecordUi) -> Unit = { RecordOverlay(it, {}, {}, {}, {}, {}, preview = preview) }
+        shot("06_mac_kaydi") { record(running) }
+        shot("06_mac_kaydi_az_kaldi") { record(sizeEnds) }
+        shot("06_mac_kaydi_hazir") { record(ready) }
+        shot("06_mac_kaydi_hazir_az_yer") { record(short) }
         shot("06_kamera_izni") { RecordPermissionScreen(denied = true, {}, {}, {}, {}) }
         // A match is filmed with the phone on its side, so this is the layout that matters most.
-        shotOn("06_mac_kaydi_yatay", "+w891dp-h411dp-land") { RecordOverlay(RecordUi(recording = true, elapsedMs = 756_000, freeBytes = 22_400_000_000), {}, {}, {}, {}, {}, preview) }
-        shotOn("06_mac_kaydi_hazir_yatay", "+w891dp-h411dp-land") { RecordOverlay(RecordUi(freeBytes = 1_100_000_000), {}, {}, {}, {}, {}, preview) }
+        shot("06_mac_kaydi_genis_aci") { record(ready.copy(smallestZoom = 0.6f)) }
+        val wide = "+w891dp-h411dp-land"
+        shotOn("06_mac_kaydi_genis_aci_yatay", wide) { record(ready.copy(smallestZoom = 0.6f)) }
+        shotOn("06_mac_kaydi_genis_aci_secili_yatay", wide) { record(ready.copy(smallestZoom = 0.6f, wide = true)) }
+        shotOn("06_mac_kaydi_genis_aci_secili_yatay_koyu", wide, dark = true) { record(ready.copy(smallestZoom = 0.6f, wide = true)) }
+        shotOn("06_mac_kaydi_genis_aci_yok_yatay", wide) { record(ready.copy(smallestZoom = 1f)) }
+        // A phone with a lower screen: the switch and both buttons stand above each other.
+        shotOn("kucuk_06_mac_kaydi_genis_aci_yatay", "+w640dp-h320dp-land") { record(short.copy(smallestZoom = 0.5f)) }
+        shotOn("06_mac_kaydi_yatay", wide) { record(running) }
+        shotOn("06_mac_kaydi_az_kaldi_yatay", wide) { record(sizeEnds) }
+        shotOn("06_mac_kaydi_az_kaldi_yatay_koyu", wide, dark = true) { record(sizeEnds) }
+        shotOn("06_mac_kaydi_yer_bitiyor_yatay", wide) { record(spaceEnds) }
+        shotOn("06_mac_kaydi_birazdan_biter_yatay", wide) { record(spaceEnds.copy(room = RecordingRoom(0, RoomLimit.SPACE, short = true))) }
+        // The person followed the advice to pause.
+        shotOn("06_mac_kaydi_duraklamada_az_kaldi_yatay", wide) { record(sizeEnds.copy(paused = true)) }
+        shotOn("06_mac_kaydi_duraklamada_birazdan_biter_yatay", wide) { record(spaceEnds.copy(paused = true, room = RecordingRoom(0, RoomLimit.SPACE, short = true))) }
+        // The first seconds, before the recorder has written enough for a number.
+        shotOn("06_mac_kaydi_yeni_basladi_yatay", wide) { record(RecordUi(recording = true, elapsedMs = 4_000)) }
+        shotOn("06_mac_kaydi_dikey_tutuluyor_yatay", wide) { record(ready.copy(heldUpright = true, smallestZoom = 1f)) }
+        shotOn("06_mac_kaydi_kamera_durdu_yatay", wide) { record(short.copy(failed = true)) }
+        // The low screens of small phones on their side, with the most the screen can say before a recording.
+        listOf("800x360" to "+w800dp-h360dp-land", "568x320" to "+w568dp-h320dp-land").forEach { (size, phone) ->
+            shotOn("06_mac_kaydi_hazir_$size", phone) { record(ready.copy(smallestZoom = 0.6f)) }
+            shotOn("06_mac_kaydi_genis_aci_yok_$size", phone) { record(short.copy(smallestZoom = 1f)) }
+        }
+        shotOn("06_mac_kaydi_hazir_yatay", wide) { record(ready) }
+        shotOn("06_mac_kaydi_hazir_yer_var_yatay", wide) { record(RecordUi(room = RecordingRoom(98, RoomLimit.SPACE, short = false))) }
+        shotOn("06_mac_kaydi_hazir_az_yer_yatay", wide) { record(short) }
+        shotOn("06_mac_kaydi_hazir_az_yer_yatay_koyu", wide, dark = true) { record(short) }
+        shotOn("06_mac_kaydi_hazir_yer_yok_yatay", wide) { record(RecordUi(room = RecordingRoom(0, RoomLimit.SPACE, short = true))) }
     }
 
     @Test fun smallPhoneAndLargeText() {
@@ -449,6 +509,15 @@ class ScreenshotTest {
     @Test fun s07_status() {
         fun screen(match: MatchRecord, upload: UploadProgress?, analysis: AnalysisUi): @Composable () -> Unit = { StatusScreen(match, upload, analysis, null, {}, {}, {}, {}, {}, {}, {}) }
         shot("07_yukleme", content = screen(uploading, state.upload, AnalysisUi()))
+        // The connection is lost and the upload tries again on its own: on its own screen and on the cards of the match.
+        val lost = state.upload!!.copy(connectionLost = true)
+        shot("07_yukleme_baglanti_bekliyor", content = screen(uploading, lost, AnalysisUi()))
+        shot("07_yukleme_baglanti_bekliyor_koyu", dark = true, content = screen(uploading, lost, AnalysisUi()))
+        shotOn("kucuk_buyuk_yazi_07_yukleme_baglanti_bekliyor", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(uploading, lost, AnalysisUi()))
+        // Lost while the server reads the whole file, and a wait that is long enough for the display to go dark.
+        shot("07_kontrol_baglanti_bekliyor", content = screen(uploading, lost.copy(phase = UploadPhase.VERIFYING, doneBytes = lost.totalBytes), AnalysisUi()))
+        shot("07_yukleme_baglanti_uzun_bekliyor", content = screen(uploading, lost.copy(waitingLong = true), AnalysisUi()))
+        shot("maclar_baglanti_bekliyor") { MatchesScreen(state.copy(upload = lost), {}, {}) }
         shot("07_analiz_modeli_yok", content = screen(match("m4"), null, AnalysisUi("m4", JobLoad.NO_ANALYZER)))
         shot("07_analiz_suruyor", content = screen(match("m4"), null, AnalysisUi("m4", JobLoad.READY, job(AnalysisSummary.PROCESSING, mock = false, done = 3100, total = 5400))))
         shot("07_dogrulama_bekliyor", content = screen(reviewing, null, AnalysisUi("m2", JobLoad.READY, job(AnalysisSummary.NEEDS_REVIEW))))
@@ -460,8 +529,8 @@ class ScreenshotTest {
             UploadProgress("m1", failure = UploadFailure.SERVER_REFUSED, serverCode = code, refusal = refusal)
         val (quotaMatch, quota) = refused(UploadRefusal.PersonalQuota(6 * gib, 8 * gib), "QUOTA_EXCEEDED")
         val (poolMatch, pool) = refused(UploadRefusal.ServerQuota(40 * gib), "QUOTA_EXCEEDED")
-        val (diskMatch, disk) = refused(UploadRefusal.StorageFull(10 * gib), "STORAGE_FULL", sent = 533_000_000)
-        val (strangerMatch, stranger) = refused(UploadRefusal.NoAccess, "NOT_A_MEMBER", sent = 533_000_000)
+        val (diskMatch, disk) = refused(UploadRefusal.StorageFull(10 * gib), "STORAGE_FULL", sent = 1_337_000_000)
+        val (strangerMatch, stranger) = refused(UploadRefusal.NoAccess, "NOT_A_MEMBER", sent = 1_337_000_000)
         shot("07_yukleme_kota", content = screen(quotaMatch, quota, AnalysisUi()))
         shot("07_yukleme_kota_koyu", dark = true, content = screen(quotaMatch, quota, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_yukleme_kota", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(quotaMatch, quota, AnalysisUi()))
@@ -469,7 +538,7 @@ class ScreenshotTest {
         shot("07_yukleme_disk_dolu", content = screen(diskMatch, disk, AnalysisUi()))
         shot("07_yukleme_disk_dolu_koyu", dark = true, content = screen(diskMatch, disk, AnalysisUi()))
         shotOn("kucuk_buyuk_yazi_07_yukleme_disk_dolu", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(diskMatch, disk, AnalysisUi()))
-        // Slice B4: the one-unfinished-upload rule in its own words (design 10.8).
+        // Slice B4: the one-unfinished-upload rule in its own words.
         val (unfinishedMatch, unfinished) = refused(UploadRefusal.OneUnfinished, "QUOTA_EXCEEDED")
         shot("07_yukleme_tek_yarim", content = screen(unfinishedMatch, unfinished, AnalysisUi()))
         shot("07_erisim_yok", content = screen(strangerMatch, stranger, AnalysisUi()))
@@ -623,7 +692,7 @@ class ScreenshotTest {
     @Test fun s14_s15_accounts() {
         val signedOut = state.copy(account = AccountUi())
         val server: @Composable () -> Unit = { ServerSection(signedOut, {}, {}) }
-        // The server choice of the login screen follows its account call: it waits while one is on its way (R2-B).
+        // The server choice of the login screen follows its account call: it waits while one is on its way.
         fun login(account: AccountUi = AccountUi()): @Composable () -> Unit = {
             LoginScreen(account, { _, _ -> }, {}, server = { ServerSection(signedOut.copy(account = account), {}, {}) }, initialUsername = "deneme", initialPassword = "uzun bir şifre 42")
         }
@@ -636,12 +705,12 @@ class ScreenshotTest {
                 initialCode = initialCode, signup = signup,
             )
         }
-        // The start text by health's sign-up mode: OPEN, LINK and unread (F3 of the v5.1 checker).
+        // The start text by health's sign-up mode: OPEN, LINK and unread.
         shot("14a_baslangic") { StartScreen({}, {}, signup = SignupMode.OPEN) }
         shot("14a_baslangic_koyu", dark = true) { StartScreen({}, {}, signup = SignupMode.OPEN) }
         shot("14a_baslangic_link") { StartScreen({}, {}, signup = SignupMode.LINK) }
         shot("14a_baslangic_okunmadi") { StartScreen({}, {}, signup = null) }
-        // A build without a server address (a release build) can neither open an account nor log in (third review, B5).
+        // A build without a server address (a release build) can neither open an account nor log in.
         shot("14a_baslangic_sunucusuz") { StartScreen({}, {}, serverConfigured = false) }
         shot("14a_baslangic_sunucusuz_koyu", dark = true) { StartScreen({}, {}, serverConfigured = false) }
         shotOn("kucuk_buyuk_yazi_14a_baslangic_sunucusuz", "+w320dp-h568dp-port", fontScale = 1.5f) { StartScreen({}, {}, serverConfigured = false) }
@@ -652,14 +721,14 @@ class ScreenshotTest {
         shot("14_giris_hata", content = login(AccountUi(problem = AuthProblem.LoginFailed)))
         shot("14_giris_oturum_kapandi", content = login(AccountUi(sessionEnded = true)))
         shot("14_giris_bekliyor", content = login(AccountUi(busy = true)))
-        // The server choice waits while the login is on its way (second review, R2-B); a tall window shows it below the form.
+        // The server choice waits while the login is on its way; a tall window shows it below the form.
         shotOn("14_giris_bekliyor_sunucu", "+w411dp-h1300dp-port", content = login(AccountUi(busy = true)))
         shot("14_giris_sunucu_degisti", content = login(AccountUi(problem = AuthProblem.ServerChanged)))
-        // The app waits out a SERVER_BUSY answer before its next try (review finding T5).
+        // The app waits out a SERVER_BUSY answer before its next try.
         val retrying = AccountUi(busy = true, retryingAfterBusy = true)
         shot("14_giris_sunucu_mesgul", content = login(retrying))
         shotOn("kucuk_buyuk_yazi_14_giris_sunucu_mesgul", "+w320dp-h568dp-port", fontScale = 1.5f, content = login(retrying))
-        // A deletion whose answer was lost (review finding S1): the offer, its question and its outcome.
+        // A deletion whose answer was lost: the offer, its question and its outcome.
         val doubt = AccountUi(unconfirmedDeletion = com.voleybolveveleybol.volleystat.UnconfirmedDeletion("user-1", "deneme"))
         shot("14_giris_silme_belirsiz", content = login(doubt))
         shot("14_giris_silme_belirsiz_koyu", dark = true, content = login(doubt))
@@ -681,19 +750,19 @@ class ScreenshotTest {
         shotOn("kucuk_buyuk_yazi_15_hesap_olustur_kod_acik", "+w320dp-h1900dp-port", fontScale = 1.5f, content = register(initialCode = code))
         // A server started with `link`: B2's layout, the field at once.
         shotOn("15_hesap_olustur_link", "+w411dp-h1500dp-port", content = register(signup = SignupMode.LINK, initialCode = code))
-        // NO_LINK switched the form to the LINK layout (design 10.1).
+        // NO_LINK switched the form to the LINK layout.
         val closed = AccountUi(problem = AuthProblem.SignupClosed(SignupClosedReason.NO_LINK), signup = SignupMode.LINK)
         shot("15_hesap_olustur_kapali", content = register(closed, signup = SignupMode.LINK))
         shot("15_hesap_olustur_alinmis_ad", content = register(AccountUi(problem = AuthProblem.UsernameTaken), username = "cagri.ozturk42"))
         shotOn("kucuk_buyuk_yazi_15_hesap_olustur", "+w320dp-h568dp-port", fontScale = 1.5f, content = register())
-        // The refusals whose texts name the server's whole rule (review findings T2 and T3).
+        // The refusals whose texts name the server's whole rule.
         shot("15_hesap_olustur_tekrarli_sifre", content = register(AccountUi(problem = AuthProblem.PasswordRejected(PasswordRule.REPETITIVE))))
         shot("15_hesap_olustur_gecersiz_ad", content = register(AccountUi(problem = AuthProblem.DisplayNameInvalid)))
         shotOn("kucuk_buyuk_yazi_15_hesap_olustur_gecersiz_ad", "+w320dp-h568dp-port", fontScale = 1.5f, content = register(AccountUi(problem = AuthProblem.DisplayNameInvalid)))
         val old = LegacyQuestion(listOf("Hazırlık Maçı", "A Takımı - B Takımı", "Lig Maçı"), teams = 2, recordings = 3, draft = true)
         shot("15b_eski_veriler") { LegacyScreen(old, saveFailed = false, moving = false) {} }
         shot("15b_eski_veriler_koyu", dark = true) { LegacyScreen(old, saveFailed = false, moving = false) {} }
-        // One team has one roster (review finding T8).
+        // One team has one roster.
         shot("15b_eski_veriler_tek_takim") { LegacyScreen(LegacyQuestion(listOf("Hazırlık Maçı"), teams = 1, recordings = 0, draft = false), saveFailed = false, moving = false) {} }
         val signedIn = AccountUi(user = AccountUser("user-1", "deneme", "Deneme"))
         shot("15c_sifre_degistir") { PasswordChangeScreen(signedIn.copy(problem = AuthProblem.PasswordWrong), { _, _ -> }, {}) }
@@ -704,23 +773,23 @@ class ScreenshotTest {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
         // The same width and text size in a tall window: the notice sits below the fold of a small phone. B4's team
-        // sentences made the notice longer, so the window holds the whole notice and the password field (APP-3 of the B4 review).
+        // sentences made the notice longer, so the window holds the whole notice and the password field.
         shotOn("kucuk_buyuk_yazi_15d_hesabi_sil_tamami", "+w320dp-h1700dp-port", fontScale = 1.5f) {
             DeleteAccountScreen(signedIn, holdsUploadedMatches = true, onDelete = {}, onBack = {})
         }
         // The account card at the top of the profile.
         shotOn("profil_hesap", "+w411dp-h1100dp-port") { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
-        // While someone is signed in, the server choice is read-only (review finding S5).
+        // While someone is signed in, the server choice is read-only.
         shotOn("profil_sunucu_oturum_acik", "+w411dp-h500dp-port") {
             androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.background)) { ServerSection(state, {}, {}) }
         }
         shotOn("profil_hesap_koyu", "+w411dp-h1100dp-port", dark = true) { ProfileScreen(state, "0.10.0", {}, {}, {}, { true }) }
-        // A password change confirmed after Android rebuilt its screen: the password manager did not get it (second review, R2-D).
+        // A password change confirmed after Android rebuilt its screen: the password manager did not get it.
         val notHandedOver = state.copy(account = state.account.copy(confirmed = AccountChange.PASSWORD, newPasswordNotHandedOver = com.voleybolveveleybol.volleystat.PasswordNotHandedOver.SCREEN_REBUILT))
         shotOn("profil_sifre_iletilemedi", "+w411dp-h1300dp-port") { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
         shotOn("profil_sifre_iletilemedi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
         shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi", "+w320dp-h1900dp-port", fontScale = 1.5f) { ProfileScreen(notHandedOver, "0.10.0", {}, {}, {}, { true }) }
-        // The user left the screen while the change was on its way, or edited the new password meanwhile (third review, B1 and B2).
+        // The user left the screen while the change was on its way, or edited the new password meanwhile.
         fun notHandedOver(reason: com.voleybolveveleybol.volleystat.PasswordNotHandedOver) =
             state.copy(account = state.account.copy(confirmed = AccountChange.PASSWORD, newPasswordNotHandedOver = reason))
         val left = notHandedOver(com.voleybolveveleybol.volleystat.PasswordNotHandedOver.SCREEN_LEFT)
@@ -729,7 +798,7 @@ class ScreenshotTest {
         shotOn("profil_sifre_iletilemedi_degistirildi", "+w411dp-h1300dp-port") { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
         shotOn("profil_sifre_iletilemedi_degistirildi_koyu", "+w411dp-h1300dp-port", dark = true) { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
         shotOn("kucuk_buyuk_yazi_profil_sifre_iletilemedi_degistirildi", "+w320dp-h2200dp-port", fontScale = 1.5f) { ProfileScreen(edited, "0.10.0", {}, {}, {}, { true }) }
-        // The user left the screen while the change was on its way, and its answer was lost (fourth review, D1).
+        // The user left the screen while the change was on its way, and its answer was lost.
         val unknown = state.copy(
             account = state.account.copy(
                 afterLeave = com.voleybolveveleybol.volleystat.OutcomeAfterLeave(AccountChange.PASSWORD, com.voleybolveveleybol.volleystat.data.AuthProblem.Unreachable, outcomeUnknown = true),

@@ -47,7 +47,7 @@ class TeamApiTest {
 
     private fun count(seats: Int, taken: Int) = JSONObject().put("seats", seats).put("taken", taken).put("left", seats - taken).put("deciding", 0)
 
-    /** The Team shape of design 9.3 as server 0.10 sends it to the captain. */
+    /** The Team shape as server 0.10 sends it to the captain. */
     private fun team(id: String = "6f0c1d2e-0000-4000-8000-000000000001", logo: Int? = 3, substitutes: Int = 2) = JSONObject()
         .put("id", id).put("poolId", "pool-1").put("name", "Kuzey Spor").put("tag", "K7Q2")
         .put("schedule", JSONObject().put("weekday", 2).put("time", "20:00"))
@@ -257,7 +257,7 @@ class TeamApiTest {
         assertEquals(TeamProblem.Gone, TeamProblem.of(runCatching { client.team("t-1") }.exceptionOrNull()!!))
     }
 
-    // ----- P7: members, blocks, the transfer and the logo -----
+    // ----- members, blocks, the transfer and the logo -----
 
     @Test fun memberCallsSendTheirRoutesAndRead204() {
         // The jersey: the body names the number, and the answer is the member's row.

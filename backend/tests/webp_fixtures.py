@@ -1,4 +1,4 @@
-"""Synthetic WebP files for the logo tests (design v5.1 section 4.2; plan P5.3).
+"""Synthetic WebP files for the logo tests.
 
 The three files below are test patterns: one solid colour each, encoded once with libwebp 1.6.0 through Pillow
 (`Image.new("RGB", (side, side), (91, 46, 160)).save(..., "WEBP", quality=80, method=6)`) and pasted as hex. They
@@ -23,7 +23,7 @@ SOLID_256 = bytes.fromhex(
     "efb64e43df6c9c87bed9390f7db2721efb64e14000feff73a7fffff967ffecb7fd96f19fff3b56c7d760000000000000"
     "00000000")
 
-# The logo the app sends: 256 px for members and 128 px for link views (design 4.2).
+# The logo the app sends: 256 px for members and 128 px for link views.
 LARGE, SMALL = SOLID_256, SOLID_128
 KIB = 1024
 
