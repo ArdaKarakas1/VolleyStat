@@ -416,7 +416,7 @@
     <!-- The analysis found nothing and the user made the whole list (ADR-0124). No text calls these rallies found or proposed. -->
     <string name="analysis_by_hand_body">Listedeki rallileri sen ekledin. Skoru senin kararların belirler.</string>
     <!-- A list a person has not marked to its end. %2$s is the label of the button: mark_resume or mark_open. -->
-    <string name="analysis_marking_body">Listede %1$d ralli var. Maçın kalanını işaretlemek için \"%2$s\" düğmesine bas.</string>
+    <string name="analysis_marking_body">Listede %1$d ralli aralığı var. Maçın kalanını işaretlemek için \"%2$s\" düğmesine bas.</string>
     <string name="analysis_complete_title">Rapor hazır</string>
     <string name="analysis_failed_title">Analiz durdu</string>
     <string name="analysis_failed_no_rallies">Sunucu bu videoda ralli aralığı bulamadı.</string>
@@ -615,6 +615,8 @@
     <string name="mark_clash">Zaten işaretli bir ralli burada başlıyor.</string>
     <string name="mark_clash_rejected">Ralli saymadığın bir aralık burada başlıyor.</string>
     <string name="mark_clash_help">Aynı ralliyse \"%1$s\" düğmesine bas. Değilse kazanan takımın adına bas.</string>
+    <!-- Somebody has put a rally over the serve since it was marked, so no rally can start there. -->
+    <string name="mark_serve_inside">Servis işaretin listedeki bir rallinin içinde duruyor. \"%1$s\" düğmesine bas.</string>
     <string name="mark_drop_serve">Servisi Sil</string>
     <string name="mark_dropped">Servis işaretini sildin.</string>
     <string name="mark_undo">Geri Al</string>
@@ -652,6 +654,8 @@
     <string name="mark_waiting_list">İşaretlediğin %1$d ralli telefonda bekliyor. Skoru denetlemeden önce uygulamanın hepsini sunucuya göndermesini bekle.</string>
     <string name="mark_not_taken_list">İşaretlediğin %1$d ralli telefonda bekliyor. Sunucu şu anda bu maça ralli almıyor.</string>
     <string name="mark_only_here">İşaretlediğin %1$d ralli yalnız telefonda duruyor. Maçı silersen uygulama bu işaretleri de siler.</string>
+    <!-- The same on a match without access. The button there is action_remove_from_phone, and its dialog says this too. -->
+    <string name="mark_only_here_no_access">İşaretlediğin %1$d ralli yalnız telefonda duruyor. Maçı telefondan kaldırırsan uygulama bu işaretleri de siler.</string>
     <!-- %1$s is the moment of the serve in the video. -->
     <string name="mark_open_serve_list">%1$s anındaki servisten sonra ralliyi bitirmedin. Skoru denetlemeden önce işaretleme ekranını aç. Ralliyi orada bitirebilir ya da servisi silebilirsin.</string>
     <string name="mark_refused_list">Sunucu işaretlediğin %1$d ralliyi almadı. Skoru denetlemeden önce işaretleme ekranını aç ve bu işaretlere bak.</string>

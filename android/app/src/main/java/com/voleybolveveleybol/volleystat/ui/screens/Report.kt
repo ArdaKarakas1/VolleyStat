@@ -339,6 +339,7 @@ fun ReportScreen(
             // screen offers Telefondan Kaldır. Without this branch the screen would say that no report exists yet.
             load == ReportLoad.NO_ACCESS -> {
                 Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+                MarksNotice(match.marking, null, noAccess = true)
                 PrimaryButton(stringResource(R.string.status_title), onOpenStatus)
             }
             report == null -> {

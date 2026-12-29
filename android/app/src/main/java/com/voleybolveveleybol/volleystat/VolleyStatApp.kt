@@ -495,6 +495,11 @@ fun VolleyStatApp(
         }
         val waiting = match.marking?.waiting ?: 0
         LaunchedEffect(match.localId, waiting) { if (waiting > 0) viewModel.sendMarks(match.localId) }
+        // What held the marks back can have ended while the person was elsewhere, and the screen they come back to opens no second time.
+        LifecycleResumeEffect(match.localId) {
+            viewModel.sendMarks(match.localId)
+            onPauseOrDispose {}
+        }
     }
 
     /** The screen on which a person marks the match while watching it, at [atMs] or where they stopped. */

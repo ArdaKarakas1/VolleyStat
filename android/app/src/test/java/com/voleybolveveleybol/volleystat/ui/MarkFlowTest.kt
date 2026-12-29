@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.voleybolveveleybol.volleystat.AppViewModel
@@ -35,7 +36,9 @@ import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoCheck
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.model.marksOpen
 import com.voleybolveveleybol.volleystat.ui.theme.VolleyStatTheme
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -286,6 +289,53 @@ class MarkFlowTest {
         waitFor(text(R.string.action_check_score))
     }
 
+    /**
+     * An account loses its match for a while. The marks stay on the phone, the screens say so, and once the server shows the match
+     * again the marks go: the person who comes back to the app does not have to look for a screen that starts them.
+     */
+    @Test fun marksThatWaitedForTheAccessGoWhenThePersonComesBackToTheApp() {
+        openTheMatch()
+        waitFor(text(R.string.mark_open))
+        button(text(R.string.mark_open)).performClick()
+        waitForThePlayer()
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        rally(10_000, 20_000, "Kuzey")
+        rally(30_000, 45_000, "Güney")
+        waitFor(text(R.string.match_no_access))
+        waitFor(text(R.string.mark_only_here_no_access, 1))
+        assertTrue(gone(text(R.string.mark_not_taken)))
+        back()
+        waitFor(text(R.string.match_no_access_title))
+        waitFor(text(R.string.mark_only_here_no_access, 2))
+        // Nothing asks while nobody does anything.
+        app.waitForIdle()
+        val requests = server.requests.size
+        app.mainClock.advanceTimeBy(120_000)
+        app.waitForIdle()
+        assertEquals(requests, server.requests.size)
+
+        app.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        server.refuse = { null }
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        idleUntil("the marks") { vm.state.value.matches.single().marking!!.marks.isEmpty() }
+        assertEquals(listOf("HOME", "AWAY"), server.listed.map { it.winner })
+        waitFor(text(R.string.analysis_marking_body, 2, text(R.string.mark_resume)))
+        listOf(text(R.string.match_no_access), text(R.string.mark_only_here_no_access, 2), text(R.string.mark_not_taken_list, 2)).forEach { assertTrue(it, gone(it)) }
+    }
+
+    /** The analysis made this list. A rally that waits, or a serve without an end, is a detail of a report that is there. */
+    @Test fun anOrdinaryListOpensOnItsReportWhateverWaits() {
+        server.put(10_000, 20_000, winner = "HOME")
+        server.failure = null
+        val analysed = seededMatch.copy(analysis = seededMatch.analysis!!.copy(state = AnalysisSummary.COMPLETE), marking = Marking(jobId = "j1", openServeMs = 30_000))
+        assertTrue("the lists call it unfinished all the same", analysed.marksOpen)
+        TestAccounts.seed(ApplicationProvider.getApplicationContext(), StoredState(detailQuestions = false, matches = listOf(analysed)))
+        openTheMatch()
+        waitFor(text(R.string.report_title))
+        waitFor(text(R.string.mark_open_serve_report, "00:30"))
+        assertTrue(gone(text(R.string.status_title)))
+    }
+
     /** The mark that goes to the server is no rule, and a rule is sent on its own. */
     @Test fun theRuleScreenDoesNotTakeAMarkForARule() {
         openTheMatch()
@@ -361,7 +411,9 @@ class MarkFlowTest {
         app.onNode(hasClickAction() and hasText(text(R.string.rallies_gap, formatDuration(580_000)))).performClick()
         waitFor(text(R.string.editor_gap_help))
         button(text(R.string.mark_open_gap)).performScrollTo().performClick()
-        waitForThePlayer()
+        // The open rally says why the screen does not stand at the pause. The size of the video stands below it.
+        waitFor(text(R.string.mark_still_open, 1))
+        waitFor(text(R.string.mark_no_copy_size, formatBytesInText(seededMatch.video.sizeBytes)))
         assertEquals(1_000L to false, players.last())
         app.runOnIdle { control.play() }
         waitFor(text(R.string.mark_open_rally, 1))

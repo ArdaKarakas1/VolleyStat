@@ -362,7 +362,10 @@ fun StatusScreen(
         }
 
         // Without access the server's part of the upload belongs to a record this account can not see, so the screen names no bytes it holds.
-        if (noAccess) Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+        if (noAccess) {
+            Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+            MarksNotice(marks, null, noAccess = true)
+        }
         own?.failure?.takeUnless { noAccess }?.let { failure ->
             val what = when (failure) {
                 UploadFailure.SERVER_UNREACHABLE -> stringResource(R.string.upload_error_unreachable)
@@ -478,8 +481,11 @@ fun StatusScreen(
     }
 
     if (confirmPhoneRemoval) {
+        // The dialog covers the notice, and its button is the one that takes the marks along.
+        val waiting = marks?.waiting ?: 0
+        val body = stringResource(R.string.remove_from_phone_body) + if (waiting > 0) " " + stringResource(R.string.mark_only_here_no_access, waiting) else ""
         ConfirmDialog(
-            stringResource(R.string.remove_from_phone_title), stringResource(R.string.remove_from_phone_body), stringResource(R.string.action_remove_from_phone),
+            stringResource(R.string.remove_from_phone_title), body, stringResource(R.string.action_remove_from_phone),
             onConfirm = { confirmPhoneRemoval = false; onRemoveFromPhone() }, onDismiss = { confirmPhoneRemoval = false },
         )
     }

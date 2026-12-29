@@ -83,6 +83,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -90,6 +91,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -1328,9 +1330,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "NOT_A_MEMBER" -> JobLoad.NO_ACCESS
             else -> return null
         }
+        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
         // The job is gone, and with it what belonged to it: a list without a job can not be corrected.
         _analysis.update { if (it.matchId == matchId) it.withJob(null).copy(jobLoad = refusal) else it }
-        if (refusal == JobLoad.NO_ACCESS) markAccess(matchId, noAccess = true)
         return refusal
     }
 
@@ -1819,6 +1821,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** What became of the mark the queue was at. AGAIN: the app knows more now, so the same mark can go at once. */
     private enum class MarkEnd { THROUGH, REFUSED, AGAIN, NO_ANSWER, NO_JOB, NOT_TAKEN, VIDEO_GONE, NO_ACCESS }
 
+    /** What the app knows about the match, as far as it decides whether its marks can go. */
+    private data class MarkGround(val open: Boolean, val job: Triple<String, String, Boolean>?, val load: JobLoad, val hidden: Boolean)
+
+    private fun markGround(matchId: String, ui: AnalysisUi, state: AppUiState) = MarkGround(
+        ui.matchId == matchId, ui.job?.let { Triple(it.id, it.state, it.offersMarking) }, ui.jobLoad, state.matches.any { it.localId == matchId && it.noAccess },
+    )
+
     private suspend fun runMarks(matchId: String) {
         fun here() = _analysis.value.matchId == matchId && matchId in markScreens
         fun say(change: (AnalysisUi) -> AnalysisUi) = _analysis.update { if (it.matchId == matchId) change(it) else it }
@@ -1826,9 +1835,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         markWake.tryReceive()
         var failures = 0
         var again = 0
+        // Every reason that holds the marks back can end: an operator gives the match or its video back, somebody starts a new
+        // analysis. What the app has in memory does not hear of it, so a queue that starts there asks the server once.
+        var ask = true
         try {
             while (here()) {
                 if (markingOf(matchId)?.next == null) {
+                    // Where nothing waits, nothing holds a mark back either.
+                    say { it.copy(markTrouble = null) }
                     if (!marksWentThrough || markingOpen > 0) break
                     say { it.copy(sendingMarks = true, correcting = true) }
                     readAfterMarks(matchId)
@@ -1842,7 +1856,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     continue
                 }
                 say { it.copy(sendingMarks = true) }
-                val end = sendMark(matchId)
+                // What woke the queue up to here gets its answer from the request that leaves now. A wake that comes while the request is
+                // on its way stays: the answer can be older than it.
+                if (markWake.tryReceive().isSuccess) ask = true
+                val end = sendMark(matchId, ask)
+                // A question that got lost is still open.
+                if (end != MarkEnd.NO_ANSWER) ask = false
                 say { it.copy(correcting = false) }
                 if (end == MarkEnd.AGAIN && ++again < MARK_TRIES) continue
                 again = 0
@@ -1857,22 +1876,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val trouble = end != MarkEnd.NO_JOB || _analysis.value.jobLoad == JobLoad.UNREACHABLE
                         say { it.copy(sendingMarks = false, markTrouble = if (trouble) MarkTrouble.RETRYING else it.markTrouble) }
                         val wait = markWaitsMs[minOf(failures++, markWaitsMs.lastIndex)]
-                        withTimeoutOrNull(wait) { if (end == MarkEnd.NO_JOB) jobChanged(matchId, null) else markWake.receive() }
+                        withTimeoutOrNull(wait) { if (end == MarkEnd.NO_JOB) somethingChanged(matchId) else markWake.receive() }
                     }
-                    MarkEnd.NOT_TAKEN, MarkEnd.VIDEO_GONE -> {
-                        say { it.copy(sendingMarks = false, markTrouble = if (end == MarkEnd.VIDEO_GONE) MarkTrouble.VIDEO_GONE else MarkTrouble.NOT_TAKEN) }
-                        val job = _analysis.value.job
-                        if (job?.running != true) {
-                            jobChanged(matchId, job)
-                        } else if (withTimeoutOrNull(markWaitsMs.first()) { jobChanged(matchId, job) } == null) {
+                    MarkEnd.NOT_TAKEN, MarkEnd.VIDEO_GONE, MarkEnd.NO_ACCESS -> {
+                        val trouble = when (end) {
+                            MarkEnd.VIDEO_GONE -> MarkTrouble.VIDEO_GONE
+                            // The server takes rallies, only not from this account. The screens say that with the match itself.
+                            MarkEnd.NO_ACCESS -> null
+                            else -> MarkTrouble.NOT_TAKEN
+                        }
+                        say { it.copy(sendingMarks = false, markTrouble = trouble) }
+                        if (_analysis.value.job?.running != true) {
+                            // Asking again gets the same answer until something happens, so the queue stands and lets no time tick.
+                            ask = somethingChanged(matchId)
+                        } else if (withTimeoutOrNull(markWaitsMs.first()) { somethingChanged(matchId) } == null) {
                             // A run ends without a tap, and no screen but the status follows it. The queue looks for itself.
                             readJob(matchId)
                         }
-                    }
-                    MarkEnd.NO_ACCESS -> {
-                        markAccess(matchId, noAccess = true)
-                        say { it.copy(markTrouble = MarkTrouble.NOT_TAKEN) }
-                        return
                     }
                 }
             }
@@ -1881,25 +1901,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Waits until the match has another job than [job] or the same one in another state, or until something wakes the queue. */
-    private suspend fun jobChanged(matchId: String, job: AnalysisJob?) = coroutineScope {
-        val change = launch { _analysis.first { it.matchId != matchId || it.job?.let { now -> Triple(now.id, now.state, now.offersMarking) } != job?.let { then -> Triple(then.id, then.state, then.offersMarking) } } }
+    /**
+     * Waits until the app knows something else about the match, or until something wakes the queue. True when only the server can say
+     * how the match stands now: a screen opened, the person came back to the app or made a mark, or a report showed the match again.
+     */
+    private suspend fun somethingChanged(matchId: String): Boolean = coroutineScope {
+        val then = markGround(matchId, _analysis.value, _state.value)
+        val change = async { combine(_analysis, _state) { ui, state -> markGround(matchId, ui, state) }.first { it != then } }
         val wake = launch { markWake.receive() }
-        select { change.onJoin {}; wake.onJoin {} }
+        select {
+            change.onJoin {}
+            wake.onJoin {}
+        }
+        // Both can come in the same moment, and a wake that was taken here is taken for good.
+        val woken = wake.isCompleted
+        val shown = change.isCompleted && then.hidden && !change.await().hidden
         change.cancel()
         wake.cancel()
+        woken || shown
     }
 
-    /** The first mark that may go: its interval, and then its winner. */
-    private suspend fun sendMark(matchId: String): MarkEnd {
+    /** Why no mark of the match can go, as far as the app knows. Null when one can, or when the app has no job yet. */
+    private fun heldBack(): MarkEnd? = _analysis.value.run {
+        when {
+            job != null -> MarkEnd.NOT_TAKEN.takeUnless { job.offersMarking }
+            jobLoad == JobLoad.NO_ACCESS -> MarkEnd.NO_ACCESS
+            jobLoad == JobLoad.VIDEO_MISSING -> MarkEnd.VIDEO_GONE
+            else -> null
+        }
+    }
+
+    /** The first mark that may go: its interval, and then its winner. With [ask] the server has the last word on what holds the marks back. */
+    private suspend fun sendMark(matchId: String, ask: Boolean): MarkEnd {
+        heldBack()?.let { known ->
+            if (!ask) return known
+            readJob(matchId)?.let { return it }
+            heldBack()?.let { return it }
+        }
         val job = _analysis.value.job ?: run {
-            if (_analysis.value.jobLoad == JobLoad.NO_ACCESS) return MarkEnd.NO_ACCESS
-            if (_analysis.value.jobLoad == JobLoad.VIDEO_MISSING) return MarkEnd.VIDEO_GONE
             // The report reads no job by itself.
             if (watchJob?.isActive != true) watchAnalysis(matchId, startIfMissing = false)
             return MarkEnd.NO_JOB
         }
-        if (!job.offersMarking) return MarkEnd.NOT_TAKEN
         val mark = markingOf(matchId)?.next ?: return MarkEnd.THROUGH
         // Written down before the request leaves: from here on the server may have the rally, whatever becomes of the app.
         mark(matchId) { marking -> marking.changeMark(mark.startMs) { it.copy(asked = true) } }
@@ -1960,7 +2003,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun endOf(matchId: String, error: Throwable): MarkEnd? {
         val refusal = (error as? ApiException)?.takeIf { it.refusesTheRequest } ?: return MarkEnd.NO_ANSWER
         return when {
-            refusal.code == "NOT_A_MEMBER" -> MarkEnd.NO_ACCESS
+            // The same word as an answer to the read of the job, so every screen of the match shows the same.
+            refusal.code == "NOT_A_MEMBER" -> MarkEnd.NO_ACCESS.also { jobRefused(matchId, error) }
             // The video has another job, or the server no longer knows this one. The mark belongs to the video and goes to the newest.
             refusal.code == "JOB_NOT_CURRENT" || (refusal.status == 404 && refusal.code != "CARD_NOT_FOUND") -> readJob(matchId) ?: MarkEnd.AGAIN
             else -> null

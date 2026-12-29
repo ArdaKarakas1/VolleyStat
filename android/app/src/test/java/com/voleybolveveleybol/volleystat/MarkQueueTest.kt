@@ -9,6 +9,7 @@ import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.MatchStatus
+import com.voleybolveveleybol.volleystat.model.RallyMark
 import com.voleybolveveleybol.volleystat.model.ReviewCard
 import com.voleybolveveleybol.volleystat.model.Span
 import com.voleybolveveleybol.volleystat.model.UploadSession
@@ -443,6 +444,158 @@ class MarkQueueTest {
                 assertFalse(vm.analysis.value.correcting || vm.analysis.value.sendingMarks)
             }
         }
+    }
+
+    /** A phone on which one rally waits. The match screen that is open lets the marks go. */
+    private fun waiting(server: MarkServer): AppViewModel {
+        TestAccounts.seed(context, StoredState(matches = listOf(match().copy(marking = Marking(jobId = "j1", durationMs = 600_000, marks = listOf(RallyMark(10_000, 22_000, HOME)))))))
+        return AppViewModel(context).also { it.baseUrlOverride = server.url }
+    }
+
+    private fun quiet(server: MarkServer, what: String) {
+        settle()
+        val requests = server.requests.size
+        repeat(3) { pass(120); settle() }
+        assertEquals("$what: ${server.requests}", requests, server.requests.size)
+    }
+
+    /** Whatever the person looks at once the account has its access back, the marks go and no line speaks of a refusal any more. */
+    @Test fun theMarksGoByThemselvesOnceTheServerShowsTheMatchAgain() {
+        val ways = mapOf<String, (AppViewModel) -> Unit>(
+            "the report" to { it.loadReport("A") },
+            "the status" to { it.watchAnalysis("A", startIfMissing = false) },
+            "any screen of the match, or the app itself" to { it.sendMarks("A") },
+        )
+        ways.forEach { (name, way) ->
+            MarkServer().use { fresh ->
+                fresh.put(40_000, 50_000, byUser = true, winner = AWAY)
+                val vm = waiting(fresh)
+                vm.watchAnalysis("A", startIfMissing = false)
+                await("the job") { vm.analysis.value.job != null }
+                fresh.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+                vm.marksMayGo("A")
+                await("the refusal, $name") { vm.state.value.matches.single().noAccess }
+                quiet(fresh, name)
+                vm.analysis.value.run {
+                    assertEquals("$name: every screen reads the refusal from the same place", JobLoad.NO_ACCESS, jobLoad)
+                    assertNull("$name: the server takes rallies, only not from this account", markTrouble)
+                    assertFalse(sendingMarks || correcting)
+                }
+                assertEquals(1, vm.marking.waiting)
+
+                fresh.refuse = { null }
+                way(vm)
+                await("the rally, $name") { vm.marking.marks.isEmpty() }
+                await("the job, $name") { vm.analysis.value.job?.rallyListVersion == fresh.version }
+                assertFalse(name, vm.state.value.matches.single().noAccess)
+                assertNull(name, vm.analysis.value.markTrouble)
+                assertNull(name, vm.analysis.value.marksBarred)
+            }
+        }
+    }
+
+    /** What a queue finds in memory can have ended since. It asks once, and once more when a screen opens or the person comes back. */
+    @Test fun aQueueThatIsStoppedAsksOnceWithEveryScreenThatOpens() {
+        val gone = MarkServer()
+        val states = mapOf<String, Triple<(MarkServer) -> Unit, (MarkServer) -> Unit, (AnalysisUi) -> Boolean>>(
+            "no access" to Triple({ it.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) } }, { it.refuse = { null } }, { it.jobLoad == JobLoad.NO_ACCESS }),
+            "no video" to Triple({ it.refuse = gone::gone }, { it.refuse = { null } }, { it.marksBarred == MarkTrouble.VIDEO_GONE }),
+            "a cancelled analysis" to Triple({ it.state = "CANCELLED" }, { it.state = "FAILED" }, { it.marksBarred == MarkTrouble.NOT_TAKEN }),
+        )
+        states.forEach { (name, state) ->
+            val (stop, go, known) = state
+            MarkServer().use { fresh ->
+                stop(fresh)
+                val vm = waiting(fresh)
+                vm.watchAnalysis("A", startIfMissing = false)
+                await("the word of the server, $name") { known(vm.analysis.value) }
+                settle()
+                fresh.requests.clear()
+                vm.marksMayGo("A")
+                quiet(fresh, name)
+                assertEquals("$name: the queue that starts asks for itself", listOf("GET /videos/video-1/analyses/latest"), fresh.requests.toList())
+                assertTrue(name, known(vm.analysis.value))
+                assertFalse(name, vm.analysis.value.sendingMarks)
+
+                // Another screen of the match opens, and the first one closes behind it.
+                vm.marksMayGo("A")
+                vm.marksRest("A")
+                quiet(fresh, name)
+                assertEquals("$name: ${fresh.requests}", 2, fresh.requests.size)
+
+                go(fresh)
+                vm.sendMarks("A")
+                await("the rally, $name") { vm.marking.marks.isEmpty() }
+                assertNull(name, vm.analysis.value.markTrouble)
+                assertNull(name, vm.analysis.value.marksBarred)
+            }
+        }
+        gone.close()
+    }
+
+    /** The question of a stopped queue can get lost like any other. It is asked again without a tap, until the server has answered it. */
+    @Test fun aStoppedQueueWhoseQuestionGetsLostAsksAgain() {
+        val vm = waiting(server)
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the refusal") { vm.analysis.value.jobLoad == JobLoad.NO_ACCESS }
+        server.offline = { true }
+        vm.marksMayGo("A")
+        await("the lost question") { vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
+        assertFalse(vm.analysis.value.sendingMarks)
+        server.offline = { false }
+        server.refuse = { null }
+        await("the rally") { pass(1); vm.marking.marks.isEmpty() }
+        assertNull(vm.analysis.value.markTrouble)
+        assertFalse(vm.state.value.matches.single().noAccess)
+    }
+
+    /** The person comes back while the answer to an earlier question is on its way. That answer is older than their return, so the queue asks again. */
+    @Test fun aReturnWhileAnOldRefusalIsOnItsWayIsNotLost() {
+        val vm = waiting(server)
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the refusal") { vm.analysis.value.jobLoad == JobLoad.NO_ACCESS }
+        settle()
+        val decided = CountDownLatch(1)
+        val arrives = CountDownLatch(1)
+        // The server has made its answer, and the line is slow.
+        server.loseAnswer = { decided.countDown(); arrives.await(10, TimeUnit.SECONDS); false }
+        vm.marksMayGo("A")
+        await("the question") { decided.count == 0L }
+        server.loseAnswer = { false }
+        server.refuse = { null }
+        vm.sendMarks("A")
+        arrives.countDown()
+        await("the rally") { vm.marking.marks.isEmpty() }
+        assertFalse(vm.state.value.matches.single().noAccess)
+    }
+
+    /** A line about the connection does not stay on the screen when the answer that comes at last is a refusal. */
+    @Test fun aRefusalOfTheAccountTakesTheLineAboutTheConnectionAway() {
+        val vm = waiting(server)
+        vm.watchAnalysis("A", startIfMissing = false)
+        await("the job") { vm.analysis.value.job != null }
+        server.offline = { true }
+        vm.marksMayGo("A")
+        await("the lost request") { vm.analysis.value.markTrouble == MarkTrouble.RETRYING }
+        server.offline = { false }
+        server.refuse = { Triple(403, "NOT_A_MEMBER", JSONObject()) }
+        await("the refusal") { pass(1); vm.state.value.matches.single().noAccess }
+        settle()
+        assertNull(vm.analysis.value.markTrouble)
+    }
+
+    /** The marks that a stopped queue held back can leave the phone another way: the person deletes them, or takes them back. */
+    @Test fun withoutAMarkThatWaitsNoReasonStands() {
+        val vm = app().open()
+        server.refuse = { if (it == "POST /analyses/j1/rallies") Triple(409, "VIDEO_FILE_MISSING", JSONObject()) else null }
+        vm.rally(10_000, 22_000, AWAY)
+        vm.leave()
+        await("the refusal") { vm.analysis.value.markTrouble == MarkTrouble.NOT_TAKEN && !vm.analysis.value.sendingMarks }
+        vm.mark("A") { it.copy(marks = emptyList()) }
+        vm.sendMarks("A")
+        await("the end of the queue") { vm.analysis.value.markTrouble == null }
     }
 
     /** An end of the session is no word about a mark. The marks wait in the account's folder for its next login. */

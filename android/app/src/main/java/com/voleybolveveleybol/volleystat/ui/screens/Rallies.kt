@@ -255,6 +255,7 @@ fun RalliesScreen(
         ) {
             if (analysis.job?.mock == true) item(key = "demo") { DemoBanner(compact = true) }
             val jobProblem = analysis.jobProblem
+            val noAccess = jobProblem == JobLoad.NO_ACCESS || (jobProblem == null && analysis.ralliesLoad == RalliesLoad.NO_ACCESS)
             if (jobProblem != null) {
                 item(key = "no-job") { JobProblemNotice(jobProblem, onRetry) }
             } else if (analysis.ralliesLoad == RalliesLoad.UNREACHABLE) {
@@ -270,17 +271,17 @@ fun RalliesScreen(
                 // The server answered, and not with a list this app can read. Asking again would get the same answer.
                 item(key = "outdated") { Notice(stringResource(R.string.rallies_outdated_server), Tone.NEGATIVE) }
             }
-            if (jobProblem == null && analysis.ralliesLoad == RalliesLoad.NO_ACCESS) {
+            if (jobProblem == null && noAccess) {
                 // The server does not show the match to this account. Asking again gets the same answer.
                 item(key = "no-access") { Notice(stringResource(R.string.match_no_access), Tone.CAUTION) }
             }
             if (list == null) {
                 // The marks of the person are on this phone whatever the server says, and so is the list they were made on.
                 val unreachable = jobProblem == JobLoad.UNREACHABLE || (jobProblem == null && analysis.ralliesLoad == RalliesLoad.UNREACHABLE)
-                if (unreachable || (jobProblem != null && jobProblem != JobLoad.NO_ACCESS)) {
+                if (unreachable || jobProblem != null || noAccess) {
                     item(key = "marks") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MarksNotice(match.marking, analysis)
+                            MarksNotice(match.marking, analysis, noAccess = noAccess)
                             if (unreachable && onMark != null && match.marking?.jobId != null) SecondaryButton(markLabel(match), onMark, icon = R.drawable.ic_sports_volleyball)
                         }
                     }
@@ -294,7 +295,7 @@ fun RalliesScreen(
                     }
                 }
             } else {
-                item(key = "state") { ListState(list, analysis, scoresDiffer, statusPlace, onCheck = { checking = true }, onOpenReview = onOpenReview, onChangeRules = onChangeRules, match = match, onMark = onMark?.takeIf { analysis.job?.offersMarking == true }) }
+                item(key = "state") { ListState(list, analysis, scoresDiffer, statusPlace, onCheck = { checking = true }, onOpenReview = onOpenReview, onChangeRules = onChangeRules, match = match, noAccess = noAccess, onMark = onMark?.takeIf { !noAccess && analysis.job?.offersMarking == true }) }
                 items(lines(list), key = { line ->
                     when (line) {
                         is Line.PartStart -> "part-${line.opener}"
@@ -347,6 +348,8 @@ private fun ListState(
     onOpenReview: (Rally) -> Unit,
     onChangeRules: () -> Unit,
     match: MatchRecord,
+    /** The server does not show the match to this account, and the list is the one from before that answer. */
+    noAccess: Boolean,
     onMark: (() -> Unit)?,
 ) {
     // Marks on the phone, marks the server refused, or a serve without an end: the list lacks a rally the user has seen, so nobody
@@ -361,7 +364,7 @@ private fun ListState(
             else stringResource(R.string.rallies_count_rejected, list.rallies.size - rejected, rejected),
             style = MaterialTheme.typography.titleSmall,
         )
-        MarksNotice(match.marking, analysis)
+        MarksNotice(match.marking, analysis, noAccess = noAccess)
         if (list.rallies.isEmpty()) {
             // There is nothing to correct, to count or to confirm yet.
             if (onMark != null) PrimaryButton(markLabel(match), onMark, enabled = !analysis.ownCorrection, icon = R.drawable.ic_sports_volleyball)

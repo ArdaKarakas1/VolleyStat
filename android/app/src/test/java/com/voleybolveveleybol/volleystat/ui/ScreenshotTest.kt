@@ -808,6 +808,12 @@ class ScreenshotTest {
         shot("19_isaretle_bitti_acik", content = screen(open.copy(openServeMs = 5_520_000), 5_529_000, plays = false, ended = true))
         shot("19_isaretle_bitti", content = screen(between, 5_530_000, plays = false, ended = true))
         shot("19_isaretle_video_yok", content = screen(open, 368_000, plays = false, failed = true))
+        // The video comes from the server: a rally that is still open, the end of the match, a serve inside a listed rally, and no video any more.
+        shot("19_isaretle_sunucudan_acik_servis", content = screen(open, 368_000, plays = false, fromServer = true))
+        shot("19_isaretle_sunucudan_bitti", content = screen(base, 5_530_000, plays = false, ended = true, fromServer = true))
+        shot("19_isaretle_servis_ralli_icinde", content = screen(base.copy(openServeMs = 325_000), 326_000, plays = false))
+        shot("19_isaretle_sunucudan_video_silinmis", content = screen(waits, 340_000, AnalysisUi("m3", JobLoad.VIDEO_MISSING), plays = false, fromServer = true))
+        shot("19_isaretle_erisim_yok", content = screen(waits, 340_000, AnalysisUi("m3", JobLoad.NO_ACCESS), plays = false, of = watched.copy(noAccess = true)))
         // A phone on its side, and small phones with large text.
         shotOn("yan_19_isaretle_acik", "+w891dp-h411dp-land", content = screen(open, 368_000))
         shotOn("yan_19_isaretle_arada_koyu", "+w891dp-h411dp-land", dark = true, content = screen(between, 340_000))
@@ -815,6 +821,9 @@ class ScreenshotTest {
         shotOn("yan_kucuk_buyuk_yazi_19_isaretle_cakisma", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(clash, 370_000, plays = false))
         shotOn("yan_kucuk_buyuk_yazi_19_isaretle_sunucudan", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(first, 0, plays = false, fromServer = true))
         shotOn("kucuk_buyuk_yazi_19_isaretle_sunucudan", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(first, 0, plays = false, fromServer = true))
+        shotOn("yan_kucuk_buyuk_yazi_19_isaretle_donus_acik_servis", "+w568dp-h320dp-land", fontScale = 1.5f, content = screen(open, 368_000, plays = false))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_cakisma", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(clash, 370_000, plays = false))
+        shotOn("kucuk_buyuk_yazi_19_isaretle_donus_acik_servis", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000, plays = false))
         shotOn("kucuk_19_isaretle_acik", "+w320dp-h568dp-port", content = screen(open, 368_000))
         shotOn("kucuk_buyuk_yazi_19_isaretle_acik", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000))
         shotOn("kucuk_buyuk_yazi_19_isaretle_uzun_adlar", "+w320dp-h568dp-port", fontScale = 1.5f, content = screen(open, 368_000, of = longNames))
@@ -848,6 +857,14 @@ class ScreenshotTest {
         shot("07_isaretler_alinmiyor", content = status(waiting, job(AnalysisSummary.CANCELLED, mock = false, open = 0)))
         shot("07_isaretler_yalniz_telefonda", content = status(waiting, null, JobLoad.VIDEO_MISSING))
         shot("07_isaretler_baglanti_yok", content = status(waiting.copy(jobId = "j1"), null, JobLoad.UNREACHABLE))
+        shot("07_isaretler_erisim_yok", content = status(waiting, null, JobLoad.NO_ACCESS))
+        shot("07_isaretler_erisim_yok_koyu", dark = true, content = status(waiting, null, JobLoad.NO_ACCESS))
+        dialogShot("07_isaretler_telefondan_kaldir") {
+            ConfirmDialog(
+                stringResource(R.string.remove_from_phone_title), stringResource(R.string.remove_from_phone_body) + " " + stringResource(R.string.mark_only_here_no_access, 2),
+                stringResource(R.string.action_remove_from_phone), {}, {},
+            )
+        }
         // The person has seen the match to its end, or has confirmed the list.
         shot("07_elle_liste", content = status(Marking(jobId = "j1", atMs = 30_000, finished = true), byHand))
         shot("07_elle_liste_koyu", dark = true, content = status(Marking(jobId = "j1", atMs = 30_000, finished = true), byHand))
@@ -863,6 +880,9 @@ class ScreenshotTest {
         shot("11_ralli_listesi_acik_servis", content = list(decidedList, openServe))
         shot("11_ralli_listesi_baglanti_yok_isaretler") {
             RalliesScreen(finished.copy(marking = waiting.copy(jobId = "j1")), AnalysisUi("m1", JobLoad.UNREACHABLE), {}, {}, {}, {}, {}, {}, onMark = {})
+        }
+        shot("11_ralli_listesi_erisim_yok_isaretler") {
+            RalliesScreen(finished.copy(marking = waiting.copy(jobId = "j1")), AnalysisUi("m1", JobLoad.NO_ACCESS), {}, {}, {}, {}, {}, {}, onMark = {})
         }
         shotOn("12_ralli_ekle_uzun_bosluk", "+w411dp-h1100dp-port") {
             RallyEditorScreen(EditTarget.OfGap(300_000, 420_000), listState(waitingList), FakeControl(300_000).video, { _, _ -> }, {}, {}, { _, _ -> }, {}, onMark = {})

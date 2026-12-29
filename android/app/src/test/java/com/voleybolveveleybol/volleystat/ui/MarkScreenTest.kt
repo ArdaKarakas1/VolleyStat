@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,6 +33,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.drawToBitmap
 import androidx.lifecycle.Lifecycle
 import com.voleybolveveleybol.volleystat.AnalysisUi
+import com.voleybolveveleybol.volleystat.JobLoad
 import com.voleybolveveleybol.volleystat.MarkTrouble
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.RalliesLoad
@@ -70,7 +73,8 @@ class MarkScreenTest {
     @get:Rule val app = createAndroidComposeRule<ComponentActivity>()
 
     private val control = FakeControl()
-    private val match = MatchRecord("m1", "Kuzey", "Güney", 1L, LocalVideo("/none/m1.mp4", VideoSource.GALLERY, "m1.mp4", 3_110_000_000, "video/mp4", null, null, null, null))
+    private var match by mutableStateOf(MatchRecord("m1", "Kuzey", "Güney", 1L, LocalVideo("/none/m1.mp4", VideoSource.GALLERY, "m1.mp4", 3_110_000_000, "video/mp4", null, null, null, null)))
+    private val size = formatBytesInText(3_110_000_000)
     private var marking by mutableStateOf(Marking(jobId = "j1", durationMs = 600_000))
     private var analysis by mutableStateOf(AnalysisUi("m1"))
     private var lists = 0
@@ -394,6 +398,193 @@ class MarkScreenTest {
         play.performClick()
         app.waitForIdle()
         silent(text(R.string.mark_no_copy))
+    }
+
+    /** What the line about the source would hide: the end of the video, and a rally without an end. */
+    @Test fun atTheEndOfAVideoOfTheServerTheListIsTheWayOn() {
+        marking = marking.copy(marks = listOf(RallyMark(1_000, 9_000, HOME)))
+        control.positionMs = 600_000
+        control.ended = true
+        show(fromServer = true)
+        says(text(R.string.mark_ended))
+        says(text(R.string.mark_ended_next))
+        play.assertIsNotEnabled()
+        silent(text(R.string.mark_no_copy))
+        silent(text(R.string.mark_no_copy_size, size))
+        // The rally that was open when the video ended waits for its winner.
+        marking = marking.copy(marks = emptyList(), openServeMs = 590_000)
+        app.waitForIdle()
+        says(text(R.string.mark_ended_open))
+        silent(text(R.string.mark_no_copy_size, size))
+    }
+
+    /** The person comes back to an open rally, or taps a pause of the list far behind it. The video costs mobile data all the same. */
+    @Test fun anOpenRallyStandsBeforeTheSizeOfTheVideo() {
+        marking = marking.copy(openServeMs = 28_000, atMs = 30_000, listed = listOf(Span(10_000, 15_000)))
+        control.positionMs = 30_000
+        show(fromServer = true)
+        says(text(R.string.mark_still_open, 2))
+        says(text(R.string.mark_no_copy_size, size))
+        silent(text(R.string.mark_no_copy))
+        // A step shows no source, so the size stays until the match plays.
+        app.onNodeWithContentDescription(text(R.string.mark_back_3_description)).performClick()
+        app.waitForIdle()
+        says(text(R.string.mark_before_serve))
+        says(text(R.string.mark_no_copy_size, size))
+        app.onNodeWithContentDescription(text(R.string.mark_forward_10_description)).performClick()
+        app.waitForIdle()
+        says(text(R.string.mark_open_rally, 2))
+        says(text(R.string.mark_no_copy_size, size))
+        play.performClick()
+        app.waitForIdle()
+        says(text(R.string.mark_pick_winner))
+        silent(text(R.string.mark_no_copy_size, size))
+    }
+
+    /** A server that no longer has the video sends none, and neither does one that does not show the match to this account. */
+    @Test fun nobodyIsPromisedAVideoThatTheServerDoesNotSend() {
+        marking = marking.copy(listed = listOf(Span(10_000, 15_000)), marks = listOf(RallyMark(20_000, 29_000, HOME)))
+        control.positionMs = 40_000
+        analysis = AnalysisUi("m1", JobLoad.VIDEO_MISSING)
+        show(fromServer = true)
+        fun nothingComes() {
+            says(text(R.string.mark_next, 3))
+            listOf(text(R.string.mark_no_copy), text(R.string.mark_no_copy_size, size), text(R.string.mark_first_play, text(R.string.mark_serve))).forEach(::silent)
+        }
+        nothingComes()
+        says(text(R.string.mark_video_gone))
+        // The queue has heard it, and the screen has not read the job yet.
+        analysis = AnalysisUi("m1", markTrouble = MarkTrouble.VIDEO_GONE)
+        app.waitForIdle()
+        nothingComes()
+        says(text(R.string.mark_video_gone))
+        analysis = AnalysisUi("m1", JobLoad.NO_ACCESS)
+        match = match.copy(noAccess = true)
+        app.waitForIdle()
+        nothingComes()
+        silent(text(R.string.mark_video_gone))
+        // The account has its match back, and the video comes from the server again.
+        analysis = AnalysisUi("m1")
+        match = match.copy(noAccess = false)
+        app.waitForIdle()
+        says(text(R.string.mark_no_copy_size, size))
+        says(text(R.string.mark_no_copy))
+    }
+
+    /** The button that removes the match from the phone is not on this screen. What it takes along is said wherever the refusal is. */
+    @Test fun withoutAccessTheScreenSaysThatTheMarksAreOnlyHere() {
+        marking = marking.copy(marks = listOf(RallyMark(1_000, 9_000, HOME), RallyMark(20_000, 29_000, HOME, held = true)))
+        match = match.copy(noAccess = true)
+        control.positionMs = 40_000
+        show()
+        app.onNodeWithText(text(R.string.match_no_access)).performScrollTo().assertIsDisplayed()
+        app.onNodeWithText(text(R.string.mark_only_here_no_access, 1)).performScrollTo().assertIsDisplayed()
+        marking = marking.copy(marks = emptyList())
+        app.waitForIdle()
+        app.onNodeWithText(text(R.string.match_no_access)).assertExists()
+        silent(text(R.string.mark_only_here_no_access, 0))
+        marking = marking.copy(marks = listOf(RallyMark(1_000, 9_000, HOME)))
+        match = match.copy(noAccess = false)
+        app.waitForIdle()
+        silent(text(R.string.mark_only_here_no_access, 1))
+    }
+
+    /** One moment of the match and how the picture came to the screen. */
+    private class Case(val name: String, val marking: Marking, val atMs: Long, val ended: Boolean = false)
+
+    /**
+     * No line of the screen asks for a tap on a button that is off, in whatever state the person finds it. The long help below the
+     * buttons is left out: it says what to do when something happens, and it stands there the whole match.
+     */
+    @Test fun noLineAsksForAButtonThatIsOff() {
+        val listed = listOf(Span(10_000, 15_000), Span(100_000, 110_000))
+        val whole = marking.copy(listed = listed)
+        val cases = listOf(
+            Case("nothing marked", marking, 0),
+            Case("before the first rally", whole, 3_000),
+            Case("after a rally of the list", whole, 40_000),
+            Case("after a mark", whole.copy(marks = listOf(RallyMark(20_000, 29_000, HOME, held = true))), 40_000),
+            Case("after a mark that waits", whole.copy(marks = listOf(RallyMark(20_000, 29_000, HOME))), 40_000),
+            Case("before a mark that waits", marking.copy(marks = listOf(RallyMark(20_000, 29_000, HOME))), 1_000),
+            Case("near a rally", whole, 96_000),
+            Case("inside a rally", whole, 105_000),
+            Case("inside an interval that is no rally", whole.copy(listed = listed.map { it.copy(rejected = true) }), 105_000),
+            Case("an open rally", whole.copy(openServeMs = 28_000), 30_000),
+            Case("an open rally that is long", whole.copy(openServeMs = 20_000), 95_000),
+            Case("before the serve", whole.copy(openServeMs = 28_000), 20_000),
+            Case("before the serve and inside a rally", whole.copy(openServeMs = 28_000), 12_000),
+            Case("a rally in the way", whole.copy(openServeMs = 90_000), 100_000),
+            Case("an interval that is no rally in the way", whole.copy(listed = listed.map { it.copy(rejected = true) }, openServeMs = 90_000), 100_000),
+            Case("a serve inside a rally", whole.copy(openServeMs = 102_000), 104_000),
+            Case("the end", whole, 600_000, ended = true),
+            Case("the end with an open rally", whole.copy(openServeMs = 590_000), 600_000, ended = true),
+            Case("the end with a serve inside a rally", whole.copy(listed = listed + Span(580_000, 599_000), openServeMs = 590_000), 600_000, ended = true),
+        )
+        val worlds = mapOf(
+            "all is well" to AnalysisUi("m1"),
+            "the player has failed" to AnalysisUi("m1"),
+            "the server has no video" to AnalysisUi("m1", JobLoad.VIDEO_MISSING),
+            "the server takes no rally" to AnalysisUi("m1", markTrouble = MarkTrouble.NOT_TAKEN),
+            "no access" to AnalysisUi("m1", JobLoad.NO_ACCESS),
+        )
+        var turn by mutableStateOf(0)
+        var source by mutableStateOf(false)
+        var video by mutableStateOf(control)
+        app.setContent {
+            VolleyStatTheme {
+                key(turn) {
+                    MarkRalliesScreen(match, marking, analysis, video.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {}, fromServer = source)
+                }
+            }
+        }
+        val quoted = Regex("\"([^\"]+)\"")
+        val asked = mutableSetOf<String>()
+        fun on(label: String) = app.onAllNodes(hasClickAction() and hasText(label)).fetchSemanticsNodes().let { nodes ->
+            nodes.isNotEmpty() && nodes.none { SemanticsProperties.Disabled in it.config }
+        }
+        fun playIsOn() = app.onAllNodesWithContentDescription(text(R.string.editor_play)).fetchSemanticsNodes().none { SemanticsProperties.Disabled in it.config }
+        fun check(where: String) {
+            val help = text(R.string.mark_help, text(R.string.mark_back_10), text(R.string.mark_drop_serve), text(R.string.mark_serve), text(R.string.mark_undo))
+            val lines = app.onAllNodes(SemanticsMatcher("a text") { SemanticsProperties.Text in it.config && SemanticsActions.OnClick !in it.config })
+                .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.map { it.text }.filter { it != help }
+            lines.forEach { line ->
+                // The tap on Oynat comes first in such a line, and what follows is for the time after it.
+                val plays = Regex("\\boynat\\b") in line
+                if (plays) assertTrue("$where: '$line' and Oynat is off", playIsOn())
+                quoted.findAll(line).map { it.groupValues[1] }.filterNot { plays && it == text(R.string.mark_serve) }.forEach { label ->
+                    asked += label
+                    assertTrue("$where: '$line' and $label is off", on(label))
+                }
+                if (!plays && ("takımın adına bas." in line || line == text(R.string.mark_ended_open))) assertTrue("$where: '$line' and the names are off", on("Kuzey") && on("Güney"))
+            }
+        }
+        worlds.forEach { (world, ui) ->
+            listOf(false, true).forEach { server ->
+                cases.forEach { case ->
+                    listOf(false, true).forEach { begun ->
+                        val where = "${case.name}, $world, ${if (server) "from the server" else "from the phone"}, ${if (begun) "played" else "just opened"}"
+                        app.runOnIdle {
+                            source = server
+                            analysis = ui
+                            match = match.copy(noAccess = world == "no access")
+                            marking = case.marking
+                            video = FakeControl(case.atMs).also { it.ended = case.ended }
+                            turn++
+                        }
+                        app.waitForIdle()
+                        if (begun) {
+                            app.runOnIdle { video.playing = true }
+                            app.waitForIdle()
+                            app.runOnIdle { video.playing = false }
+                        }
+                        if (world == "the player has failed") app.runOnIdle { video.failed = true }
+                        app.waitForIdle()
+                        check(where)
+                    }
+                }
+            }
+        }
+        assertEquals("every button that a line can name was asked for", listOf(R.string.mark_serve, R.string.mark_drop_serve, R.string.mark_to_end, R.string.mark_back_10).map { text(it) }.toSet(), asked)
     }
 
     @Test fun theMatchIsFinishedOnceThePersonHasSeenItsEnd() {

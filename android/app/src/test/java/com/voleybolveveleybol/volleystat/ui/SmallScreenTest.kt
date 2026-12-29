@@ -1004,6 +1004,79 @@ class SmallScreenTest {
         }
     }
 
+    /**
+     * With large text on a small phone the steps take several rows, and the last one pushes the rare buttons off the first screen.
+     * While a line of the screen sends the person to "Servisi Sil", that button stands before the last row.
+     */
+    @Test fun theButtonThatALineNamesStandsBeforeTheLastRowOfSteps() {
+        val clash = whole.copy(openServeMs = 410_000)
+        val open = whole.copy(openServeMs = 640_000)
+        val side = Phone(568, 320, 1.5f)
+        fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y / density
+        val order = { top(R.string.mark_drop_serve) < top(R.string.mark_forward_10) }
+        listOf(side, side.copy(scale = 1f), large).forEach { phone ->
+            on(phone, content = { Marks(clash, 420_000, plays = false) }) { assertTrue("a rally in the way on $phone", order()) }
+            on(phone, content = { Marks(open, 645_000, plays = false) }) { assertTrue("a rally that is still open on $phone", order()) }
+            // In a rally that the person watches no line names the button, and the steps ahead are on.
+            on(phone, content = { Marks(open, 645_000) }) { assertFalse("an open rally on $phone", order()) }
+        }
+        // The bars of the system leave the steps three rows there. A rally in the way leaves only the steps back on, so the button follows them.
+        listOf(null, Bar.SIDE).forEach { bar ->
+            on(side, bar = bar, content = { Marks(clash, 420_000, plays = false) }) {
+                assertEquals("'${text(R.string.mark_drop_serve)}' without a scroll, bar $bar", 1f, word(text(R.string.mark_drop_serve)).let { shows(it) / tall(it) }, 0.05f)
+            }
+        }
+    }
+
+    /** The match runs into a rally and the rare buttons come up where a step was. The finger that is on its way to the step loses no serve. */
+    @Test fun aTapThatWasMeantForAStepDropsNoServe() {
+        var marking by mutableStateOf(whole.copy(openServeMs = 410_000))
+        val control = FakeControl(415_000).also { it.playing = true }
+        val drop = { button(text(R.string.mark_drop_serve)).performClick() }
+        on(Phone(568, 320, 1.5f), content = {
+            MarkRalliesScreen(match(), marking, quiet, control.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {})
+        }) {
+            compose.mainClock.autoAdvance = false
+            control.positionMs = 420_000
+            compose.mainClock.advanceTimeBy(100)
+            drop()
+            compose.mainClock.advanceTimeBy(100)
+            compose.mainClock.advanceTimeBy(1_000)
+            drop()
+            compose.mainClock.advanceTimeBy(100)
+            assertEquals("a thumb that taps the step once a second", 410_000L, marking.openServeMs)
+            compose.mainClock.advanceTimeBy(500)
+            drop()
+            assertEquals("whoever has read the line", null, marking.openServeMs)
+            // The second half of a double tap still meets the same two buttons, which rest.
+            compose.mainClock.advanceTimeBy(100)
+            fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y
+            assertTrue(top(R.string.mark_undo) < top(R.string.mark_forward_10))
+            compose.mainClock.advanceTimeBy(700)
+            assertTrue(top(R.string.mark_undo) > top(R.string.mark_forward_10))
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    /** The order that a return brought stays for that rally. A swap at the first step would put "Servisi Sil" under the thumb that steps on. */
+    @Test fun theButtonsOfARallyThatIsStillOpenStayWhereTheyAreUntilItIsFinished() {
+        var marking by mutableStateOf(whole.copy(openServeMs = 640_000))
+        val control = FakeControl(645_000)
+        on(Phone(568, 320, 1.5f), content = {
+            MarkRalliesScreen(match(), marking, quiet, control.video, onMark = { tap -> tap(marking)?.also { marking = it } }, onOpenList = {}, onBack = {})
+        }) {
+            fun top(label: Int) = button(text(label)).fetchSemanticsNode().positionInRoot.y
+            button(text(R.string.mark_forward_10)).performScrollTo().performClick()
+            assertEquals(655_000L, control.positionMs)
+            compose.waitForIdle()
+            assertTrue(top(R.string.mark_drop_serve) < top(R.string.mark_forward_10))
+            button(match().homeTeam).performScrollTo().performClick()
+            assertEquals(null, marking.openServeMs)
+            // The time of a second tap has to pass first.
+            compose.waitUntil(3_000) { top(R.string.mark_undo) > top(R.string.mark_forward_10) }
+        }
+    }
+
     /** The download is mobile data. Whoever can press Oynat has its size before their eyes. */
     @Test fun theSizeOfTheVideoStandsOnTheSmallestScreensWithLargeText() {
         val size = text(R.string.mark_no_copy_size, formatBytesInText(1_000))

@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,8 @@ import com.voleybolveveleybol.volleystat.ui.theme.LocalVsColors
 private const val LOW_WINDOW_DP = 720
 /** The rare buttons change their meaning with the state. A second tap that comes this fast was meant for the first one. */
 private const val DOUBLE_TAP_MS = 600L
+/** The rare buttons come up where a step was. They let a thumb that keeps tapping that step pass, and "Servisi Sil" drops no serve for it. */
+private const val MOVED_MS = 1_500L
 /** A mark on its way for less than this is not worth a line. */
 private const val WAIT_SHOWN_MS = 10_000L
 /** After this much of the video the line about a mark that was taken back has been read. */
@@ -104,8 +107,8 @@ internal const val MARK_BAR_TAG = "mark-bar"
 /** How the two team names stand. Both always get the same form, and no name is cut. */
 private enum class NameFit { USUAL, TIGHT, STACKED }
 
-/** Which rows of steps stand in one place. With large text on a small phone the last row leaves the bar, so that the video keeps its room. */
-private enum class StepRows { ALL, UPPER, LAST }
+/** Where the rare buttons stand among the rows of steps. */
+private const val RARE_ROW = -1
 
 /** What a rare tap did. The first line says it, until the next tap or [NEWS_MS] of the video. */
 private enum class News { DROPPED, UNDONE }
@@ -154,6 +157,9 @@ fun MarkRalliesScreen(
     var stopped by rememberSaveable { mutableStateOf(false) }
     var rareTaps by remember { mutableIntStateOf(0) }
     var resting by remember { mutableStateOf(false) }
+    var moved by remember { mutableStateOf(false) }
+    // The rally that the screen opened with. A line says how to finish it or drop it, until the person has done one of the two.
+    val openedWith by rememberSaveable { mutableStateOf(marking.openServeMs.takeIf { control?.playing != true }) }
     var refusedToDelete by remember { mutableStateOf<RallyMark?>(null) }
 
     // ----- What a tap does. It asks the marks again with the picture of this instant: the button was offered by the last look. -----
@@ -189,7 +195,7 @@ fun MarkRalliesScreen(
     }
     /** One of the two buttons under the lines. The next tap on them counts after a moment, and the form goes back to the video. */
     fun rare(act: () -> Unit) {
-        if (resting) return
+        if (resting || moved) return
         resting = true
         rareTaps++
         tapped()
@@ -261,16 +267,23 @@ fun MarkRalliesScreen(
     }
     val said = news?.takeIf { position - newsAtMs in 0 until NEWS_MS && state.step in setOf(MarkStep.FIRST, MarkStep.BETWEEN, MarkStep.INSIDE, MarkStep.OPEN) }
     val serveName = stringResource(R.string.mark_serve)
-    // The player can not start at a rally that is in the way, so the way out of it comes before the source.
-    val source = fromServer && !watched && state.step != MarkStep.CLASH
+    // No line asks for a tap on a button that is off. After a failure of the player every button is, but the one in the picture.
+    val failed = control?.failed == true
+    // The server sends no video that it no longer has, and none to an account it does not show the match to.
+    val nothingComes = fromServer && (match.noAccess || analysis.marksBarred == MarkTrouble.VIDEO_GONE)
+    // At a rally in the way and at the end of the video the player can not start, so the way on from there comes before the source.
+    val source = fromServer && !watched && !nothingComes && !over && state.step != MarkStep.CLASH
+    val size = stringResource(R.string.mark_no_copy_size, formatBytesInText(match.video.sizeBytes))
     val stillOpen = !begun && state.step == MarkStep.OPEN
     val free = state.step == MarkStep.FIRST || state.step == MarkStep.BETWEEN
-    // The rallies before the picture are on the server, and no mark says which one was the last.
-    val coming = marking.numberAt(position).takeIf { it > 1 && (state.step == MarkStep.FIRST || (free && !begun)) }
+    // The rallies before the picture are on the server, and no mark says which one was the last. Where nothing plays, the number of
+    // the next rally is all there is to say.
+    val coming = marking.numberAt(position).takeIf { (it > 1 || failed || nothingComes) && (state.step == MarkStep.FIRST || (free && !begun)) }
     val line = when {
         checkingCopy -> stringResource(R.string.mark_checking_copy)
-        // The size comes first: the video costs mobile data, and on a small phone the second line may need a scroll.
-        source -> stringResource(R.string.mark_no_copy_size, formatBytesInText(match.video.sizeBytes))
+        // The size comes first: the video costs mobile data, and on a small phone the second line may need a scroll. Only a rally
+        // that is still open comes before it.
+        source && marking.openServeMs == null -> size
         said == News.DROPPED -> stringResource(R.string.mark_dropped)
         said == News.UNDONE && state.number != null -> stringResource(R.string.mark_undone, state.number)
         stillOpen -> stringResource(R.string.mark_still_open, state.number ?: 0)
@@ -278,16 +291,20 @@ fun MarkRalliesScreen(
         free && !begun -> stringResource(R.string.mark_first_play, serveName)
         else -> firstLine(state, marking, match)
     }
+    val waits = marking.waiting > 0 && !match.noAccess
     val more = when {
         saveFailed -> stringResource(R.string.store_save_failed)
         checkingCopy -> null
+        source && marking.openServeMs != null -> size
+        failed && state.step != MarkStep.ENDED -> if (free && !source) marksLine(marking, analysis, position, waits, waitedLong) else null
         source -> stringResource(R.string.mark_no_copy)
+        nothingComes && !begun && free -> marksLine(marking, analysis, position, waits, waitedLong)
         // Nothing is marked any more, so the next step is the first one again.
         said == News.DROPPED && state.step == MarkStep.FIRST -> stringResource(R.string.mark_first, serveName)
         stillOpen -> stringResource(R.string.mark_still_open_help, stringResource(R.string.mark_drop_serve))
         coming != null && !begun -> stringResource(R.string.mark_first_play, serveName)
         coming != null -> serverScore(analysis, position) ?: stringResource(R.string.mark_first, serveName)
-        else -> secondLine(state, marking, analysis, position, waits = marking.waiting > 0 && !match.noAccess, waitedLong)
+        else -> secondLine(state, marking, analysis, position, waits, waitedLong)
     }
     val low = LocalConfiguration.current.screenHeightDp < LOW_WINDOW_DP * LocalDensity.current.fontScale
     // The lines have one or two rows each. They keep the room of four, so that the buttons below stay under the thumb. A small
@@ -321,7 +338,7 @@ fun MarkRalliesScreen(
         val style = MaterialTheme.typography.labelMedium
         if (showWhole(stepLabels, style, (room - 8.dp) / 5 - 8.dp)) 1 else if (showWhole(stepLabels, style, (room - 16.dp) / 3 - 8.dp)) 2 else 3
     }
-    val steps: @Composable (Dp, StepRows) -> Unit = { room, part ->
+    val stepRow: @Composable (Dp, Int) -> Unit = { room, row ->
         val count = stepRows(room)
         val wide = showWhole(stepLabels, MaterialTheme.typography.labelMedium, (room - 32.dp) / 5 - 8.dp)
         val on = control != null && !control.failed
@@ -349,19 +366,12 @@ fun MarkRalliesScreen(
             StepButton(stringResource(R.string.mark_forward_60), on && !stuck, stringResource(R.string.mark_forward_60_description)) { by(60_000) }
         }
         val gap = Arrangement.spacedBy(if (wide || count > 1) 8.dp else 2.dp)
-        val all = when (count) {
+        val parts = when (count) {
             1 -> listOf(listOf(back, play, ahead))
             2 -> listOf(listOf(back, play), listOf(ahead))
             else -> listOf(listOf(back), listOf(play), listOf(ahead))
-        }
-        val rows = when (part) {
-            StepRows.ALL -> all
-            StepRows.UPPER -> all.dropLast(1)
-            StepRows.LAST -> all.takeLast(1)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rows.forEach { row -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) { row.forEach { it() } } }
-        }
+        }[row]
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) { parts.forEach { it() } }
     }
     val high = if (low) 56.dp else 72.dp
     val teams: @Composable (NameFit) -> Unit = { fit ->
@@ -420,6 +430,34 @@ fun MarkRalliesScreen(
             }
         }
     }
+    // The lines name "Servisi Sil" at a rally in the way, at the end of the video when no name is on, and after a return to an open rally.
+    val dropNamed = marking.openServeMs != null &&
+        (state.step == MarkStep.CLASH || (state.step == MarkStep.ENDED_OPEN && !state.finish) || marking.openServeMs == openedWith)
+    // The rows of steps that stand in the form, and the rare buttons below them. With large text on a small phone the steps take
+    // several rows and push the rare buttons off the first screen. The button that a line names goes before the rows that can wait:
+    // where the player can not start, only the steps back stay above it.
+    val stepsAndRare: @Composable (Dp, IntRange) -> Unit = { room, rows ->
+        val place = when {
+            !dropNamed || stepRows(room) == 1 -> rows.last + 1
+            rows.first > 0 || state.step == MarkStep.OPEN -> rows.last
+            else -> 1
+        }
+        var rareAt by remember { mutableIntStateOf(place) }
+        LaunchedEffect(place) {
+            if (place != rareAt) {
+                // The buttons go back down only after the time of a second tap, which would meet a step in their place.
+                if (place > rareAt) delay(DOUBLE_TAP_MS)
+                rareAt = place
+                moved = true
+                delay(MOVED_MS)
+            }
+            moved = false
+        }
+        // Each row keeps its key, so that the focus of a screen reader goes with its button.
+        (rows.filter { it < rareAt } + RARE_ROW + rows.filter { it >= rareAt }).forEach { row ->
+            key(row) { if (row == RARE_ROW) rareRow(room) else stepRow(room, row) }
+        }
+    }
     val listButton = remember { BringIntoViewRequester() }
     val rest: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -440,7 +478,10 @@ fun MarkRalliesScreen(
             if (state.step == MarkStep.ENDED) PrimaryButton(openList, onOpenList) else SecondaryButton(openList, onOpenList)
         }
         // The marks wait until the server shows the match again. The words are those of every other screen of the match.
-        if (match.noAccess) Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+        if (match.noAccess) {
+            Notice(stringResource(R.string.match_no_access), Tone.CAUTION)
+            if (marking.waiting > 0) Notice(stringResource(R.string.mark_only_here_no_access, marking.waiting), Tone.CAUTION)
+        }
         marking.refused.forEach { mark ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Notice(refusedText(marking, mark), Tone.CAUTION)
@@ -482,8 +523,7 @@ fun MarkRalliesScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     teams(nameFit(match, room))
                     serveButton()
-                    steps(room, StepRows.ALL)
-                    rareRow(room)
+                    stepsAndRare(room, 0 until stepRows(room))
                 }
             }
             rest()
@@ -493,12 +533,13 @@ fun MarkRalliesScreen(
         val fit = nameFit(match, room)
         // Two long names below each other and the steps would leave a small phone no room for the video.
         val stepsInForm = low && fit == NameFit.STACKED
-        val lastInForm = low && !stepsInForm && stepRows(room) > 1
+        // With large text on a small phone the last row of steps leaves the bar, so that the video keeps its room.
+        val inBar = if (stepsInForm) 0 else if (low && stepRows(room) > 1) stepRows(room) - 1 else stepRows(room)
         FlowScaffold(
             title = stringResource(R.string.mark_title), onBack = onBack, formScroll = form,
             // The two taps of every rally are the lowest buttons, where the thumb is.
             actions = {
-                if (!stepsInForm) steps(room, if (lastInForm) StepRows.UPPER else StepRows.ALL)
+                if (inBar > 0) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { repeat(inBar) { stepRow(room, it) } }
                 teams(fit)
                 serveButton()
             },
@@ -506,8 +547,7 @@ fun MarkRalliesScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 picture(Modifier)
                 lines(Modifier.heightIn(min = linesHigh))
-                if (stepsInForm || lastInForm) steps(room, if (lastInForm) StepRows.LAST else StepRows.ALL)
-                rareRow(room)
+                if (inBar < stepRows(room)) stepsAndRare(room, inBar until stepRows(room)) else rareRow(room)
             }
             rest()
         }
@@ -547,23 +587,28 @@ private fun serverScore(analysis: AnalysisUi, position: Long): String? = analysi
     rally.scoreAfter?.let { stringResource(R.string.mark_server_score, rally.sequence, it.set, it.home, it.away) }
 }
 
+/** How the marks and the score stand on the server. */
+@Composable
+private fun marksLine(marking: Marking, analysis: AnalysisUi, position: Long, waits: Boolean, waitedLong: Boolean): String? = when {
+    waits && analysis.marksBarred == MarkTrouble.VIDEO_GONE -> stringResource(R.string.mark_video_gone)
+    waits && analysis.marksBarred == MarkTrouble.NOT_TAKEN -> stringResource(R.string.mark_not_taken)
+    waits && (waitedLong || analysis.markTrouble == MarkTrouble.RETRYING) -> stringResource(R.string.mark_waiting, marking.waiting)
+    else -> serverScore(analysis, position)
+}
+
 /** The help for the next tap, or how the marks and the score stand on the server. */
 @Composable
 private fun secondLine(state: MarkState, marking: Marking, analysis: AnalysisUi, position: Long, waits: Boolean, waitedLong: Boolean): String? = when (state.step) {
     MarkStep.FIRST -> stringResource(R.string.mark_first_next)
-    MarkStep.BETWEEN -> when {
-        waits && analysis.markTrouble == MarkTrouble.VIDEO_GONE -> stringResource(R.string.mark_video_gone)
-        waits && analysis.markTrouble == MarkTrouble.NOT_TAKEN -> stringResource(R.string.mark_not_taken)
-        waits && (waitedLong || analysis.markTrouble == MarkTrouble.RETRYING) -> stringResource(R.string.mark_waiting, marking.waiting)
-        else -> serverScore(analysis, position)
-    }
+    MarkStep.BETWEEN -> marksLine(marking, analysis, position, waits, waitedLong)
     MarkStep.NEAR -> stringResource(R.string.mark_near_help)
     MarkStep.INSIDE -> stringResource(R.string.mark_inside_help, stringResource(R.string.mark_to_end))
     MarkStep.OPEN -> if (state.long) stringResource(R.string.mark_long, stringResource(R.string.mark_back_10)) else stringResource(R.string.mark_pick_winner)
     // In a rally of the list the serve can not move to this moment.
     MarkStep.BEFORE_SERVE -> if (state.serve) stringResource(R.string.mark_before_serve_help, stringResource(R.string.mark_serve)) else null
-    MarkStep.CLASH -> stringResource(R.string.mark_clash_help, stringResource(R.string.mark_drop_serve))
-    MarkStep.ENDED_OPEN -> stringResource(R.string.mark_ended_open)
+    // A serve that lies in a rally of the list makes no rally of its own, so the names are off.
+    MarkStep.CLASH -> stringResource(if (state.finish) R.string.mark_clash_help else R.string.mark_serve_inside, stringResource(R.string.mark_drop_serve))
+    MarkStep.ENDED_OPEN -> if (state.finish) stringResource(R.string.mark_ended_open) else stringResource(R.string.mark_serve_inside, stringResource(R.string.mark_drop_serve))
     MarkStep.ENDED -> stringResource(R.string.mark_ended_next)
 }
 
@@ -653,16 +698,20 @@ private fun MarkBar(marking: Marking, position: Long) {
 /**
  * What another screen of the match says while rallies are not on the server: they wait on the phone, the server refused them, or
  * their serve has no end. The count of the list and of the report lacks them. [analysis] is what the app knows about the job:
- * nobody is asked to wait for a request that the app does not send, or to go to a screen that is not open to them.
+ * nobody is asked to wait for a request that the app does not send, or to go to a screen that is not open to them. With [noAccess]
+ * the server does not show the match to this account, and the one button left for it takes the marks along.
  */
 @Composable
-fun MarksNotice(marking: Marking?, analysis: AnalysisUi?, onReport: Boolean = false) {
+fun MarksNotice(marking: Marking?, analysis: AnalysisUi?, onReport: Boolean = false, noAccess: Boolean = false) {
     if (marking == null) return
-    val shut = analysis?.markingShut == true
+    val shut = noAccess || analysis?.markingShut == true
     if (marking.waiting > 0) {
-        val waits = if (onReport) R.string.mark_waiting_report else when (analysis?.marksBarred) {
-            MarkTrouble.VIDEO_GONE -> R.string.mark_only_here
-            MarkTrouble.NOT_TAKEN -> R.string.mark_not_taken_list
+        val barred = analysis?.marksBarred
+        val waits = when {
+            noAccess -> R.string.mark_only_here_no_access
+            onReport -> R.string.mark_waiting_report
+            barred == MarkTrouble.VIDEO_GONE -> R.string.mark_only_here
+            barred == MarkTrouble.NOT_TAKEN -> R.string.mark_not_taken_list
             else -> R.string.mark_waiting_list
         }
         Notice(stringResource(waits, marking.waiting), Tone.CAUTION)
