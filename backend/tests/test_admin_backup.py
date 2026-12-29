@@ -401,11 +401,21 @@ def test_a_folder_that_no_server_looked_into_is_said(storage, folder, tmp_path, 
         also_in(second)]
     assert also_in(folder) not in out
     storage.rename(tmp_path / "eski")
-    # Before the server starts, neither folder was looked into.
-    assert said_of_copies(command("status", on=after)[1])[-6:] == not_looked_into(second) + not_looked_into(folder)
+    # Before the server starts, the command reads the folder of the setting itself.
+    seen = [f"Kopya klasörü: {folder}", f"En yeni kopya: {described(copy_in(folder))}"]
+    assert said_of_copies(command("status", on=after)[1]) == [*seen, *not_looked_into(second)]
+    folder.rename(tmp_path / "ayar")
+    assert said_of_copies(command("status", on=after)[1]) == [
+        seen[0], f"{folder} klasörü şu anda yok, diski takılı olmayabilir.", NO_COPY, *not_looked_into(second),
+        *not_looked_into(folder)]
+    (tmp_path / "ayar").rename(folder)
     looking = backup.Keeper(after, connector(after / backup.DATABASE), folder, VERSION)
     looking.run_once()
     delete_user(after)
+    # The copy that is known counts all the same.
+    assert said_of_copies(command("status", on=after)[1])[2:] == [
+        "Silinen bilgileri hâlâ tutan kopya: 1", f"  {folder}: 1",
+        "Sunucu çalışırken bu klasörlere ulaşınca yeni bir kopya alır ve eski kopyaları siler.", *not_looked_into(second)]
     looking.run_once()
     said = said_of_copies(command("status", on=after)[1])
     assert said == [f"Kopya klasörü: {folder}", f"En yeni kopya: {described(copy_in(folder))}", *not_looked_into(second)]
@@ -414,7 +424,7 @@ def test_a_folder_that_no_server_looked_into_is_said(storage, folder, tmp_path, 
     assert said_of_copies(command("status", on=after)[1])[2:] == ["Silinen bilgileri hâlâ tutan kopya: 0"]
 
 
-def test_a_folder_of_another_system_can_be_forgotten(storage, folder, command):
+def test_a_folder_of_another_system_can_be_forgotten(storage, folder, command, monkeypatch):
     """The old server ran on Windows. This system would take the path for a name in its own folder."""
     command("backup", "--to", folder)
     execute(storage, "UPDATE backup_state SET unseen_folders = ?", r'["D:\\volleystat"]')
@@ -424,6 +434,12 @@ def test_a_folder_of_another_system_can_be_forgotten(storage, folder, command):
         r"Komut D:\volleystat klasöründe bulamadığı kopyaların kaydını sildi.",
         "Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil."], [])
     assert said_of_copies(command("status")[1])[-1] == "Silinen bilgileri hâlâ tutan kopya: 0"
+    # Every other name is one of this system.
+    copy_in(folder).unlink()
+    monkeypatch.chdir(folder.parent)
+    assert command("backup", "--forget", folder.name)[:2] == (0, [
+        f"Komut {folder} klasöründe bulamadığı kopyaların kaydını sildi.",
+        "Sunucu bu kopyaları artık aramaz. Diski bulursan klasördeki adında volleystat geçen bütün dosyaları sil."])
 
 
 def test_a_restore_of_a_folder_names_its_newest_copy(storage, folder, tmp_path, command):
@@ -641,7 +657,7 @@ def test_the_status_of_newer_copies_after_a_restore(storage, folder, tmp_path, c
         f"Bu veritabanından daha yeni bilgi taşıyabilen kopya: 2. En yenisi: {newest}",
         "Biri bir şey silene kadar sunucu bu kopyalara dokunmaz. Bir oyuncunun takımdan ayrılması da silme sayılır. Ondan sonra"
         " sunucu bu kopyaları da siler. Onlardan birini istiyorsan README dosyasındaki Yedek ve geri yükleme bölümünü izle.",
-        *(["Silinen bilgileri hâlâ tutan kopya: 0"] if passed else not_looked_into(folder))]
+        "Silinen bilgileri hâlâ tutan kopya: 0"]
     delete_user(after)
     said = said_of_copies(command("status", on=after)[1])
     assert f"  {folder}: {3 if passed else 2}" in said and not [line for line in said if "daha yeni bilgi" in line]

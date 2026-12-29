@@ -1103,7 +1103,8 @@ def test_no_copy_goes_for_room_when_the_database_is_damaged(storage, folder, cop
     caplog.clear()
     looking.run_once()
     assert names(folder) == kept and Path(checked[0]) == storage / backup.DATABASE and len(checked) == 1
-    assert "failed" in said(caplog)[-1] and "did not touch the newest copy" in said(caplog)[-1]
+    assert said(caplog)[-1].startswith(f"The database {storage / backup.DATABASE} or its new copy failed the check (")
+    assert "did not touch the newest copy" in said(caplog)[-1]
     with pytest.raises(backup.Refused) as refused:
         copies.keep(folder, at_once=True)
     assert refused.value.code == "DAMAGED" and names(folder) == kept
@@ -1403,6 +1404,8 @@ def test_a_second_file_with_another_schema_gets_no_name(storage, folder, copies,
     with pytest.raises(backup.Refused) as refused:
         copies.keep(folder, at_once=True)
     assert refused.value.code == "COPY_DAMAGED" and len(asked) == 2 and names(folder) == []
+    assert str(refused.value) == (f"The new copy in {folder} failed its check, and the server removed it. It did not touch the"
+                                  " newest copy that was there before.")
 
 
 @pytest.mark.parametrize("same", [True, False])

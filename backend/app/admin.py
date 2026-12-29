@@ -396,10 +396,14 @@ def _backup_status(db_path: Path, storage: Path, running: bool, last: tuple[Path
                       f" Sunucu son açılışta {last[0]} klasörünü kullandı." if last is not None and last[0] else ""))
         except backup.Refused as problem:
             say(problem)
-    if folder is not None:
-        say(copies_of_it.obstacle(folder))
-    mark, known = copies_of_it.known()
     unseen = copies_of_it.unseen()
+    if folder is not None:
+        problem = copies_of_it.obstacle(folder)
+        say(problem)
+        if problem is None:
+            # This command reads the folder itself.
+            unseen = backup.beside(folder, unseen)
+    mark, known = copies_of_it.known()
     if folder is not None:
         known = sorted(known + copies_of_it.unknown(folder), key=lambda copy: copy.name, reverse=True)
     later = backup.newer(known, time.time())
@@ -410,7 +414,7 @@ def _backup_status(db_path: Path, storage: Path, running: bool, last: tuple[Path
               " Ondan sonra sunucu bu kopyaları da siler. Onlardan birini istiyorsan README dosyasındaki Yedek ve geri yükleme"
               " bölümünü izle.")
     outdated = [copy for copy in known if copy.mark != mark]
-    # Nobody knows how many there are in a folder that no server looked into, so a 0 would be a guess.
+    # A 0 would be a guess as long as nobody looked into one of the folders.
     if outdated or known and not unseen:
         print(f"Silinen bilgileri hâlâ tutan kopya: {len(outdated)}")
     full = True

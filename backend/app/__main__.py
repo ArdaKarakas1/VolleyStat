@@ -8,7 +8,8 @@ One server uses a storage folder at a time (storagelock.py): a second one on the
 error before it binds a port.
 
 VOLLEYSTAT_BACKUP_DIR names a folder for daily copies of the database (backup.py). Without it the server makes none. It
-still replaces the copies that `python -m app.admin backup --to FOLDER` made, after somebody deleted something.
+still replaces the copies that `python -m app.admin backup --to FOLDER` made, after somebody deleted something. After a
+restore it leaves the folders of such copies alone until the command ran once more for each of them.
 """
 import argparse
 import logging

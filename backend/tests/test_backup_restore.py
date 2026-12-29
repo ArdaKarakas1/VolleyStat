@@ -414,7 +414,7 @@ def holding(folder, text: str) -> list[Path]:
 @pytest.fixture
 def line(storage, folder, fake_clock, monkeypatch):
     monkeypatch.setattr(backup, "same_disk", lambda *_: False)
-    # The clock of the test is years off, and a copy from the future is named only when no other is there.
+    # The clock of the test is years off, and a restore names no copy from the future.
     monkeypatch.setattr(backup.time, "time", fake_clock.time)
     made = Line(storage, folder, fake_clock)
     # A deletion before every copy, as in any database that is in use.
@@ -772,6 +772,31 @@ def test_the_empty_place_of_a_disk_is_no_folder_that_the_server_looked_into(line
     assert refused.value.code == "NOT_KNOWN"
 
 
+def test_a_folder_that_shows_an_unfinished_file_alone_was_looked_into(line, folder, second):
+    """The first copy there died, and its file holds every row that the database had."""
+    line.restore(line.run(1)[0])
+    plug(second)
+    for path in files(second):
+        path.unlink()
+    (second / f"{backup._UNFINISHED}{line.copies._storage_id()}-0a1b2c3d.raw").write_bytes(b"giden")
+    line.run(1)
+    assert list(second.iterdir()) == [] and line.copies.unseen() == ()
+
+
+def test_the_folders_of_a_restore_do_not_close_a_new_one(line, folder, second, tmp_path, caplog):
+    line.restore(line.run(1)[0])
+    new, missing = tmp_path / "yeni", tmp_path / "yok"
+    new.mkdir()
+    assert line.copies.keep(new, at_once=True).problem is None and len(files(new)) == 1
+    assert set(line.copies.unseen()) == {folder, second}
+    # The log says it of the folders that the copy knew, and of no other.
+    caplog.clear()
+    backup.Keeper(line.storage, connector(line.storage / backup.DATABASE), missing, VERSION, line.clock).run_once()
+    said = [[place for place in (missing, second) if str(place) in text] for text in caplog.messages
+            if "is not there" in text and "not looked into it since the restore" not in text]
+    assert said == [[missing]]
+
+
 def test_a_folder_under_its_other_name_was_looked_into(line, folder, second, tmp_path):
     line.restore(line.run(1)[0])
     plug(second)
@@ -813,7 +838,10 @@ def test_a_copy_from_the_future_is_never_offered_as_the_newer_one(line, folder, 
     caplog.clear()
     line.run(1)
     offered = [text for text in caplog.messages if "newer than this database" in text]
-    assert len(offered) == bool(newer) and all("database: 2." in text and str(newer[-1]) in text for text in offered)
+    assert offered == [
+        "Copies that can be newer than this database: 2. The server leaves them alone until somebody deletes something. A"
+        " player who leaves a team deletes something too. Then they go like every older copy. The newest is"
+        f" {path}. The README says how to restore it (Yedek ve geri yükleme)." for path in newer[-1:]]
     assert str(ahead) not in caplog.text and ahead.exists()
     line.delete("eski")
     line.run(1)

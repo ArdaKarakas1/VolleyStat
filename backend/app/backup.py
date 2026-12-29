@@ -282,7 +282,7 @@ def same_folder(one: Path, other: Path) -> bool:
         return _spelling(str(one)) == _spelling(str(other))
 
 
-def _beside(folder: Path, others: tuple[Path, ...]) -> tuple[Path, ...]:
+def beside(folder: Path, others: tuple[Path, ...]) -> tuple[Path, ...]:
     """The others without this folder."""
     return tuple(other for other in others if not same_folder(other, folder))
 
@@ -443,7 +443,7 @@ def _damage(db) -> str | None:
 def _strip(db) -> None:
     """Delete what no copy holds. The paths of the folders outlive their rows."""
     folders = [Path(row[0]) for row in db.execute("SELECT DISTINCT folder FROM backup_copies ORDER BY folder")]
-    _remember(db, dict.fromkeys([*folders, *_state(db).unseen]))
+    _remember(db, [*folders, *_state(db).unseen])
     for table in STRIPPED:
         db.execute(f"DELETE FROM {table}")
 
@@ -577,7 +577,7 @@ class Backups:
             mark, copies = self.known()
             copies = [copy for copy in copies if copy.folder == folder]
             unseen = self.unseen()
-            left = _beside(folder, unseen)
+            left = beside(folder, unseen)
             if not copies and left == unseen:
                 raise Refused("NOT_KNOWN", folder=folder)
             gone = [copy for copy in copies if not copy.path.is_file()]
@@ -641,7 +641,7 @@ class Backups:
                  else _placed(copy, state) for copy in _copies_in(folder, state.storage_id)}
         unfinished = {path.name: Copy(folder, path.name, 0.0, state.storage_id, state.mark, 0, False)
                       for path in folder.glob(f"{_UNFINISHED}{state.storage_id}-*")}
-        if (rows or _beside(folder, state.unseen) != state.unseen) and not found and not unfinished:
+        if (rows or beside(folder, state.unseen) != state.unseen) and not found and not unfinished:
             # Unfinished files without a copy are from the first try. When the folder lies where it lay then, somebody
             # tidied up, or another disk of the same make stands there. The server goes on, and their rows stay as those
             # of another disk.
@@ -663,7 +663,7 @@ class Backups:
         new = [replace(copy, disk=disk) for name, copy in found.items()
                if name not in rows or not rows[name].whole or rows[name].disk != disk]
         unseen = self.unseen()
-        left = _beside(folder, unseen)
+        left = beside(folder, unseen)
         if new or gone & rows.keys() or left != unseen:
             with self._connect(write=True) as db:
                 self._forget(db, folder, gone)
@@ -1173,4 +1173,4 @@ def _settle(unfinished: Path, storage: Path, source: Path) -> Restored:
     another = [copy for copy in others if copy.folder == source.absolute().parent and copy.storage_id != now.storage_id]
     return Restored(copied_at, *counted, len(videos), len(missing), len(unknown), _newest_of(stays), _newest_of(goes),
                     another[0].name if another else None, tuple(unseen),
-                    now.unseen if named is None else _beside(named, now.unseen))
+                    now.unseen if named is None else beside(named, now.unseen))

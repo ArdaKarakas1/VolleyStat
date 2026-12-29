@@ -130,7 +130,7 @@ Operatör veritabanının kopyalarını açtıysa sunucu her silmeden sonra kopy
 
 - Sunucu silmeden sonra 15 saniye içinde yeni bir kopya almaya başlar ve yeni kopya tamamlanınca silmeden önceki kopyaların hepsini siler. Silme isteği yeni kopyayı beklemez. O anda bir kopya sürüyorsa yanıt en çok yaklaşık 3 saniye gecikir. Bir kopya başarısız olduysa sunucu 10 dakika sonra yeniden dener.
 - Kopya klasörü yerinde yoksa sunucu bunu günlüğe yazar, eski kopyaları veritabanında kayıtlı tutar ve klasör geri gelince işi tamamlar. Bu kayıt sunucu yeniden başlayınca da durur.
-- Operatör eski bir kopyayı geri yüklediyse sunucu daha yeni kopyalara geri yüklemeden sonraki ilk silmeye kadar dokunmaz. O silmeden sonra sunucu onları da siler.
+- Operatör eski bir kopyayı geri yüklediyse sunucu biri bir şey silene kadar daha yeni kopyalara dokunmaz. Ondan sonra sunucu onları da siler. Geri yüklenen sunucu kopyanın bildiği her klasöre bir kez bakar ve silmeyi orada da uygular. Kopya klasörü ayarı olmayan sunucu o klasörlere ancak operatör `backup --to` komutunu çalıştırınca döner.
 - Kopya oturumları, telefon anahtarlarını, tek kullanımlık kodları, davetleri, katılma denemelerini ve videoları içermez.
 - Sunucu bir kopyayı işletim sisteminin silme çağrısıyla siler. SSD silinen baytları bir süre tutabilir ve bulut hizmeti eşitlediği klasörün eski sürümlerini saklayabilir. Sunucu ikisini de denetleyemez.
 
