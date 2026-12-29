@@ -247,7 +247,10 @@ fun VolleyStatApp(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val analysis by viewModel.analysis.collectAsStateWithLifecycle()
     val nav = rememberNavController()
-    val route = nav.currentBackStackEntryAsState().value?.destination?.route
+    val screen = nav.currentBackStackEntryAsState().value
+    val route = screen?.destination?.route
+    // Every screen of a match names it, and the round of the lists leaves the match of an open screen alone.
+    SideEffect { viewModel.openMatch = screen?.arguments?.getString("id") }
     val scheme = MaterialTheme.colorScheme
     // The one place that keeps the display on, for every screen of the app.
     val view = LocalView.current

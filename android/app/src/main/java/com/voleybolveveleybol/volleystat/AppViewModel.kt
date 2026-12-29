@@ -74,6 +74,7 @@ import com.voleybolveveleybol.volleystat.data.copyRecording
 import com.voleybolveveleybol.volleystat.data.dropAccess
 import com.voleybolveveleybol.volleystat.data.keepAccess
 import android.graphics.Bitmap
+import com.voleybolveveleybol.volleystat.model.mergeServerMatches
 import com.voleybolveveleybol.volleystat.model.normalizeUsername
 import com.voleybolveveleybol.volleystat.model.status
 import com.voleybolveveleybol.volleystat.model.uploadFormat
@@ -395,8 +396,16 @@ data class TeamRead(
     val recentJoins: Int? = null,
 )
 
+/**
+ * What the app knows about the account's matches on the server since it started. "Henüz maç yok" is true only after [READ], because
+ * the phone alone does not know what another phone sent. A server that has no list to read counts as FAILED.
+ */
+enum class MatchList { UNREAD, READ, FAILED }
+
 data class AppUiState(
     val matches: List<MatchRecord> = emptyList(),
+    /** An answer stays READ when a later question fails: the lists show the last state the server gave. */
+    val matchList: MatchList = MatchList.UNREAD,
     val teams: List<Team> = emptyList(),
     val draft: Draft = Draft(),
     /**
@@ -1182,34 +1191,89 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var refreshJob: Job? = null
 
     /**
-     * Asks the server once about every match that waited for it when the phone last looked: a job that was queued or ran,
-     * and a file without a job, which gets its first one here. The lists ask when they open and on every resume, and nothing
-     * asks while the app is in the background. A call during a round changes nothing: the round reads the same matches.
+     * The match on whose screens the person is, or null on every other screen. The app tells it with every step (VolleyStatApp):
+     * a round takes no record away under an open screen, which would close without a word.
+     */
+    @Volatile var openMatch: String? = null
+
+    /**
+     * Asks the server for the matches of the account and brings the phone's records together with them (mergeServerMatches). Then it
+     * asks by name about each match that stays here and is not in the answer, and about each file without a job, which gets its first
+     * one here. The lists ask when they open and on every resume, and nothing asks while the app is in the background. A call during a
+     * round changes nothing: the round reads the same matches.
+     *
+     * A server before 0.14 has no list. The round then asks about every match that waited for the server when the phone last looked:
+     * a job that was queued or ran, and a file without a job.
      *
      * An answer counts only for the account that asked and for a match that still says what it said when the question left:
-     * the status screen may know more by now, and a removed match does not come back. A failure shows nothing, because
-     * nobody asked for anything here, and the lists keep the last state the server gave.
+     * the status screen may know more by now, and a removed match does not come back. A failure shows nothing while the lists have
+     * matches, because nobody asked for anything here, and the lists keep the last state the server gave.
+     *
+     * While the question about the data of app 0.7 is open nothing asks: the old data can hold the videos of these matches, and the
+     * records of the account wait for it.
      */
     fun refreshMatches() {
         val token = session?.token ?: return
-        if (refreshJob?.isActive == true) return
+        if (refreshJob?.isActive == true || _state.value.account.legacy != null) return
         val api = api()
-        fun waiting(match: MatchRecord) = match.status == MatchStatus.ANALYZING || match.status == MatchStatus.FILE_ACCEPTED
         refreshJob = viewModelScope.launch {
+            suspend fun <T> question(ask: () -> T): Result<T> = withContext(Dispatchers.IO) {
+                try {
+                    Result.success(ask())
+                } catch (error: IOException) {
+                    Result.failure(error)
+                } catch (error: JSONException) {
+                    Result.failure(error)
+                }
+            }
+            /** No answer came. The next question would wait as long for the same nothing. */
+            fun Throwable?.lostConnection() = this is IOException && this !is ApiException
+
+            _state.update { if (it.matchList == MatchList.FAILED) it.copy(matchList = MatchList.UNREAD) else it }
+            val known = _state.value.matches
+            val list = question { api.matches(refreshTimeoutMs) }
+            if (session?.token != token) return@launch
+            var unlisted = emptyList<String>()
+            val listed = list.getOrNull()
+            if (listed != null) {
+                change { state ->
+                    if (session?.token != token) return@change state
+                    val upload = state.upload
+                    val merged = mergeServerMatches(state.matches, known, listed, upload?.takeIf { it.running }?.matchId, openMatch)
+                    unlisted = merged.ask
+                    // The server has the whole video of an upload that stopped here, so nothing is left to say about how it stopped.
+                    val arrived = upload?.running == false && merged.matches.any { it.localId == upload.matchId && it.check != null }
+                    state.copy(matches = merged.matches, matchList = MatchList.READ, upload = if (arrived) null else upload)
+                }
+            } else {
+                _state.update { if (session?.token != token || it.matchList == MatchList.READ) it else it.copy(matchList = MatchList.FAILED) }
+                if (list.exceptionOrNull().lostConnection()) return@launch
+            }
+
+            for (id in unlisted) {
+                val asked = _state.value.matches.firstOrNull { it.localId == id } ?: continue
+                val matchId = asked.session.serverMatchId ?: continue
+                val error = question { api.findMatch(matchId, refreshTimeoutMs) }.exceptionOrNull()
+                if (session?.token != token) return@launch
+                fun take(transform: (MatchRecord) -> MatchRecord) = change { state ->
+                    if (session?.token != token || state.upload?.let { it.running && it.matchId == id } == true) state
+                    else state.copy(matches = state.matches.map { if (it == asked) transform(it) else it })
+                }
+                when ((error as? ApiException)?.code) {
+                    "NOT_A_MEMBER" -> take { it.copy(noAccess = true) }
+                    "MATCH_NOT_FOUND" -> take { it.lost() }
+                    else -> if (error.lostConnection()) return@launch
+                }
+            }
+
+            // The list has the state of every job. Without it each one is asked about.
+            fun waiting(match: MatchRecord) = match.status == MatchStatus.FILE_ACCEPTED || (listed == null && match.status == MatchStatus.ANALYZING)
             // One "no analyzer" speaks for every match of the round.
             var analyzer = true
             for (id in _state.value.matches.filter(::waiting).map { it.localId }) {
                 val asked = _state.value.matches.firstOrNull { it.localId == id }?.takeIf(::waiting) ?: continue
                 val videoId = asked.check?.videoId ?: continue
-                val answer = withContext(Dispatchers.IO) {
-                    try {
-                        Result.success(jobOf(api, videoId, startIfMissing = analyzer, timeoutMs = refreshTimeoutMs))
-                    } catch (error: IOException) {
-                        Result.failure(error)
-                    } catch (error: JSONException) {
-                        Result.failure(error)
-                    }
-                }
+                val answer = question { jobOf(api, videoId, startIfMissing = analyzer, timeoutMs = refreshTimeoutMs) }
                 if (session?.token != token) return@launch
                 fun take(transform: (MatchRecord) -> MatchRecord) = change { state ->
                     if (session?.token != token) state
@@ -1218,11 +1282,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val error = answer.exceptionOrNull()
                 val job = answer.getOrNull()
                 when {
-                    job != null -> if (job.summary != asked.analysis) take { it.copy(analysis = job.summary) }
+                    job != null -> if (job.summary != asked.analysis) take { it.withAnalysis(job.summary) }
                     (error as? ApiException)?.code == "NOT_A_MEMBER" -> take { it.copy(noAccess = true) }
                     (error as? ApiException)?.code == "MODEL_NOT_CONFIGURED" -> analyzer = false
-                    // No answer came. The next matches would wait as long for the same nothing.
-                    error is IOException && error !is ApiException -> return@launch
+                    error.lostConnection() -> return@launch
                 }
             }
         }
@@ -3314,7 +3377,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     matches = stored.matches, teams = stored.teams, draft = stored.draft, detailQuestions = stored.detailQuestions, earlyEnds = stored.knownEarlyEnds(), upload = null, readingVideo = false, readingRecording = null,
                     recordingLengths = emptyMap(), recordingCopy = null,
                     captureEnded = false, videoRead = false, sourceProblem = null, removalProblem = null, saveFailed = false, recordings = listRecordings(), account = account(it.account),
-                    serverTeams = TeamsUi(), phoneCopies = emptyMap(), checkingCopy = null,
+                    serverTeams = TeamsUi(), phoneCopies = emptyMap(), checkingCopy = null, matchList = MatchList.UNREAD,
                 )
             }
         }

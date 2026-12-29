@@ -18,6 +18,7 @@ import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRecord
 import com.voleybolveveleybol.volleystat.model.Settings
 import com.voleybolveveleybol.volleystat.model.Team
+import com.voleybolveveleybol.volleystat.model.UploadSession
 import com.voleybolveveleybol.volleystat.model.VideoSource
 import com.voleybolveveleybol.volleystat.ui.SlowGallery
 import okhttp3.mockwebserver.Dispatcher
@@ -25,6 +26,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -1374,6 +1376,65 @@ class AppViewModelAccountTest {
         vm.loginAndWait("veli")
         assertNull(vm.state.value.account.legacy)
         assertTrue(vm.state.value.matches.isEmpty())
+    }
+
+    private fun listed(id: String, name: String) = JSONObject().put("id", id).put("homeTeamName", name).put("awayTeamName", "Konuk")
+        .put("name", JSONObject.NULL).put("playedOn", JSONObject.NULL).put("venue", JSONObject.NULL).put("kind", "TRAINING")
+        .put("rules", JSONObject().put("setsToWin", 3).put("setTarget", 25).put("decidingSetTarget", 15).put("winBy", 2).put("decidingSetNumber", 5))
+        .put("status", "PERSONAL").put("createdAt", "2026-12-29T10:00:00Z").put("upload", JSONObject.NULL).put("video", JSONObject.NULL).put("analysis", JSONObject.NULL)
+    private fun list(vararg entries: JSONObject) = ok(JSONObject().put("matches", JSONArray(entries.toList())))
+    private fun asked(key: String) = seen.count { it.key == key }
+
+    /** The old data holds the video of a match the server's list also names. */
+    @Test fun theMatchListWaitsForTheAnswerAboutTheOldData() {
+        val recording = writeLegacy()
+        val store = LocalStore(File(files, "volleystat.json"))
+        val old = store.load().let { it.copy(matches = it.matches.map { match -> match.copy(session = UploadSession("sha", "server-old", "upload-old", 10)) }) }
+        store.save(old)
+        on("GET /matches") { list(listed("server-old", "Eski Ev"), listed("server-new", "Yeni Ev")) }
+        TestAccounts.device(context, Settings(welcomeSeen = true))
+        val vm = viewModel()
+        vm.loginAndWait("ali")
+        assertNotNull(vm.state.value.account.legacy)
+        vm.refreshMatches()
+        settle()
+        assertEquals("nothing asks while the question is open", 0, asked("GET /matches"))
+        assertEquals(MatchList.UNREAD, vm.state.value.matchList)
+
+        vm.answerLegacy(move = true)
+        await("the move") { vm.state.value.account.legacy == null }
+        vm.refreshMatches()
+        await("the list") { vm.state.value.matchList == MatchList.READ }
+        assertEquals("one card per match", listOf("server-new", "old"), vm.state.value.matches.map { it.localId })
+        assertNotNull("the match keeps its video", vm.state.value.matches.last().video)
+        assertFalse(recording.exists())
+    }
+
+    /** The list of the first account answers after the second one signed in. */
+    @Test fun aLateListReachesNeitherAccount() {
+        val release = CountDownLatch(1)
+        on("GET /matches") { request ->
+            if ("token-ali" in request.getHeader("Authorization").orEmpty()) { release.await(8, TimeUnit.SECONDS); list(listed("of-ali", "Ali Ev")) } else list(listed("of-veli", "Veli Ev"))
+        }
+        TestAccounts.device(context, Settings(welcomeSeen = true, accountSeen = true, legacyHandled = true))
+        val vm = viewModel()
+        vm.loginAndWait("ali")
+        vm.refreshMatches()
+        await("the question") { asked("GET /matches") == 1 }
+        vm.logoutAndWait()
+        vm.loginAndWait("veli")
+        vm.refreshMatches()
+        await("the list of the second account") { vm.state.value.matchList == MatchList.READ }
+        release.countDown()
+        settle()
+        assertEquals(listOf("of-veli"), vm.state.value.matches.map { it.localId })
+        assertTrue(TestAccounts.space(context, "user-ali").store.load().matches.isEmpty())
+
+        // The first account comes back: the app has read nothing for it yet.
+        vm.logoutAndWait()
+        assertEquals(MatchList.UNREAD, vm.state.value.matchList)
+        vm.loginAndWait("ali")
+        assertEquals(MatchList.UNREAD to emptyList<Any>(), vm.state.value.matchList to vm.state.value.matches)
     }
 
     @Test fun keepingTheOldDataLeavesItWhereItIsAndAsksNoMore() {

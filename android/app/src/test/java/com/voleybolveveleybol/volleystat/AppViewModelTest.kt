@@ -22,6 +22,7 @@ import com.voleybolveveleybol.volleystat.model.EarlyEnd
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchPart
 import com.voleybolveveleybol.volleystat.model.MatchRecord
+import com.voleybolveveleybol.volleystat.model.Marking
 import com.voleybolveveleybol.volleystat.model.MatchReport
 import com.voleybolveveleybol.volleystat.model.MatchRules
 import com.voleybolveveleybol.volleystat.model.MatchStatus
@@ -2587,6 +2588,8 @@ class AppViewModelTest {
 
     // ----- The lists ask the server once when they open and on every resume -----
 
+    // The stand-in has no list unless a test gives it one, as a server before 0.14: the round then asks about every match that waits.
+    private val list = "GET /matches"
     private fun latest(id: String) = "GET /videos/video-$id/analyses/latest"
     private fun start(id: String) = "POST /videos/video-$id/analyses"
     private fun summary(id: String, state: String) = AnalysisSummary("j$id", state, mock = true, reviewOpen = 2, reviewTotal = 2)
@@ -2613,7 +2616,7 @@ class AppViewModelTest {
         assertEquals(MatchStatus.NEEDS_REVIEW, vm.stateOf("A"))
         assertEquals("PROCESSING", vm.state.value.matches.single { it.localId == "B" }.analysis!!.state)
         settle()
-        assertEquals("a file without a job gets one, and a finished match is not asked about", listOf(latest("A"), latest("B"), latest("C"), start("C")), requests.toList())
+        assertEquals("a file without a job gets one, and a finished match is not asked about", listOf(list, latest("A"), latest("B"), latest("C"), start("C")), requests.toList())
         assertEquals("the phone keeps the new states", listOf("NEEDS_REVIEW", "PROCESSING", "QUEUED"), TestAccounts.space(context).store.load().matches.take(3).map { it.analysis!!.state })
 
         // Nothing asks by itself. The next resume does.
@@ -2624,7 +2627,7 @@ class AppViewModelTest {
         vm.refreshMatches()
         await("the next round") { latest("C") in requests }
         settle()
-        assertEquals("A waits for the user now, and C has its job", listOf(latest("B"), latest("C")), requests.toList())
+        assertEquals("A waits for the user now, and C has its job", listOf(list, latest("B"), latest("C")), requests.toList())
     }
 
     @Test fun aFailedLookAtTheServerChangesNothingAndSaysNothing() {
@@ -2637,7 +2640,7 @@ class AppViewModelTest {
         vm.refreshMatches()
         await("the lost connection") { latest("D") in requests }
         settle()
-        assertEquals(before, vm.state.value)
+        assertEquals("the app knows that it has read no list, and nothing else changed", before.copy(matchList = MatchList.FAILED), vm.state.value)
         assertFalse("without a connection the other matches wait for the next resume", latest("E") in requests)
         assertFalse(requests.any { it.startsWith("POST") })
     }
@@ -2651,7 +2654,7 @@ class AppViewModelTest {
         vm.refreshMatches()
         await("the last question") { latest("B") in requests }
         settle()
-        assertEquals(listOf(latest("A"), start("A"), latest("B")), requests.toList())
+        assertEquals(listOf(list, latest("A"), start("A"), latest("B")), requests.toList())
         assertEquals(listOf(MatchStatus.FILE_ACCEPTED, MatchStatus.FILE_ACCEPTED), listOf("A", "B").map { vm.stateOf(it) })
     }
 
@@ -2666,7 +2669,7 @@ class AppViewModelTest {
         vm.refreshMatches()
         await("the next question") { requests.isNotEmpty() }
         settle()
-        assertEquals("the user starts it again on the status screen, and nobody asks about it before", listOf(latest("B")), requests.toList())
+        assertEquals("the user starts it again on the status screen, and nobody asks about it before", listOf(list, latest("B")), requests.toList())
     }
 
     @Test fun aLateAnswerDoesNotReplaceANewerState() {
@@ -2712,7 +2715,7 @@ class AppViewModelTest {
         settle()
         assertEquals(listOf("B"), vm.state.value.matches.map { it.localId })
         assertEquals(listOf("B"), TestAccounts.space(context).store.load().matches.map { it.localId })
-        assertEquals("a match that is gone is not asked about", listOf(latest("A"), latest("B")), requests.toList())
+        assertEquals("a match that is gone is not asked about", listOf(list, latest("A"), latest("B")), requests.toList())
     }
 
     @Test fun aMatchTheServerNoLongerShowsIsMarked() {
@@ -2766,5 +2769,157 @@ class AppViewModelTest {
         vm.watchAnalysis("A")
         await("both starts") { keys.size == 2 }
         assertEquals("the server keeps a key per video and answers both with one job", 1, keys.toSet().size)
+    }
+
+    // ----- The list of the account's matches (server 0.14, ADR-0126) -----
+
+    private fun videoJson(id: String) = JSONObject().put("id", "video-$id").put("videoId", "video-$id").put("status", "READY").put("sizeBytes", 5_000)
+        .put("quality", JSONObject().put("rejectCode", JSONObject.NULL).put("warnings", JSONArray()).put("media", JSONObject.NULL))
+
+    /** Match server-[id] as the server's list names it: with its video when [state] or [sent] says so. */
+    private fun entry(id: String, state: String? = null, sent: Boolean = state != null, uploadId: String? = null, confirmed: Boolean = false) = JSONObject()
+        .put("id", "server-$id").put("homeTeamName", "Ev $id").put("awayTeamName", "Misafir $id").put("name", JSONObject.NULL).put("playedOn", JSONObject.NULL)
+        .put("venue", JSONObject.NULL).put("kind", "TRAINING").put("rules", rulesJson(MatchRules.FIVB)).put("status", "PERSONAL").put("createdAt", "2026-12-29T10:00:00Z")
+        .put("upload", if (uploadId == null) JSONObject.NULL else JSONObject().put("uploadId", uploadId).put("nextOffset", 4).put("sizeBytes", 10).put("status", "UPLOADING").put("videoId", JSONObject.NULL))
+        .put("video", if (sent) videoJson(id) else JSONObject.NULL)
+        .put("analysis", if (state == null) JSONObject.NULL else job("j$id", "video-$id", state).put("listConfirmed", confirmed))
+
+    private fun matches(vararg entries: JSONObject) = ok(JSONObject().put("matches", JSONArray(entries.toList())))
+    private fun find(id: String) = "GET /matches/server-$id"
+    private fun AppViewModel.round() {
+        refreshMatches()
+        await("the end of the round") { state.value.matchList != MatchList.UNREAD }
+        settle()
+    }
+    private val AppViewModel.ids get() = state.value.matches.map { it.localId }
+
+    @Test fun aNewPhoneFillsItsListWithTheMatchesOfTheAccount() {
+        on(list) { matches(entry("A", "COMPLETE", confirmed = true), entry("B", "PROCESSING"), entry("C", sent = true), entry("D", uploadId = "u-D"), entry("E")) }
+        on(latest("C")) { refuse(404, "ANALYSIS_NOT_FOUND") }
+        on(start("C")) { ok(job("jC", "video-C", "QUEUED")) }
+        val vm = viewModel(StoredState())
+        assertEquals("before the answer the app claims nothing", MatchList.UNREAD, vm.state.value.matchList)
+        vm.round()
+        await("the first job of C") { vm.stateOf("server-C") == MatchStatus.ANALYZING }
+        assertEquals(
+            listOf(MatchStatus.REPORT_READY, MatchStatus.ANALYZING, MatchStatus.ANALYZING, MatchStatus.UPLOAD_UNFINISHED, MatchStatus.NO_SERVER_VIDEO),
+            listOf("A", "B", "C", "D", "E").map { vm.stateOf("server-$it") },
+        )
+        assertEquals("the list has the state of every job, and only the file without one is asked about", listOf(list, latest("C"), start("C")), requests.toList())
+        assertEquals("the matches are there without a connection too", vm.state.value.matches, TestAccounts.space(context).store.load().matches)
+    }
+
+    @Test fun anAccountWithoutAMatchIsKnownToHaveNoneOnlyAfterTheAnswer() {
+        val answer = CountDownLatch(1)
+        on(list) { answer.await(8, TimeUnit.SECONDS); matches() }
+        val vm = viewModel(StoredState())
+        vm.refreshMatches()
+        await("the question") { list in requests }
+        assertEquals(MatchList.UNREAD, vm.state.value.matchList)
+        answer.countDown()
+        await("the answer") { vm.state.value.matchList == MatchList.READ }
+        on(list) { refuse(500, "INTERNAL") }
+        vm.round()
+        assertEquals("the lists show the last state the server gave", MatchList.READ, vm.state.value.matchList)
+    }
+
+    @Test fun withoutAConnectionTheRoundEndsAtOnceAndTheNextOneTriesAgain() {
+        on(list) { MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "QUEUED"))))
+        vm.round()
+        assertEquals(MatchList.FAILED, vm.state.value.matchList)
+        assertEquals("nobody asks about a match", setOf(list), requests.toSet())
+        assertEquals("and nothing is lost", listOf("A"), vm.ids)
+
+        val answer = CountDownLatch(1)
+        on(list) { answer.await(8, TimeUnit.SECONDS); matches(entry("A", "NEEDS_REVIEW")) }
+        vm.refreshMatches()
+        await("the second question") { vm.state.value.matchList == MatchList.UNREAD }
+        answer.countDown()
+        await("its answer") { vm.stateOf("A") == MatchStatus.NEEDS_REVIEW }
+        assertEquals(MatchList.READ, vm.state.value.matchList)
+    }
+
+    @Test fun aServerWithoutAListKeepsTheRoundOfToday() {
+        on(list) { refuse(405, "METHOD_NOT_ALLOWED") }
+        on(latest("A")) { ok(job("jA", "video-A", "COMPLETE")) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "PROCESSING"))))
+        vm.round()
+        assertEquals(MatchList.FAILED, vm.state.value.matchList)
+        assertEquals(MatchStatus.REPORT_READY, vm.stateOf("A"))
+        assertEquals(listOf(list, latest("A")), requests.toList())
+    }
+
+    @Test fun aMatchRemovedDuringTheListQuestionDoesNotComeBack() {
+        val answer = holding(list) { matches(entry("A", "COMPLETE"), entry("B", "COMPLETE")) }
+        on("DELETE /matches/server-A") { MockResponse().setResponseCode(204) }
+        val vm = viewModel(StoredState(matches = listOf(stored("A", "COMPLETE"))))
+        vm.refreshMatches()
+        await("the question") { list in requests }
+        vm.removeMatch("A") {}
+        await("the removal") { vm.ids.isEmpty() }
+        answer.countDown()
+        await("the answer") { vm.state.value.matchList == MatchList.READ }
+        assertEquals(listOf("server-B"), vm.ids)
+    }
+
+    /** The app asks about it by name, because the list says only that it is not there. */
+    @Test fun aMatchTheListLacksIsMarkedByWhatTheServerSaysAboutItAlone() {
+        on(list) { matches() }
+        on(find("A")) { refuse(403, "NOT_A_MEMBER") }
+        on(find("B")) { refuse(404, "MATCH_NOT_FOUND") }
+        on(find("C")) { refuse(500, "INTERNAL") }
+        on(find("D")) { MockResponse().setResponseCode(404).setBody("<html>no such page</html>") }
+        val vm = viewModel(StoredState(matches = listOf("A", "B", "C", "D").map { stored(it, "COMPLETE") }))
+        vm.round()
+        await("the last question") { find("D") in requests }
+        settle()
+        assertEquals(
+            listOf(MatchStatus.NO_ACCESS, MatchStatus.GONE, MatchStatus.REPORT_READY, MatchStatus.REPORT_READY),
+            listOf("A", "B", "C", "D").map { vm.stateOf(it) },
+        )
+        assertEquals("the marks are kept", listOf(true, true), TestAccounts.space(context).store.load().matches.take(2).map { it.noAccess || it.gone })
+
+        // The next round does not ask again about a match that is gone, and a list that names it clears the mark.
+        requests.clear()
+        on(list) { matches(entry("A", "COMPLETE")) }
+        vm.round()
+        await("the last question") { find("D") in requests }
+        settle()
+        assertEquals(listOf(list, find("C"), find("D")), requests.toList())
+        assertEquals(MatchStatus.REPORT_READY, vm.stateOf("A"))
+    }
+
+    @Test fun aCopyLeavesTheListWithItsMatchButNotWhileItsScreenIsOpen() {
+        on(list) { matches(entry("A", "COMPLETE"), entry("B", "COMPLETE")) }
+        val vm = viewModel(StoredState())
+        vm.round()
+        assertEquals(listOf("server-A", "server-B"), vm.ids)
+
+        // Another phone deletes both. The person reads the report of the first one here.
+        on(list) { matches() }
+        on(find("A")) { refuse(404, "MATCH_NOT_FOUND") }
+        vm.openMatch = "server-A"
+        vm.round()
+        await("the mark") { vm.state.value.matches.singleOrNull()?.gone == true }
+        assertEquals("the open screen says what happened", listOf("server-A"), vm.ids)
+        vm.openMatch = null
+        vm.round()
+        assertEquals("back on the lists the match is gone", emptyList<String>(), vm.ids)
+    }
+
+    /** The first phone marks the match while the second one confirms its list. */
+    @Test fun aListConfirmedElsewhereFinishesTheMarkingInTheListAndInTheSingleAnswer() {
+        val marked = stored("A", "PROCESSING").copy(marking = Marking(atMs = 5_000))
+        on(list) { matches(entry("A", "COMPLETE", confirmed = true)) }
+        val vm = viewModel(StoredState(matches = listOf(marked)))
+        vm.round()
+        assertTrue(vm.state.value.matches.single().marking!!.finished)
+
+        on(list) { refuse(405, "METHOD_NOT_ALLOWED") }
+        on(latest("A")) { ok(job("jA", "video-A", "COMPLETE").put("listConfirmed", true)) }
+        val older = viewModel(StoredState(matches = listOf(marked)))
+        older.round()
+        assertTrue(older.state.value.matches.single().marking!!.finished)
     }
 }
