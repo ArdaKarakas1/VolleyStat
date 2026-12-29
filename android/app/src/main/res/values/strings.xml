@@ -382,7 +382,7 @@
     <!-- Slice B4: 409 QUOTA_EXCEEDED, scope PERSONAL, reason UNFINISHED_UPLOAD. Every account opened without an operator code meets it. -->
     <string name="upload_one_unfinished">Bu hesabın bitmemiş bir kişisel video yüklemesi var. Sunucu bu hesaptan aynı anda tek bir bitmemiş kişisel yükleme kabul eder. O yükleme bitince ya da sunucu onu silince bu videoyu yeniden gönderebilirsin. Sunucu bir gün boyunca parça almayan yüklemeyi siler.</string>
     <!-- The same after the app has read the account's matches: the other match stands on that list. -->
-    <string name="upload_one_unfinished_listed">Bu hesabın bitmemiş bir kişisel video yüklemesi var. Sunucu bu hesaptan aynı anda tek bir bitmemiş kişisel yükleme kabul eder. O yükleme bitince bu videoyu yeniden gönderebilirsin. O yüklemeyi istemiyorsan maçını Maçlar listesinden silebilirsin. Sunucu bir gün boyunca parça almayan yüklemeyi kendisi siler.</string>
+    <string name="upload_one_unfinished_listed">Bu hesabın bitmemiş bir kişisel video yüklemesi var. Sunucu bu hesaptan aynı anda tek bir bitmemiş kişisel yükleme kabul eder. O yükleme bitince bu videoyu yeniden gönderebilirsin. O yüklemeyi istemiyorsan Maçlar listesinden o maçı açıp silebilirsin. Sunucu bir gün boyunca parça almayan yüklemeyi kendisi siler.</string>
     <!-- The server had this match and no longer has it. The buttons below start the upload again or remove the match (action_cancel_upload). -->
     <string name="upload_gone">Sunucuda bu maçın yüklemesi yok. Bu maçı başka bir telefondan sildiysen yüklemeyi iptal edebilirsin. Yeniden denersen uygulama maçı sunucuda yeniden açar ve videoyu baştan gönderir.</string>
     <string name="upload_storage_full">Bu videonun yüklemesi ve varsa süren öteki yüklemeler bitince sunucunun diskindeki boş yer %1$s sınırının altına inerdi. Sunucu bu yüzden yüklemeyi durdurdu. Video telefonunda kalır. Yüklemeyi sonra yeniden deneyebilirsin.</string>
@@ -731,6 +731,7 @@
     <string name="report_details_way">Doğrulamada bu soruları yanıtlayabilir ya da yanıtını değiştirebilirsin.</string>
     <string name="report_stats">Maç İstatistikleri</string>
     <string name="report_team_stats">Takım İstatistikleri</string>
+    <string name="report_status_body">Maçı oradan silebilirsin.</string>
     <string name="report_player_stats">Oyuncu İstatistikleri</string>
     <string name="report_coverage">Veri Güvenilirliği</string>
     <string name="report_review_video">Rallileri Doğrula</string>

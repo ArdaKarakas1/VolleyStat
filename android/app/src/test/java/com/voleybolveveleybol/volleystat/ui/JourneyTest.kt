@@ -6,9 +6,11 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -26,7 +28,12 @@ import com.voleybolveveleybol.volleystat.MainActivity
 import com.voleybolveveleybol.volleystat.R
 import com.voleybolveveleybol.volleystat.model.LocalVideo
 import com.voleybolveveleybol.volleystat.model.MatchRules
+import com.voleybolveveleybol.volleystat.model.SetScore
 import com.voleybolveveleybol.volleystat.model.VideoSource
+import com.voleybolveveleybol.volleystat.partJson
+import okhttp3.mockwebserver.MockResponse
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -114,6 +121,73 @@ class JourneyTest {
         app.onNodeWithText(text(R.string.matches_empty_title)).assertIsDisplayed()
         tap(R.string.nav_home)
         app.onNodeWithText(text(R.string.home_new_match_body)).assertIsDisplayed()
+    }
+
+    /** The first phone is gone, or the app was installed again: the account brings its match, and the person can still give its place back. */
+    @Test fun aLoginOnAnEmptyPhoneShowsTheMatchAndItsReportAndTheDeletionFreesIt() {
+        fun ok(json: JSONObject) = MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json").setBody(json.toString())
+        fun value(number: Int?) = JSONObject().put("value", number ?: JSONObject.NULL).put("status", if (number == null) "UNKNOWN" else "MEASURED")
+        fun team(points: Int) = JSONObject().put("points", value(points)).put("attackPoints", value(null)).put("blockPoints", value(null))
+            .put("aces", value(null)).put("opponentErrors", value(null))
+        val analyzer = JSONObject().put("id", "motion-baseline").put("kind", "BASELINE")
+        val job = JSONObject().put("id", "j1").put("videoId", "video-1").put("state", "COMPLETE").put("analyzer", analyzer).put("mock", false)
+            .put("counts", JSONObject().put("rallies", 5).put("reviewOpen", 0).put("reviewTotal", 5)).put("listConfirmed", true)
+        val report = JSONObject().put("jobId", "j1").put("analyzer", analyzer).put("mock", false).put("verificationStatus", "VERIFIED").put("ralliesMayBeMissing", false)
+            .put("rallies", JSONObject().put("proposed", 5).put("total", 5).put("userCreated", 0).put("verified", 5).put("rejected", 0).put("unresolved", 0).put("open", 0))
+            .put("score", JSONObject().put("status", "MEASURED").put("stoppedAtRally", JSONObject.NULL).put("unplacedRallies", 0)
+                .put("matches", JSONArray(listOf(partJson(listOf(SetScore(1, 3, 2, false)))))))
+            .put("teams", JSONObject().put("home", team(3)).put("away", team(2))).put("players", JSONArray())
+            .put("unattributed", JSONObject().put("home", 3).put("away", 2))
+            .put("coverage", JSONArray(listOf(JSONObject().put("metricId", "RALLY_WINNER").put("eligibleN", 5).put("observedN", 5).put("verifiedN", 5).put("status", "MEASURED"))))
+        standIn.add("deneme.oyuncu", "Deneme Oyuncu", "uzun bir şifre 42")
+        standIn.matches = JSONArray().put(
+            JSONObject().put("id", "server-1").put("homeTeamName", "A Takımı").put("awayTeamName", "B Takımı").put("name", JSONObject.NULL)
+                .put("playedOn", "2026-11-12").put("venue", JSONObject.NULL).put("kind", "TRAINING")
+                .put("rules", JSONObject().put("setsToWin", 3).put("setTarget", 25).put("decidingSetTarget", 15).put("winBy", 2).put("decidingSetNumber", 5))
+                .put("status", "PERSONAL").put("createdAt", "2026-11-12T18:00:00Z").put("upload", JSONObject.NULL)
+                .put("video", JSONObject().put("id", "video-1").put("status", "READY").put("sizeBytes", 1_000).put("quality", JSONObject()))
+                .put("analysis", job)
+        )
+        standIn.answers["GET /videos/video-1/analyses/latest"] = { ok(job) }
+        standIn.answers["GET /matches/server-1/report"] = { ok(report) }
+        standIn.answers["DELETE /matches/server-1"] = { standIn.matches = JSONArray(); MockResponse().setResponseCode(204) }
+
+        ViewModelProvider(app.activity)[AppViewModel::class.java].baseUrlOverride = standIn.baseUrl
+        tap(R.string.action_start)
+        waitFor(text(R.string.start_body))
+        tap(R.string.action_login)
+        app.onNode(hasSetTextAction() and hasText(text(R.string.field_username))).performTextInput("deneme.oyuncu")
+        app.onNode(hasSetTextAction() and hasText(text(R.string.field_password))).performTextInput("uzun bir şifre 42")
+        app.onNode(hasClickAction() and hasText(text(R.string.action_login))).performClick()
+
+        waitFor(text(R.string.home_new_match_body))
+        tap(R.string.nav_matches)
+        waitFor(text(R.string.status_report_ready))
+        app.onNodeWithText("A Takımı - B Takımı").performClick()
+        waitFor(text(R.string.report_verification_done))
+        app.onNodeWithText("3-2").assertIsDisplayed()
+
+        // The way to the deletion and back leads to the one report there is.
+        fun openStatus() {
+            app.onNode(hasClickAction() and hasText(text(R.string.report_status_body))).performScrollTo().performClick()
+            waitFor(text(R.string.action_open_report))
+        }
+        openStatus()
+        tap(R.string.action_open_report)
+        waitFor(text(R.string.report_verification_done))
+        app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
+        app.waitForIdle()
+        app.onNodeWithText("A Takımı - B Takımı").performClick()
+        waitFor(text(R.string.report_verification_done))
+        openStatus()
+        app.onNodeWithContentDescription(text(R.string.action_delete_match)).performClick()
+        app.onNodeWithText(text(R.string.delete_body_no_phone_video)).assertIsDisplayed()
+        app.onNode(hasClickAction() and hasText(text(R.string.action_delete)) and hasAnyAncestor(isDialog())).performClick()
+
+        waitFor(text(R.string.home_no_matches))
+        assertEquals(1, standIn.requests.count { it.first == "DELETE /matches/server-1" })
+        tap(R.string.nav_matches)
+        waitFor(text(R.string.matches_empty_title))
     }
 
     @Test fun newMatchNeedsTwoDifferentTeamsBeforeTheVideoStep() {

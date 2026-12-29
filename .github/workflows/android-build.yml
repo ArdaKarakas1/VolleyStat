@@ -99,7 +99,7 @@ jobs:
           VOLLEYSTAT_E2E_VIDEO: ${{ runner.temp }}/clip.mp4
         run: ./gradlew --no-daemon :app:testDebugUnitTest --tests '*E2eTest*'
       - name: The end-to-end tests must have run, not skipped
-        run: python tools/require_tests_ran.py android/app/build/test-results/testDebugUnitTest 25
+        run: python tools/require_tests_ran.py android/app/build/test-results/testDebugUnitTest 27
       # The demo analyzer always finds rallies. The way out of an analysis that finds none needs the analyzer of a real server
       # and a picture that stands still. The demo server gives its port back first.
       - name: A server whose analysis finds no rally

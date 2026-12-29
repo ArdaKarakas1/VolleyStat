@@ -421,6 +421,9 @@ fun ReportScreen(
                         RowDivider()
                     }
                     ListRow(R.drawable.ic_info, stringResource(R.string.definitions_title), null, { pointTypesOpen = true })
+                    RowDivider()
+                    // The lists open a match with a report here, so this row is the way to its deletion.
+                    ListRow(R.drawable.ic_fact_check, stringResource(R.string.status_title), stringResource(R.string.report_status_body), onOpenStatus)
                 }
 
                 VsCard(padding = PaddingValues(0.dp)) {

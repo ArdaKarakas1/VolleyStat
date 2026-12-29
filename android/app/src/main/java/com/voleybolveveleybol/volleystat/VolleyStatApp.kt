@@ -961,7 +961,9 @@ fun VolleyStatApp(
                         onPause = viewModel::pauseUpload, onResume = { viewModel.resumeUpload(match.localId) },
                         onRemove = { viewModel.removeMatch(match.localId) {} },
                         onRestartAnalysis = { viewModel.restartAnalysis(match.localId) },
-                        onOpenReview = { go(Routes.review(match.localId)) }, onOpenReport = { go(Routes.report(match.localId)) },
+                        onOpenReview = { go(Routes.review(match.localId)) },
+                        // The report may be right below. A second one on top of it would make the way back longer with every visit.
+                        onOpenReport = { if (nav.previousBackStackEntry?.destination?.route == Routes.REPORT) leave(Routes.STATUS) else go(Routes.report(match.localId)) },
                         onBack = { nav.popBackStack() },
                         // Sends nothing to the server. Once the record is gone this route leaves for Home.
                         onRemoveFromPhone = { viewModel.removeFromPhone(match.localId) },
